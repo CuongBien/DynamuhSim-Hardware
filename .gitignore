@@ -18,5 +18,5 @@ include/config/network_secrets.h
 
 # Generated logs and crash dumps.
 *.log
-core
-core.*
+/core
+/core.*
