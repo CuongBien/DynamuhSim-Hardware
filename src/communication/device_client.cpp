@@ -1,9 +1,10 @@
 #include "communication/device_client.h"
 #include "communication/http_response.h"
-#include <HTTPClient.h>
 #include <WiFi.h>
 #include <esp_system.h>
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include "config/network.h"
 #include "config/settings.h"
 
@@ -19,6 +20,10 @@ void DeviceClient::invalidate(const char *reason) {
   callbacks_.stop(reason);
 }
 bool DeviceClient::begin() {
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT && defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE
+  // Never block motor/network tasks if USB is plugged in while no host terminal drains COM.
+  Serial.setTxTimeoutMs(0);
+#endif
   if (!NetworkConfig::SSID[0] || strlen(NetworkConfig::TOKEN) < 32 ||
       !NetworkConfig::SERVER_HOST[0] || strpbrk(NetworkConfig::SERVER_HOST, "/@?#") || strcmp(NetworkConfig::SERVER_HOST, "127.0.0.1") == 0 ||
       strcmp(NetworkConfig::SERVER_HOST, "localhost") == 0) {
@@ -54,11 +59,11 @@ void DeviceClient::logResult(const String &validation, bool accepted, bool trans
   }
   diagnosticLogged_[slot] = true;
   lastDiagnostic_[slot] = now;
-  const String error = diagnostic_.code < 0 ? HTTPClient::errorToString(diagnostic_.code) : String("none");
+  const char *error = diagnostic_.code < 0 ? "transport_error" : "none";
   Serial.printf("[SERVER][%s] %s url=%s duration_ms=%lu handler_ms=%d rssi_dbm=%ld status=%d error=%s bytes=%u/%d json=%s session=%s command=%s seq=%llu ttl_ms=%lu expiry_ms=%lu remaining_ms=%ld suppressed=%lu\n",
                 accepted ? "INFO" : "WARN", diagnostic_.telemetry ? "POST" : "GET", diagnostic_.url.c_str(),
                 static_cast<unsigned long>(diagnostic_.duration), diagnostic_.serverMs,
-                static_cast<long>(WiFi.RSSI()), diagnostic_.code, error.c_str(),
+                static_cast<long>(WiFi.RSSI()), diagnostic_.code, error,
                 unsigned(diagnostic_.received), diagnostic_.length, validation.c_str(), session_.c_str(),
                 diagnostic_.commandKnown ? motionName(diagnostic_.motion) : "N/A",
                 static_cast<unsigned long long>(diagnostic_.seq), static_cast<unsigned long>(diagnostic_.ttl),
@@ -66,58 +71,200 @@ void DeviceClient::logResult(const String &validation, bool accepted, bool trans
                 static_cast<long>(diagnostic_.remaining), static_cast<unsigned long>(suppressed_[slot]));
   suppressed_[slot] = 0;
 }
+namespace {
+bool startsWithIgnoreCase(const String &line, const char *prefix, String &valueOut) {
+  const size_t prefixLen = std::strlen(prefix);
+  if (line.length() < prefixLen) return false;
+  if (strncasecmp(line.c_str(), prefix, prefixLen) != 0) return false;
+  valueOut = line.substring(prefixLen);
+  valueOut.trim();
+  return true;
+}
+}
 bool DeviceClient::request(const String &path, const String *payload, String &response) {
   diagnostic_ = {};
   diagnostic_.url = baseUrl_ + path;
   diagnostic_.telemetry = payload != nullptr;
   diagnostic_.seq = payload ? telemetrySeq_ : 0;
-  const uint32_t started = millis();
-  http_.setConnectTimeout(NetworkConfig::HTTP_CONNECT_TIMEOUT_MS);
-  http_.setTimeout(NetworkConfig::HTTP_READ_TIMEOUT_MS);
-  http_.useHTTP10(false);
-  http_.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-  http_.setReuse(true);
-  if (!http_.begin(transport_, diagnostic_.url)) {
-    diagnostic_.duration = millis() - started;
-    logResult("not_parsed:http_begin_failed", false);
-    return false;
+
+  // Send the entire HTTP request (headers + optional JSON body) in one write
+  // so Windows TCP Delayed ACK (~200 ms) does not stall split header/body writes.
+  String req;
+  req.reserve(256 + (payload ? payload->length() : 0));
+  req += payload ? "POST " : "GET ";
+  req += path;
+  req += " HTTP/1.1\r\nHost: ";
+  req += NetworkConfig::SERVER_HOST;
+  req += ":";
+  req += String(NetworkConfig::SERVER_PORT);
+  req += "\r\nAuthorization: Bearer ";
+  req += NetworkConfig::TOKEN;
+  req += "\r\nConnection: keep-alive\r\n";
+  if (payload) {
+    req += "Content-Type: application/json\r\nContent-Length: ";
+    req += String(payload->length());
+    req += "\r\n\r\n";
+    req += *payload;
+  } else {
+    req += "\r\n";
   }
-  const char *responseHeaders[] = {"X-Server-Duration-Ms"};
-  http_.collectHeaders(responseHeaders, 1);
-  http_.addHeader("Authorization", String("Bearer ") + NetworkConfig::TOKEN);
-  if (payload) http_.addHeader("Content-Type", "application/json");
-  // In particular, do not delay the POST body behind the preceding small headers.
-  // The first GET establishes the socket; subsequent requests reuse it.
-  if (transport_.connected()) transport_.setNoDelay(true);
-  diagnostic_.code = payload ? http_.POST(*payload) : http_.GET();
-  if (http_.hasHeader("X-Server-Duration-Ms"))
-    diagnostic_.serverMs = http_.header("X-Server-Duration-Ms").toInt();
-  diagnostic_.length = http_.getSize();
-  const bool framingOk = diagnostic_.code == 200 && diagnostic_.length > 0 && diagnostic_.length <= 1024;
-  response = "";
-  if (framingOk) {
-    response.reserve(diagnostic_.length);
-    auto *stream = http_.getStreamPtr();
-    // Bound body size and wall time; avoid getString() hiding a partial-read error.
-    while (stream && response.length() < size_t(diagnostic_.length) &&
-           uint32_t(millis() - started) < NetworkConfig::RESPONSE_LIMIT_MS) {
-      if (stream->available()) {
-        const int byte = stream->read();
-        if (byte >= 0) response += char(byte);
-      } else if (!stream->connected()) break;
-      else vTaskDelay(pdMS_TO_TICKS(1));
+
+  const uint32_t opStarted = millis();
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    diagnostic_.code = -1;
+    diagnostic_.length = -1;
+    diagnostic_.received = 0;
+    diagnostic_.duration = 0;
+    diagnostic_.serverMs = -1;
+    response = "";
+
+    const uint32_t started = millis();
+    const bool wasReused = transport_.connected();
+    if (!wasReused) {
+      transport_.stop();
+      if (!transport_.connect(NetworkConfig::SERVER_HOST, NetworkConfig::SERVER_PORT,
+                              NetworkConfig::HTTP_CONNECT_TIMEOUT_MS)) {
+        diagnostic_.code = -1;
+        diagnostic_.duration = millis() - started;
+        logResult("not_parsed:http_connect_failed", false);
+        return false;
+      }
     }
+    transport_.setNoDelay(true);
+    transport_.setTimeout(NetworkConfig::HTTP_READ_TIMEOUT_MS);
+    while (transport_.available() > 0) transport_.read();
+
+    const uint8_t *raw = reinterpret_cast<const uint8_t *>(req.c_str());
+    size_t sentTotal = 0;
+    const size_t reqLen = req.length();
+    bool sendFailed = false;
+    while (sentTotal < reqLen) {
+      const size_t written = transport_.write(raw + sentTotal, reqLen - sentTotal);
+      if (written == 0) {
+        sendFailed = true;
+        break;
+      }
+      sentTotal += written;
+    }
+    if (sendFailed) {
+      transport_.stop();
+      diagnostic_.code = -2;
+      diagnostic_.duration = millis() - started;
+      if (attempt == 0 && wasReused) continue;
+      logResult("not_parsed:http_send_failed", false);
+      return false;
+    }
+
+    String rx;
+    rx.reserve(1024);
+    int headerEnd = -1;
+    uint32_t lastData = millis();
+    uint8_t buf[256];
+    while (headerEnd < 0 &&
+           uint32_t(millis() - lastData) < NetworkConfig::HTTP_READ_TIMEOUT_MS &&
+           uint32_t(millis() - started) < NetworkConfig::RESPONSE_LIMIT_MS) {
+      const int avail = transport_.available();
+      if (avail > 0) {
+        const int toRead = std::min<int>(avail, sizeof(buf));
+        const int n = transport_.read(buf, toRead);
+        if (n > 0) {
+          if (rx.length() + size_t(n) > 3072) {
+            transport_.stop();
+            diagnostic_.code = -3;
+            diagnostic_.duration = millis() - started;
+            logResult("not_parsed:header_too_large", false);
+            return false;
+          }
+          rx.concat(reinterpret_cast<const char *>(buf), n);
+          lastData = millis();
+          headerEnd = rx.indexOf("\r\n\r\n");
+        }
+      } else if (!transport_.connected()) {
+        break;
+      } else {
+        vTaskDelay(pdMS_TO_TICKS(1));
+      }
+    }
+
+    if (headerEnd < 0) {
+      transport_.stop();
+      diagnostic_.code = -11;
+      diagnostic_.duration = millis() - started;
+      const bool canRetry = attempt == 0 && (wasReused || uint32_t(millis() - opStarted) < 260);
+      if (canRetry) continue;
+      logResult("not_parsed:header_timeout", false);
+      return false;
+    }
+
+    const String headers = rx.substring(0, headerEnd);
+    bool serverClose = false;
+    bool chunked = false;
+    int lineStart = 0;
+    bool firstLine = true;
+    while (lineStart < int(headers.length())) {
+      int lineEnd = headers.indexOf("\r\n", lineStart);
+      if (lineEnd < 0) lineEnd = headers.length();
+      String line = headers.substring(lineStart, lineEnd);
+      lineStart = lineEnd + 2;
+      if (firstLine) {
+        firstLine = false;
+        const int sp = line.indexOf(' ');
+        if (sp > 0) diagnostic_.code = line.substring(sp + 1).toInt();
+        continue;
+      }
+      String val;
+      if (startsWithIgnoreCase(line, "Content-Length:", val)) {
+        diagnostic_.length = val.toInt();
+      } else if (startsWithIgnoreCase(line, "X-Server-Duration-Ms:", val)) {
+        diagnostic_.serverMs = val.toInt();
+      } else if (startsWithIgnoreCase(line, "Connection:", val)) {
+        val.toLowerCase();
+        if (val.indexOf("close") >= 0 && val.indexOf("keep-alive") < 0) serverClose = true;
+      } else if (startsWithIgnoreCase(line, "Transfer-Encoding:", val)) {
+        val.toLowerCase();
+        if (val.indexOf("chunked") >= 0) chunked = true;
+      }
+    }
+
+    response = rx.substring(headerEnd + 4);
+    const bool framingOk = !chunked && diagnostic_.code == 200 &&
+                           diagnostic_.length > 0 && diagnostic_.length <= 1024;
+    if (framingOk) {
+      if (response.length() > size_t(diagnostic_.length))
+        response.remove(size_t(diagnostic_.length));
+      response.reserve(diagnostic_.length);
+      while (response.length() < size_t(diagnostic_.length) &&
+             uint32_t(millis() - lastData) < NetworkConfig::HTTP_READ_TIMEOUT_MS &&
+             uint32_t(millis() - started) < NetworkConfig::RESPONSE_LIMIT_MS) {
+        const int avail = transport_.available();
+        if (avail > 0) {
+          const size_t remainingBytes = size_t(diagnostic_.length) - response.length();
+          const int toRead = std::min<int>(avail, std::min<int>(sizeof(buf), int(remainingBytes)));
+          const int n = transport_.read(buf, toRead);
+          if (n > 0) {
+            response.concat(reinterpret_cast<const char *>(buf), n);
+            lastData = millis();
+          }
+        } else if (!transport_.connected()) {
+          break;
+        } else {
+          vTaskDelay(pdMS_TO_TICKS(1));
+        }
+      }
+    }
+
+    diagnostic_.received = response.length();
+    diagnostic_.duration = millis() - started;
+    const char *failure = chunked ? "not_parsed:chunked_unsupported" :
+                          httpResponseError(diagnostic_.code, diagnostic_.length, diagnostic_.received,
+                                            diagnostic_.duration, NetworkConfig::RESPONSE_LIMIT_MS);
+    if (failure || serverClose) {
+      transport_.stop();
+      if (failure) logResult(failure, false);
+    }
+    return failure == nullptr;
   }
-  diagnostic_.received = response.length();
-  diagnostic_.duration = millis() - started;
-  const char *failure = httpResponseError(diagnostic_.code, diagnostic_.length, diagnostic_.received,
-                                          diagnostic_.duration, NetworkConfig::RESPONSE_LIMIT_MS);
-  http_.end(); // HTTP/1.1 can retain the one owned socket after the full body is drained.
-  if (failure) {
-    transport_.stop();
-    logResult(failure, false);
-  }
-  return failure == nullptr;
+  return false;
 }
 bool DeviceClient::poll() {
   const uint32_t requestGeneration = generation();
@@ -245,10 +392,14 @@ bool DeviceClient::sendTelemetry() {
   return schemaOk && current;
 }
 void DeviceClient::update() {
+  static uint8_t pollFailures = 0;
+  static uint8_t telemetryFailures = 0;
   wifi_.update();
   if (!wifi_.connected()) return;
   if (seenGeneration_ != generation()) {
     seenGeneration_ = generation();
+    pollFailures = 0;
+    telemetryFailures = 0;
     transport_.stop();
     if (session_.isEmpty()) newSession();
     else lease_.reset();
@@ -259,17 +410,38 @@ void DeviceClient::update() {
   if (uint32_t(millis() - lastPoll_) >= NetworkConfig::POLL_MS) {
     lastPoll_ = millis();
     if (!poll()) {
+      ++pollFailures;
+      if (ready() && pollFailures < 2) {
+        // Retry once in 20 ms without revoking the synchronized browser epoch;
+        // CommandLease/motorTask still enforce strict per-command TTL safety.
+        lastPoll_ = millis() - (NetworkConfig::POLL_MS - 20);
+        return;
+      }
+      pollFailures = 0;
+      telemetryFailures = 0;
       invalidate("Backend command unavailable");
       nextAttempt_ = millis() + backoff_.failed();
       return;
     }
+    pollFailures = 0;
+    backoff_.recovered();
   }
   if (ready() && uint32_t(millis() - lastTelemetry_) >= NetworkConfig::TELEMETRY_MS) {
     lastTelemetry_ = millis();
     if (!sendTelemetry()) {
+      ++telemetryFailures;
+      if (diagnostic_.code != 409 && telemetryFailures < 2) {
+        lastTelemetry_ = millis() - (NetworkConfig::TELEMETRY_MS - 20);
+        return;
+      }
+      pollFailures = 0;
+      telemetryFailures = 0;
       invalidate("Backend telemetry unavailable");
       nextAttempt_ = millis() + backoff_.failed();
-    } else backoff_.recovered();
+    } else {
+      telemetryFailures = 0;
+      backoff_.recovered();
+    }
   }
 }
 }

@@ -25,12 +25,12 @@ inline constexpr char SERVER_HOST[] = DYNAMUHSIM_SERVER_HOST;
 inline constexpr uint16_t SERVER_PORT = DYNAMUHSIM_SERVER_PORT;
 inline constexpr char TOKEN[] = DYNAMUHSIM_DEVICE_TOKEN;
 inline constexpr uint32_t WIFI_RETRY_MS = 10000;
-inline constexpr uint32_t POLL_MS = 75;
-inline constexpr uint32_t TELEMETRY_MS = 150;
+inline constexpr uint32_t POLL_MS = 50;
+inline constexpr uint32_t TELEMETRY_MS = 250;
 inline constexpr uint32_t BACKEND_RETRY_MS = 250;
 inline constexpr uint32_t BACKEND_MAX_RETRY_MS = 2000;
-inline constexpr uint16_t HTTP_CONNECT_TIMEOUT_MS = 300;
-inline constexpr uint16_t HTTP_READ_TIMEOUT_MS = 500;
+inline constexpr uint16_t HTTP_CONNECT_TIMEOUT_MS = 250;
+inline constexpr uint16_t HTTP_READ_TIMEOUT_MS = 220;
 inline constexpr uint16_t RESPONSE_LIMIT_MS = 1500;
 // Separate from HTTP timeout: changing transport tolerance must not invalidate all IMU samples.
 inline constexpr uint16_t TELEMETRY_AGE_RESERVE_MS = 200;

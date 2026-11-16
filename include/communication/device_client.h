@@ -1,7 +1,6 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <HTTPClient.h>
 #include <WiFi.h>
 #include <atomic>
 #include "config/network.h"
@@ -31,9 +30,8 @@ class DeviceClient {
   std::atomic<bool> backendReady_{false};
   std::atomic<uint32_t> generation_{0};
   uint32_t seenGeneration_ = UINT32_MAX;
-  // Sole owner: network task, one request at a time; lifetime outlives HTTPClient.
+  // Sole owner: network task, one request at a time.
   WiFiClient transport_;
-  HTTPClient http_;
   RetryBackoff backoff_{NetworkConfig::BACKEND_RETRY_MS, NetworkConfig::BACKEND_MAX_RETRY_MS};
   struct Diagnostic {
     String url;
