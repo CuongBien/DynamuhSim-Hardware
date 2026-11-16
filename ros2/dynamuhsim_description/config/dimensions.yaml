@@ -1,0 +1,42 @@
+# Thong so kich thuoc that cua robot DynamuhSim (don vi: met va radian).
+# Quy uoc REP-103:
+#   +X: huong ve mui xe | +Y: sang TRAI | +Z: huong LEN TREN
+#   Moc ngang (x=0, y=0) o chinh giua 4 banh xe.
+#   Cac chieu cao ben duoi ghi theo "tu mat san len" (z_from_floor) cho de do bang thuoc.
+
+chassis:
+  length: 0.26        # Chieu dai tong khung xe (m)
+  width: 0.22         # Chieu rong tong khung xe (m)
+  height: 0.14        # Chieu cao tong khung xe tu san len noc (m)
+  ground_clearance: 0.025  # Khoang sang gam xe tinh tu mat san (m)
+
+wheels:
+  radius: 0.030       # Ban kinh banh Mecanum (m) -> 60mm = 0.030
+  width: 0.030        # Be rong banh (m)
+  half_length: 0.100  # Nua khoang cach tam banh truoc <-> sau (m)
+  half_width: 0.100   # Nua khoang cach tam banh trai <-> phai (m)
+
+# Toa do cac cam bien tinh tu tam giua xe (x, y) va chieu cao tu mat san (z_from_floor)
+lidar:
+  x: 0.070
+  y: 0.000
+  z_from_floor: 0.162   # Mat san -> giua khe kinh den YDLIDAR X3 (m)
+  roll: 0.0
+  pitch: 0.0
+  yaw: 0.0              # Chinh +/- 1.5708 (90 deg) hoac 3.1416 (180 deg) neu tia 0 deg lech mui xe
+
+camera:
+  x: 0.000              # Tam xe theo truc truoc-sau (m)
+  y: 0.000
+  z_from_floor: 0.360   # Mat san -> tam mat kinh truoc D435i (m)
+  roll: 0.0
+  pitch: 0.0            # Duong (+) la chuc xuong duoi
+  yaw: 0.0
+
+imu:
+  x: 0.005
+  y: 0.000
+  z_from_floor: 0.060   # Mat san -> bo ICM-20948 (m)
+  roll: 0.0
+  pitch: 0.0
+  yaw: 0.0

@@ -1,0 +1,26 @@
+/**:
+  ros__parameters:
+    camera_name: camera
+    base_frame_id: link
+    publish_tf: true
+    tf_publish_rate: 0.0
+
+    # Che do RGB + Depth phu hop USB 2.1 va USB 3.0 tren Jetson Orin Nano
+    enable_color: true
+    rgb_camera.color_profile: 640x480x15
+    rgb_camera.color_format: RGB8
+    rgb_camera.enable_auto_exposure: true
+
+    enable_depth: true
+    depth_module.depth_profile: 640x480x15
+    depth_module.depth_format: Z16
+    depth_module.enable_auto_exposure: true
+
+    enable_infra1: false
+    enable_infra2: false
+    enable_gyro: false
+    enable_accel: false
+
+    align_depth.enable: true
+    pointcloud__neon_.enable: true
+    pointcloud__neon_.allow_no_texture_points: false

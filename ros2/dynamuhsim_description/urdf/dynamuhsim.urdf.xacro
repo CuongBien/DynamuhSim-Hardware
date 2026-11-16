@@ -1,0 +1,129 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dynamuhsim">
+  <xacro:arg name="dimensions_file" default="$(find dynamuhsim_description)/config/dimensions.yaml"/>
+  <xacro:property name="dims" value="${xacro.load_yaml('$(arg dimensions_file)')}"/>
+
+  <xacro:property name="chassis_l" value="${dims['chassis']['length']}"/>
+  <xacro:property name="chassis_w" value="${dims['chassis']['width']}"/>
+  <xacro:property name="chassis_h" value="${dims['chassis']['height']}"/>
+  <xacro:property name="ground_clearance" value="${dims['chassis']['ground_clearance']}"/>
+
+  <xacro:property name="wheel_r" value="${dims['wheels']['radius']}"/>
+  <xacro:property name="wheel_w" value="${dims['wheels']['width']}"/>
+  <xacro:property name="half_l" value="${dims['wheels']['half_length']}"/>
+  <xacro:property name="half_w" value="${dims['wheels']['half_width']}"/>
+
+  <xacro:property name="body_h" value="${chassis_h - ground_clearance}"/>
+  <xacro:property name="body_center_z" value="${ground_clearance + body_h / 2.0 - wheel_r}"/>
+
+  <material name="chassis_dark">
+    <color rgba="0.18 0.22 0.28 1.0"/>
+  </material>
+  <material name="wheel_rubber">
+    <color rgba="0.10 0.10 0.12 1.0"/>
+  </material>
+  <material name="sensor_blue">
+    <color rgba="0.12 0.45 0.85 1.0"/>
+  </material>
+  <material name="sensor_silver">
+    <color rgba="0.72 0.75 0.78 1.0"/>
+  </material>
+
+  <link name="base_footprint"/>
+
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0.0 0.0 ${wheel_r}" rpy="0.0 0.0 0.0"/>
+  </joint>
+
+  <link name="base_link">
+    <visual>
+      <origin xyz="0.0 0.0 ${body_center_z}" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${chassis_l} ${chassis_w} ${body_h}"/>
+      </geometry>
+      <material name="chassis_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 ${body_center_z}" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="${chassis_l} ${chassis_w} ${body_h}"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <xacro:macro name="mecanum_wheel" params="joint_name link_name x_pos y_pos">
+    <link name="${link_name}">
+      <visual>
+        <origin xyz="0.0 0.0 0.0" rpy="${pi / 2.0} 0.0 0.0"/>
+        <geometry>
+          <cylinder radius="${wheel_r}" length="${wheel_w}"/>
+        </geometry>
+        <material name="wheel_rubber"/>
+      </visual>
+      <collision>
+        <origin xyz="0.0 0.0 0.0" rpy="${pi / 2.0} 0.0 0.0"/>
+        <geometry>
+          <cylinder radius="${wheel_r}" length="${wheel_w}"/>
+        </geometry>
+      </collision>
+    </link>
+
+    <joint name="${joint_name}" type="continuous">
+      <parent link="base_link"/>
+      <child link="${link_name}"/>
+      <origin xyz="${x_pos} ${y_pos} 0.0" rpy="0.0 0.0 0.0"/>
+      <axis xyz="0.0 1.0 0.0"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:mecanum_wheel joint_name="front_left_wheel_joint" link_name="front_left_wheel_link"
+                       x_pos="${half_l}" y_pos="${half_w}"/>
+  <xacro:mecanum_wheel joint_name="front_right_wheel_joint" link_name="front_right_wheel_link"
+                       x_pos="${half_l}" y_pos="${-half_w}"/>
+  <xacro:mecanum_wheel joint_name="rear_left_wheel_joint" link_name="rear_left_wheel_link"
+                       x_pos="${-half_l}" y_pos="${half_w}"/>
+  <xacro:mecanum_wheel joint_name="rear_right_wheel_joint" link_name="rear_right_wheel_link"
+                       x_pos="${-half_l}" y_pos="${-half_w}"/>
+
+  <link name="laser_frame">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <cylinder radius="0.028" length="0.036"/>
+      </geometry>
+      <material name="sensor_blue"/>
+    </visual>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_frame"/>
+    <origin xyz="${dims['lidar']['x']} ${dims['lidar']['y']} ${dims['lidar']['z_from_floor'] - wheel_r}"
+            rpy="${dims['lidar']['roll']} ${dims['lidar']['pitch']} ${dims['lidar']['yaw']}"/>
+  </joint>
+
+  <link name="camera_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.025 0.090 0.025"/>
+      </geometry>
+      <material name="sensor_silver"/>
+    </visual>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="${dims['camera']['x']} ${dims['camera']['y']} ${dims['camera']['z_from_floor'] - wheel_r}"
+            rpy="${dims['camera']['roll']} ${dims['camera']['pitch']} ${dims['camera']['yaw']}"/>
+  </joint>
+
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="${dims['imu']['x']} ${dims['imu']['y']} ${dims['imu']['z_from_floor'] - wheel_r}"
+            rpy="${dims['imu']['roll']} ${dims['imu']['pitch']} ${dims['imu']['yaw']}"/>
+  </joint>
+</robot>
