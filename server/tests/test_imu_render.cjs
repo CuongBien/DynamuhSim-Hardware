@@ -1,0 +1,26 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync('server/static/app.js','utf8');
+const elements=new Map();
+const $=id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id)};
+const context=vm.createContext({$,Number});
+// Execute precisely the production IMU render block and its value formatter.
+const formatter=source.slice(source.indexOf('function value('),source.indexOf('function render('));
+const begin=source.indexOf(" $('imuStatus').textContent",source.indexOf('function render('));
+const end=source.indexOf(" for(const w of",begin);
+vm.runInContext(formatter+'\nfunction renderIMU(i,stale){'+source.slice(begin,end)+'}',context);
+const render=(i,stale=false)=>context.renderIMU(i,stale);
+render({valid:true,ax:0,ay:0,az:9.80665,age_ms:20,mag_valid:false});
+assert.equal($('ax').textContent,'0.00');assert.equal($('imuStatus').textContent,'Sẵn sàng');
+assert.equal($('mx').textContent,'—');
+render({valid:true,ax:0,age_ms:120,read_status:'NO_NEW_DATA'});
+assert.equal($('ax').textContent,'0.00');assert.equal($('imuStatus').textContent,'Sẵn sàng');
+render({valid:true,ax:1,read_error:true,reason:'READ_ERROR'});
+assert.equal($('ax').textContent,'1.00');assert.match($('imuStatus').textContent,/lỗi đọc IMU/);
+render({valid:false,ax:123,age_ms:310,reason:'STALE'});
+assert.equal($('ax').textContent,'—');assert.equal($('imuStatus').textContent,'Dữ liệu quá hạn');
+render({valid:false,reason:'NO_SAMPLE'});assert.equal($('imuStatus').textContent,'Chưa có dữ liệu');
+render({valid:false,reason:'NO_SAMPLE'},true);assert.equal($('imuStatus').textContent,'Chưa có dữ liệu');
+render({valid:false,reason:'UNAVAILABLE'});assert.match($('imuStatus').textContent,/kết nối\/khởi tạo/);
+render({valid:false,reason:'READ_ERROR'});assert.equal($('imuStatus').textContent,'Lỗi đọc IMU');
+render({valid:false,reason:'TELEMETRY_LOST'},true);assert.match($('imuStatus').textContent,/telemetry/);
+console.log('PASS: production IMU render keeps zero/fresh/no-data, clears stale and distinguishes errors/telemetry loss');

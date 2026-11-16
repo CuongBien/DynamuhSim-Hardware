@@ -1,0 +1,274 @@
+#include <Arduino.h>
+#include <esp_log.h>
+#include <esp_system.h>
+#include <micro_ros_platformio.h>
+#include <rcl/rcl.h>
+#include <rclc/rclc.h>
+#include <rclc/executor.h>
+#include <geometry_msgs/msg/twist.h>
+#include <sensor_msgs/msg/imu.h>
+#include <sensor_msgs/msg/joint_state.h>
+#include <diagnostic_msgs/msg/diagnostic_array.h>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include "config/settings.h"
+#include "drivers/motor_driver.h"
+#include "drivers/imu_driver.h"
+#include "microros/control.h"
+
+namespace {
+static_assert(MicroRosConfig::COMMAND_MS+Config::MOTOR_CONTROL_PERIOD_MS < 500, "Local deadman margin");
+Drivers::MotorDriver motors[4] = {
+  Drivers::MotorDriver{Config::MOTOR_CONFIGS[0]}, Drivers::MotorDriver{Config::MOTOR_CONFIGS[1]},
+  Drivers::MotorDriver{Config::MOTOR_CONFIGS[2]}, Drivers::MotorDriver{Config::MOTOR_CONFIGS[3]}};
+Drivers::ImuDriver imu;
+portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+MicroRos::Control control;
+Communication::ImuReading reading;
+Core::WheelSpeeds applied{};
+const char *stopReason = "BOOT_STOP";
+bool motorReady=false, imuTaskReady=false;
+
+// One transport owner (ROS task); no other task prints to either serial object.
+Stream &serialStream() { return MicroRosConfig::USE_UART0 ? static_cast<Stream &>(Serial0) : static_cast<Stream &>(Serial); }
+void disconnected(const char *why) {
+  portENTER_CRITICAL(&mux);
+  control.disconnect(why);
+  portEXIT_CRITICAL(&mux);
+}
+void motorTask(void *) {
+  TickType_t wake=xTaskGetTickCount();
+  for (;;) {
+    portENTER_CRITICAL(&mux);
+    const auto duty=control.tick(millis(), Config::MOTOR_OUTPUT_ENABLED, MicroRosConfig::CALIBRATION);
+    const char *reason=control.reason();
+    portEXIT_CRITICAL(&mux);
+    Core::WheelSpeeds actual{};
+    for (size_t i=0;i<4;++i) { motors[i].setSpeed(duty[i]); actual[i]=motors[i].getAppliedSpeed(); }
+    portENTER_CRITICAL(&mux);
+    applied=actual; stopReason=reason;
+    portEXIT_CRITICAL(&mux);
+    vTaskDelayUntil(&wake,pdMS_TO_TICKS(Config::MOTOR_CONTROL_PERIOD_MS));
+  }
+}
+void imuTask(void *) {
+  imu.begin();
+  for (;;) {
+    imu.update();
+    const auto sample=imu.snapshot();
+    portENTER_CRITICAL(&mux); reading=sample; portEXIT_CRITICAL(&mux);
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+void commandCallback(const void *data) {
+  const auto &cmd=*static_cast<const geometry_msgs__msg__Twist *>(data);
+  const bool supported=std::isfinite(cmd.linear.z) && std::isfinite(cmd.angular.x) &&
+                       std::isfinite(cmd.angular.y) && cmd.linear.z==0 && cmd.angular.x==0 && cmd.angular.y==0;
+  portENTER_CRITICAL(&mux);
+  if (supported) control.command(cmd.linear.x,cmd.linear.y,cmd.angular.z,millis(),MicroRosConfig::CALIBRATION);
+  else control.reject("UNSUPPORTED_OR_INVALID_AXES");
+  portEXIT_CRITICAL(&mux);
+}
+
+rcl_allocator_t allocator;
+rcl_init_options_t options;
+rclc_support_t support{};
+rcl_node_t node;
+rcl_publisher_t imuPub, jointPub, diagPub;
+rcl_subscription_t sub;
+rclc_executor_t executor;
+bool optionsOk=false,supportOk=false,nodeOk=false,imuPubOk=false,jointPubOk=false;
+bool diagPubOk=false,subOk=false,executorOk=false;
+geometry_msgs__msg__Twist cmdMessage{};
+sensor_msgs__msg__Imu imuMessage{};
+diagnostic_msgs__msg__DiagnosticArray diagMessage{};
+diagnostic_msgs__msg__DiagnosticStatus diagStatus{};
+constexpr size_t KV_COUNT=15;
+diagnostic_msgs__msg__KeyValue kv[KV_COUNT]{};
+char kvKeys[KV_COUNT][32]{},kvValues[KV_COUNT][96]{};
+char imuFrame[]="imu_link",diagFrame[]="",diagName[]="dynamuhsim_base",hardwareId[]="esp32-s3";
+char diagText[96]{};
+bool synchronized=false;
+uint32_t publishedSeq=0;
+bool havePublished=false;
+
+void bind(rosidl_runtime_c__String &value,char *data,size_t capacity) {
+  value.data=data;value.capacity=capacity;value.size=std::strlen(data);
+}
+void prepareMessages() {
+  bind(imuMessage.header.frame_id,imuFrame,sizeof(imuFrame));
+  bind(diagMessage.header.frame_id,diagFrame,sizeof(diagFrame));
+  imuMessage.orientation_covariance[0]=-1; // No orientation estimate, no fabricated quaternion.
+  // Zero covariance arrays mean unknown, not a claimed calibrated covariance.
+  bind(diagStatus.name,diagName,sizeof(diagName));
+  bind(diagStatus.hardware_id,hardwareId,sizeof(hardwareId));
+  bind(diagStatus.message,diagText,sizeof(diagText));
+  diagMessage.status.data=&diagStatus;diagMessage.status.size=diagMessage.status.capacity=1;
+  diagStatus.values.data=kv;diagStatus.values.size=diagStatus.values.capacity=KV_COUNT;
+  const char *keys[KV_COUNT]={"agent_connected","motor_enabled","stop_reason","calibration",
+    "time_sync","imu_initialized","imu_status","imu_sample_seq","imu_age_ms","encoder_available",
+    "applied_pwm_FL","applied_pwm_FR","applied_pwm_RL","applied_pwm_RR","transport"};
+  for (size_t i=0;i<KV_COUNT;++i) {
+    std::snprintf(kvKeys[i],sizeof(kvKeys[i]),"%s",keys[i]);
+    bind(kv[i].key,kvKeys[i],sizeof(kvKeys[i]));
+    bind(kv[i].value,kvValues[i],sizeof(kvValues[i]));
+  }
+}
+template<class... Args> void value(size_t index,const char *format,Args... args) {
+  std::snprintf(kvValues[index],sizeof(kvValues[index]),format,args...);
+  kv[index].value.size=std::strlen(kvValues[index]);
+}
+void zeroEntities() {
+  options=rcl_get_zero_initialized_init_options();support={};
+  node=rcl_get_zero_initialized_node();sub=rcl_get_zero_initialized_subscription();
+  imuPub=rcl_get_zero_initialized_publisher();jointPub=rcl_get_zero_initialized_publisher();
+  diagPub=rcl_get_zero_initialized_publisher();executor=rclc_executor_get_zero_initialized_executor();
+}
+// Track all fini errors; this task never owns motor pins or holds mux while waiting.
+bool cleanup() {
+  bool ok=true;
+  if (supportOk) {
+    auto *context=rcl_context_get_rmw_context(&support.context);
+    ok=(rmw_uros_set_context_entity_destroy_session_timeout(context,0)==RMW_RET_OK) && ok;
+  }
+  if (executorOk) { ok=(rclc_executor_fini(&executor)==RCL_RET_OK)&&ok;executorOk=false; }
+  if (subOk) { ok=(rcl_subscription_fini(&sub,&node)==RCL_RET_OK)&&ok;subOk=false; }
+  if (diagPubOk) { ok=(rcl_publisher_fini(&diagPub,&node)==RCL_RET_OK)&&ok;diagPubOk=false; }
+  if (jointPubOk) { ok=(rcl_publisher_fini(&jointPub,&node)==RCL_RET_OK)&&ok;jointPubOk=false; }
+  if (imuPubOk) { ok=(rcl_publisher_fini(&imuPub,&node)==RCL_RET_OK)&&ok;imuPubOk=false; }
+  if (nodeOk) { ok=(rcl_node_fini(&node)==RCL_RET_OK)&&ok;nodeOk=false; }
+  if (supportOk) { ok=(rclc_support_fini(&support)==RCL_RET_OK)&&ok;supportOk=false; }
+  if (optionsOk) { ok=(rcl_init_options_fini(&options)==RCL_RET_OK)&&ok;optionsOk=false; }
+  rcl_reset_error();zeroEntities();return ok;
+}
+bool createEntities() {
+  zeroEntities();allocator=rcl_get_default_allocator();
+  if (rcl_init_options_init(&options,allocator)!=RCL_RET_OK) return false;
+  optionsOk=true;
+  // A new XRCE client key on every connection prevents reusing an old session.
+  if (rmw_uros_options_set_client_key(esp_random()|1U,rcl_init_options_get_rmw_init_options(&options))!=RMW_RET_OK) return false;
+  if (rclc_support_init_with_options(&support,0,nullptr,&options,&allocator)!=RCL_RET_OK) return false;
+  supportOk=true;
+  if (rmw_uros_set_context_entity_creation_session_timeout(rcl_context_get_rmw_context(&support.context),200)!=RMW_RET_OK) return false;
+  if (rclc_node_init_default(&node,"dynamuhsim_base","/dynamuhsim",&support)!=RCL_RET_OK) return false;
+  nodeOk=true;
+  rmw_qos_profile_t qos=rmw_qos_profile_sensor_data;
+  qos.history=RMW_QOS_POLICY_HISTORY_KEEP_LAST;qos.depth=1;
+  qos.durability=RMW_QOS_POLICY_DURABILITY_VOLATILE;
+  if (rclc_subscription_init(&sub,&node,ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs,msg,Twist),"cmd_vel",&qos)!=RCL_RET_OK) return false;
+  subOk=true;
+  if (rclc_publisher_init_best_effort(&imuPub,&node,ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs,msg,Imu),"imu/data_raw")!=RCL_RET_OK) return false;
+  imuPubOk=true;
+  if (rclc_publisher_init_best_effort(&jointPub,&node,ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs,msg,JointState),"joint_states")!=RCL_RET_OK) return false;
+  jointPubOk=true;
+  if (rclc_publisher_init_best_effort(&diagPub,&node,ROSIDL_GET_MSG_TYPE_SUPPORT(diagnostic_msgs,msg,DiagnosticArray),"diagnostics")!=RCL_RET_OK) return false;
+  diagPubOk=true;
+  if (rclc_executor_init(&executor,&support.context,1,&allocator)!=RCL_RET_OK) return false;
+  executorOk=true;
+  if (rclc_executor_add_subscription(&executor,&sub,&cmdMessage,commandCallback,ON_NEW_DATA)!=RCL_RET_OK) return false;
+  if (rclc_executor_prepare(&executor)!=RCL_RET_OK) return false;
+  // Do not republish the last pre-reconnect physical sample as a new one.
+  portENTER_CRITICAL(&mux);publishedSeq=reading.sampleSeq;portEXIT_CRITICAL(&mux);
+  havePublished=true;cmdMessage={};
+  synchronized=rmw_uros_sync_session(100)==RMW_RET_OK && rmw_uros_epoch_synchronized();
+  return true;
+}
+bool stamp(builtin_interfaces__msg__Time &stamp,uint32_t ageMs) {
+  if (!synchronized || !rmw_uros_epoch_synchronized()) return false;
+  const int64_t epoch=rmw_uros_epoch_nanos()-int64_t(ageMs)*1000000;
+  if (epoch<=0 || epoch/1000000000>INT32_MAX) return false;
+  stamp.sec=static_cast<int32_t>(epoch/1000000000);
+  stamp.nanosec=static_cast<uint32_t>(epoch%1000000000);return true;
+}
+bool publishImu() {
+  portENTER_CRITICAL(&mux);const auto sample=reading;portEXIT_CRITICAL(&mux);
+  const uint32_t age=millis()-sample.lastUpdate;
+  if (!sample.initialized || !sample.valid || !sample.hasSample || age>=Config::IMU_STALE_MS ||
+      (havePublished && sample.sampleSeq==publishedSeq)) return true;
+  for (size_t i=0;i<6;++i) if (!std::isfinite(sample.axes[i])) return true;
+  if (!stamp(imuMessage.header.stamp,age)) return true; // No invented Unix timestamp.
+  imuMessage.linear_acceleration.x=sample.axes[0];imuMessage.linear_acceleration.y=sample.axes[1];imuMessage.linear_acceleration.z=sample.axes[2];
+  imuMessage.angular_velocity.x=MicroRos::degreesToRadians(sample.axes[3]);
+  imuMessage.angular_velocity.y=MicroRos::degreesToRadians(sample.axes[4]);
+  imuMessage.angular_velocity.z=MicroRos::degreesToRadians(sample.axes[5]);
+  if (rcl_publish(&imuPub,&imuMessage,nullptr)!=RCL_RET_OK) return false;
+  publishedSeq=sample.sampleSeq;havePublished=true;return true;
+}
+bool publishDiagnostics() {
+  portENTER_CRITICAL(&mux);
+  const auto sample=reading;const auto pwm=applied;const char *reason=stopReason;
+  const bool connected=control.connected();
+  portEXIT_CRITICAL(&mux);
+  const bool calibrated=MicroRos::calibrated(MicroRosConfig::CALIBRATION);
+  const bool enabled=motorReady && Config::MOTOR_OUTPUT_ENABLED && calibrated && connected;
+  value(0,"%s",connected?"true":"false");value(1,"%s",enabled?"true":"false");value(2,"%s",reason);
+  value(3,"%s",calibrated?"verified_open_loop":"UNCONFIGURED_MOVE_BLOCKED");
+  value(4,"%s",synchronized?"synced":"UNSYNCED_IMU_NOT_PUBLISHED");
+  value(5,"%s",imuTaskReady && sample.initialized?"true":"false");
+  value(6,"%s",sample.readStatus);value(7,"%lu",static_cast<unsigned long>(sample.sampleSeq));
+  value(8,"%ld",sample.hasSample?static_cast<long>(millis()-sample.lastUpdate):-1L);
+  value(9,"%s","UNAVAILABLE_NO_ENCODER_DRIVER_OR_CALIBRATION");
+  for (size_t i=0;i<4;++i) value(10+i,"%d",pwm[i]);
+  value(14,"%s",MicroRosConfig::USE_UART0?"Serial0_USB_UART":"Serial_NATIVE_HWCDC");
+  diagStatus.level=1; // Encoder unavailable; open-loop, never report all sensors healthy.
+  std::snprintf(diagText,sizeof(diagText),"%s",reason);diagStatus.message.size=std::strlen(diagText);
+  diagMessage.header.stamp={};
+  if (synchronized && !stamp(diagMessage.header.stamp,0)) synchronized=false;
+  return rcl_publish(&diagPub,&diagMessage,nullptr)==RCL_RET_OK;
+}
+enum class State { WAIT_AGENT, CREATE, RUN, LOST, FAULT };
+void rosTask(void *) {
+  State state=State::WAIT_AGENT;
+  uint32_t next=0,lastPing=0,lastImu=0,lastDiag=0,lastSync=0;
+  for (;;) {
+    const uint32_t now=millis();
+    if (state==State::WAIT_AGENT && int32_t(now-next)>=0) {
+      // Drop bytes from the previous session before starting a new handshake.
+      for (size_t n=0;n<4096 && serialStream().available();++n) serialStream().read();
+      if (rmw_uros_ping_agent(10,1)==RMW_RET_OK) state=State::CREATE;
+      else next=now+500;
+    } else if (state==State::CREATE) {
+      disconnected("ENTITY_CREATION");
+      if (createEntities()) {
+        portENTER_CRITICAL(&mux);control.connect();portEXIT_CRITICAL(&mux);
+        lastPing=lastImu=lastDiag=lastSync=millis();state=State::RUN;
+      } else { disconnected("ENTITY_CREATION_FAILED");state=State::LOST; }
+    } else if (state==State::RUN) {
+      bool ok=true;
+      if (uint32_t(now-lastPing)>=100) {lastPing=now;ok=rmw_uros_ping_agent(10,1)==RMW_RET_OK;}
+      if (ok) {
+        const auto code=rclc_executor_spin_some(&executor,RCL_MS_TO_NS(5));
+        ok=code==RCL_RET_OK || code==RCL_RET_TIMEOUT;
+      }
+      if (ok && uint32_t(now-lastImu)>=MicroRosConfig::IMU_PUBLISH_MS) {lastImu=now;ok=publishImu();}
+      if (ok && uint32_t(now-lastDiag)>=1000) {lastDiag=now;ok=publishDiagnostics();}
+      if (ok && uint32_t(now-lastSync)>=5000) {
+        lastSync=now;synchronized=rmw_uros_sync_session(100)==RMW_RET_OK && rmw_uros_epoch_synchronized();
+      }
+      if (!ok) {disconnected("AGENT_OR_ROS_ERROR");synchronized=false;state=State::LOST;}
+    } else if (state==State::LOST) {
+      disconnected("AGENT_DISCONNECTED");synchronized=false;cmdMessage={};
+      if (cleanup()) {next=millis()+500;state=State::WAIT_AGENT;}
+      else {disconnected("ENTITY_CLEANUP_FAILED_REBOOT_REQUIRED");state=State::FAULT;}
+    }
+    // FAULT stays stopped; never loop allocating more entities after failed cleanup.
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+}
+void setup() {
+  for (const auto &pins:Config::MOTOR_PINS) {pinMode(pins.pwm,OUTPUT);digitalWrite(pins.pwm,LOW);}
+  esp_log_level_set("*",ESP_LOG_NONE);
+  bool ready=true;
+  for (auto &motor:motors) ready=motor.begin() && ready;
+  if (ready) motorReady=xTaskCreate(motorTask,"ros-deadman",4096,nullptr,4,nullptr)==pdPASS;
+  if (!motorReady) {for (auto &motor:motors) motor.stop();return;}
+  if (MicroRosConfig::USE_UART0) Serial0.begin(MicroRosConfig::BAUD);
+  else Serial.begin(MicroRosConfig::BAUD);
+  set_microros_serial_transports(serialStream());
+  prepareMessages();
+  imuTaskReady=xTaskCreate(imuTask,"ros-imu",6144,nullptr,1,nullptr)==pdPASS;
+  if (xTaskCreate(rosTask,"micro-ros",16384,nullptr,2,nullptr)!=pdPASS) disconnected("ROS_TASK_CREATE_FAILED");
+}
+void loop() { delay(10); }

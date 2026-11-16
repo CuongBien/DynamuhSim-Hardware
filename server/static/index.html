@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DynamuhSim | Điều khiển robot</title>
+<link rel="stylesheet" href="/static/style.css"/>
+
+</head>
+<body>
+<main>
+<header><div><div class="eyebrow">DYNAMUHSIM / TẦNG 1</div><h1>Bảng điều khiển robot</h1><p>Ubuntu Gateway · ESP32-S3 qua Wi-Fi LAN</p></div><div id="connection" class="pill bad" role="status">● Chưa kết nối</div></header>
+<div class="grid">
+<section class="panel"><h2>Điều khiển chuyển động</h2><p class="hint">Giữ nút để chạy; thả tay để dừng. Trên bàn phím dùng ↑ ↓ ← → hoặc W A S D, Q/E để xoay; phím Space để dừng.</p><div class="controls"><button id="forward" data-direction="FORWARD" aria-label="Tiến">↑<br>Tiến</button><button id="left" data-direction="STRAFE_LEFT" aria-label="Sang trái">←<br>Trái</button><button id="stop" aria-label="Dừng khẩn cấp">■<br>DỪNG</button><button id="right" data-direction="STRAFE_RIGHT" aria-label="Sang phải">→<br>Phải</button><button id="backward" data-direction="BACKWARD" aria-label="Lùi">↓<br>Lùi</button><button id="rotate_left" data-direction="ROTATE_LEFT" aria-label="Xoay trái">↶<br>Xoay trái</button><button id="rotate_right" data-direction="ROTATE_RIGHT" aria-label="Xoay phải">↷<br>Xoay phải</button></div><div class="speed"><label for="speed">Giới hạn tốc độ PWM</label><strong id="speedLabel">25%</strong></div><input id="speed" type="range" min="10" max="60" step="5" value="25"/><div class="statusline"><span>Yêu cầu giữ nút: <strong id="movement">DỪNG</strong></span><span>Chế độ: giữ để chạy</span></div><p class="foot warn">Chạy thử khi robot được kê cao, bánh không chạm đất. Chỉ điều khiển khi ESP32 online. Thả nút để gửi STOP; lệnh phía server tự hết hạn sau 300 ms. STOP ngắt điều khiển; dùng công tắc nguồn cho dừng khẩn cấp phần cứng.</p></section>
+<section class="panel"><h2>Dữ liệu IMU</h2><div class="statusline"><span>Trạng thái cảm biến: <strong id="imuStatus">Chưa có dữ liệu</strong></span><span id="updated">—</span></div><div class="section-label">Gia tốc · m/s²</div><div class="reading-grid"><div class="reading"><small>Ax</small><strong id="ax">—</strong></div><div class="reading"><small>Ay</small><strong id="ay">—</strong></div><div class="reading"><small>Az</small><strong id="az">—</strong></div></div><div class="section-label">Vận tốc góc · °/s</div><div class="reading-grid"><div class="reading"><small>Gx</small><strong id="gx">—</strong></div><div class="reading"><small>Gy</small><strong id="gy">—</strong></div><div class="reading"><small>Gz</small><strong id="gz">—</strong></div></div><div class="section-label">Từ trường · µT (nếu có)</div><div class="reading-grid"><div class="reading"><small>Mx</small><strong id="mx">—</strong></div><div class="reading"><small>My</small><strong id="my">—</strong></div><div class="reading"><small>Mz</small><strong id="mz">—</strong></div></div><p class="foot" id="message">Đang kết nối máy chủ Ubuntu...</p></section>
+</div>
+<section class="panel system"><h2>Hệ thống</h2><div class="statusline"><span>Wi-Fi ESP32: <strong id="deviceOnline">Offline</strong></span><span>IP: <strong id="deviceIp">—</strong></span><span>Robot: <strong id="robotState">—</strong></span><span>Uptime ESP32: <strong id="uptime">—</strong></span></div><p id="systemError" role="status">Chưa có thiết bị.</p><h2>Từng bánh</h2><table><thead><tr><th>Bánh</th><th>PWM phần mềm đã áp dụng (±255)</th><th>RPM đo thực tế</th></tr></thead><tbody><tr><th>FL</th><td id="pwmFL">—</td><td id="rpmFL">—</td></tr><tr><th>FR</th><td id="pwmFR">—</td><td id="rpmFR">—</td></tr><tr><th>RL</th><td id="pwmRL">—</td><td id="rpmRL">—</td></tr><tr><th>RR</th><td id="pwmRR">—</td><td id="rpmRR">—</td></tr></tbody></table><p class="hint">PWM là duty phần mềm đã ghi ra, không phải tốc độ quay đo được. RPM chỉ hiển thị khi encoder có dữ liệu và số đếm/vòng hợp lệ.</p></section></main>
+
+<script src="/static/app.js" defer></script>
+</body>
+</html>
