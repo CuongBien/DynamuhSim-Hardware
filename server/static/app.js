@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const labels = {FORWARD:'TIẾN',BACKWARD:'LÙI',STRAFE_LEFT:'TRÁI',STRAFE_RIGHT:'PHẢI',ROTATE_LEFT:'XOAY TRÁI',ROTATE_RIGHT:'XOAY PHẢI',STOP:'DỪNG'};
 let active='STOP', heldKey=null, heldPointer=null, timer=null, connected=false;
 let epoch=null, hold=null, sending=false, pending=null, stopPending=false;
-let socket=null, lastFrame=0;
+let socket=null, lastFrame=0, lastErrorAt=0;
 const speed=()=>Number($('speed').value);
 function label(){
  $('movement').textContent=labels[active];
@@ -36,6 +36,7 @@ async function command(direction){
     if(stopping)epoch=result.control_epoch;
    }catch(error){
     clearHold();pending=null;connected=false;
+    lastErrorAt=Date.now();
     $('message').textContent='Lệnh thất bại: '+error.message+'. Thả và nhấn lại khi kết nối sẵn sàng.';
     if(!stopping)stopPending=true;
    }
@@ -98,7 +99,7 @@ function render(frame){
  for(const field of ['ax','ay','az','gx','gy','gz'])value(field,i.valid?i[field]:null);
  for(const field of ['mx','my','mz'])value(field,i.mag_valid?i[field]:null);
  for(const w of ['FL','FR','RL','RR']){value('pwm'+w,m.ok?m[w].applied_pwm:null);value('rpm'+w,m.ok&&m[w].encoder_valid?m[w].rpm:null);}
- $('message').textContent=connected?'Đang nhận dữ liệu qua Ubuntu.':'Đang chờ ESP32 kết nối Ubuntu.';
+ if(Date.now()-lastErrorAt>=3000)$('message').textContent=connected?'Đang nhận dữ liệu qua Ubuntu.':'Đang chờ ESP32 kết nối Ubuntu.';
 }
 function offline(){
  if(active!=='STOP')stop();connected=false;
