@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import socket
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,31 @@ from server.services.robot_service import RobotService
 STATIC = Path(__file__).parent / "static"
 
 
+def _enable_tcp_nodelay():
+    """Disable Nagle on Uvicorn client sockets so split header/body writes do not stall 200 ms."""
+    try:
+        from uvicorn.protocols.http.h11_impl import H11Protocol
+    except ImportError:
+        return
+    if getattr(H11Protocol.connection_made, "_nodelay_patched", False):
+        return
+    orig = H11Protocol.connection_made
+
+    def connection_made(self, transport):
+        sock = transport.get_extra_info("socket")
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+        return orig(self, transport)
+
+    connection_made._nodelay_patched = True
+    H11Protocol.connection_made = connection_made
+
+
 def create_app(settings=None, clock=time.monotonic):
+    _enable_tcp_nodelay()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     settings = settings or Settings.from_env()
     robot = RobotService(settings, clock)
