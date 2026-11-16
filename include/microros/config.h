@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include "core/types.h"
 
 namespace MicroRosConfig {
 // Configure measured OUTPUT-wheel parameters here, independently of web PWM.
@@ -18,8 +19,8 @@ inline constexpr Calibration CALIBRATION{
     0.10,                      // halfWidthM: 10 cm (center to left/right wheel)
     0.03,                      // radiusM: 30 mm radius (standard 60 mm Mecanum)
     {29.3, 29.3, 29.3, 29.3},  // wheelRadPerSecAtFullPwm: ~280 RPM at full duty
-    0.5, 0.5, 1.5,             // maxVx, maxVy (m/s), maxWz (rad/s)
-    102                        // maxPwm: 40% duty limit (102 / 255) for safe bench testing
+    0.88, 0.88, 4.4,           // maxVx, maxVy (m/s), maxWz (rad/s) — full-scale open-loop range
+    255                        // maxPwm: allow 0..100% duty controlled dynamically from Jetson cmd_vel
 };
 inline constexpr uint32_t COMMAND_MS = 300;
 inline constexpr uint32_t BAUD = 115200;
@@ -32,4 +33,20 @@ inline constexpr bool USE_UART0 = true;
 inline constexpr std::array<const char *, 4> JOINT_NAMES = {
     "front_left_wheel_joint", "front_right_wheel_joint",
     "rear_left_wheel_joint", "rear_right_wheel_joint"};
+
+struct EncoderCalibration {
+  bool enabled = true;
+  bool confirmed = false; // Set true only after verifying wheel signs and countsPerRev.
+  std::array<Core::EncoderPins, Core::WHEEL_COUNT> pins{};
+  std::array<int8_t, Core::WHEEL_COUNT> sign{1, 1, 1, 1}; // +1/-1 so forward roll is positive.
+  double countsPerRev = 0.0; // x4 counts per output-wheel revolution; 0 = uncalibrated.
+  uint32_t publishMs = 50; // 20 Hz to share 115200 UART cleanly with IMU & diagnostics.
+};
+inline constexpr EncoderCalibration ENCODER{
+    true,
+    false,
+    {{{1, 2}, {35, 36}, {18, 21}, {37, 38}}}, // FL, FR, RL, RR
+    {1, 1, 1, 1},
+    0.0,
+    50};
 }
