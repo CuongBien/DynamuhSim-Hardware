@@ -1,42 +1,47 @@
-# Thong so kich thuoc that cua robot DynamuhSim (don vi: met va radian).
-# Quy uoc REP-103:
-#   +X: huong ve mui xe | +Y: sang TRAI | +Z: huong LEN TREN
-#   Moc ngang (x=0, y=0) o chinh giua 4 banh xe.
-#   Cac chieu cao ben duoi ghi theo "tu mat san len" (z_from_floor) cho de do bang thuoc.
+# Robot DynamuhSim - Prototype V0.1
+# Units: meters and radians (REP-103: +X forward, +Y left, +Z upward)
+# Horizontal origin (0, 0): geometric center of the four wheel centers.
 
 chassis:
-  length: 0.26        # Chieu dai tong khung xe (m)
-  width: 0.22         # Chieu rong tong khung xe (m)
-  height: 0.14        # Chieu cao tong khung xe tu san len noc (m)
-  ground_clearance: 0.025  # Khoang sang gam xe tinh tu mat san (m)
+  # Measured deck plate footprint (0.255 x 0.150 m) and top plate height (level 3 = 0.210 m).
+  # Outer robot envelope width is 0.220 m (retained in Nav2 conservative footprint: 0.255 x 0.220 m).
+  length: 0.255
+  width: 0.150
+  height: 0.210
+  # Reported ground clearance (level 1 height); not yet verified against lowest protruding part.
+  ground_clearance: 0.050
+  envelope_length: 0.255
+  envelope_width: 0.220
 
 wheels:
-  radius: 0.030       # Ban kinh banh Mecanum (m) -> 60mm = 0.030
-  width: 0.030        # Be rong banh (m)
-  half_length: 0.100  # Nua khoang cach tam banh truoc <-> sau (m)
-  half_width: 0.100   # Nua khoang cach tam banh trai <-> phai (m)
+  radius: 0.031
+  width: 0.025
+  half_length: 0.055
+  half_width: 0.090
 
-# Toa do cac cam bien tinh tu tam giua xe (x, y) va chieu cao tu mat san (z_from_floor)
 lidar:
-  x: 0.070
+  # Selected placement: level 3 (E01 placement comparison + E01.4A nominal orientation).
+  x: 0.060
   y: 0.000
-  z_from_floor: 0.162   # Mat san -> giua khe kinh den YDLIDAR X3 (m)
-  roll: 0.0
-  pitch: 0.0
-  yaw: 0.0              # Chinh +/- 1.5708 (90 deg) hoac 3.1416 (180 deg) neu tia 0 deg lech mui xe
+  z_from_floor: 0.240
+  roll: 0.0   # provisional until physical levelness is validated
+  pitch: 0.0  # provisional until physical levelness is validated
+  yaw: 3.141592653589793
 
 camera:
-  x: 0.000              # Tam xe theo truc truoc-sau (m)
+  # Uncalibrated / unverified parameters preserved from baseline.
+  x: 0.000
   y: 0.000
-  z_from_floor: 0.360   # Mat san -> tam mat kinh truoc D435i (m)
+  z_from_floor: 0.360
   roll: 0.0
-  pitch: 0.0            # Duong (+) la chuc xuong duoi
+  pitch: 0.0
   yaw: 0.0
 
 imu:
+  # Uncalibrated / unverified parameters preserved from baseline.
   x: 0.005
   y: 0.000
-  z_from_floor: 0.060   # Mat san -> bo ICM-20948 (m)
+  z_from_floor: 0.060
   roll: 0.0
   pitch: 0.0
   yaw: 0.0

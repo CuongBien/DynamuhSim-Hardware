@@ -1,0 +1,103 @@
+{
+  "task": "E02.2-E02.3 Robot Description V0.1 Update & TF Integration Validation",
+  "date": "2026-11-20T22:06:30+07:00",
+  "overall_status": "PASS",
+  "tests": [
+    {
+      "id": "E02_2_YAML_SYNTAX",
+      "description": "Validate dimensions.yaml syntax and V0.1 parameter keys",
+      "status": "PASS",
+      "expected": "Valid YAML with chassis, wheels, lidar, camera, imu keys",
+      "observed": "YAML_OK keys: ['chassis', 'wheels', 'lidar', 'camera', 'imu']",
+      "evidence": "python3 yaml.safe_load on ros2/dynamuhsim_description/config/dimensions.yaml"
+    },
+    {
+      "id": "E02_2_XACRO_CHECK_URDF",
+      "description": "Expand dynamuhsim.urdf.xacro and validate URDF tree with check_urdf",
+      "status": "PASS",
+      "expected": "Valid single-root XML tree with no duplicate links or joints",
+      "observed": "9 unique links, 8 unique joints, check_urdf: Successfully Parsed XML (root: base_footprint)",
+      "evidence": "xacro + ElementTree check + check_urdf"
+    },
+    {
+      "id": "E02_2_WHEEL_ORIGINS",
+      "description": "Verify nominal Mecanum wheel joint translations relative to base_link",
+      "status": "PASS",
+      "expected": "FL [0.055, 0.090, 0.0], FR [0.055, -0.090, 0.0], RL [-0.055, 0.090, 0.0], RR [-0.055, -0.090, 0.0]",
+      "observed": "FL [0.055, 0.09, 0.0], FR [0.055, -0.09, 0.0], RL [-0.055, 0.09, 0.0], RR [-0.055, -0.09, 0.0]",
+      "evidence": "Expanded URDF joint origins"
+    },
+    {
+      "id": "E02_2_CONSERVATIVE_FOOTPRINT",
+      "description": "Preserve conservative 0.255 x 0.220 m navigation footprint separately from 0.150 m plate width",
+      "status": "PASS",
+      "expected": "envelope 0.255 x 0.220 m documented in dimensions.yaml and preserved in nav2_mecanum.yaml",
+      "observed": "envelope_length: 0.255, envelope_width: 0.220; nav2_mecanum.yaml footprint [[0.1275, 0.110], [0.1275, -0.110], [-0.1275, -0.110], [-0.1275, 0.110]]",
+      "evidence": "ros2/dynamuhsim_description/config/dimensions.yaml & ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml"
+    },
+    {
+      "id": "E02_2_COLCON_BUILD",
+      "description": "Build dynamuhsim_description and dynamuhsim_lidar in ROS 2 Jazzy workspace",
+      "status": "PASS",
+      "expected": "Zero build errors",
+      "observed": "Summary: 2 packages finished [0.66s]",
+      "evidence": "colcon build --symlink-install --packages-select dynamuhsim_description dynamuhsim_lidar"
+    },
+    {
+      "id": "E02_3_TF_FOOTPRINT_TO_BASE",
+      "description": "Verify base_footprint -> base_link runtime transform",
+      "status": "PASS",
+      "expected": "Translation [0.000, 0.000, 0.031], Quaternion [0.000, 0.000, 0.000, 1.000]",
+      "observed": "Translation [0.000, 0.000, 0.031], Quaternion [0.000, 0.000, 0.000, 1.000]",
+      "evidence": "ros2 run tf2_ros tf2_echo base_footprint base_link"
+    },
+    {
+      "id": "E02_3_TF_BASE_TO_LASER",
+      "description": "Verify base_link -> laser_frame runtime transform",
+      "status": "PASS",
+      "expected": "Translation [0.060, 0.000, 0.209], Quaternion [0.000, 0.000, 1.000, 0.000], Yaw 180 deg",
+      "observed": "Translation [0.060, 0.000, 0.209], Quaternion [0.000, 0.000, 1.000, 0.000], RPY deg [0.000, -0.000, 180.000]",
+      "evidence": "ros2 run tf2_ros tf2_echo base_link laser_frame (standalone and integrated)"
+    },
+    {
+      "id": "E02_3_TF_FOOTPRINT_TO_LASER",
+      "description": "Verify base_footprint -> laser_frame runtime transform",
+      "status": "PASS",
+      "expected": "Translation [0.060, 0.000, 0.240], Quaternion [0.000, 0.000, 1.000, 0.000], Yaw 180 deg",
+      "observed": "Translation [0.060, 0.000, 0.240], Quaternion [0.000, 0.000, 1.000, 0.000], RPY deg [0.000, -0.000, 180.000]",
+      "evidence": "ros2 run tf2_ros tf2_echo base_footprint laser_frame"
+    },
+    {
+      "id": "E02_3_SINGLE_TF_OWNER",
+      "description": "Verify only robot_state_publisher publishes /tf_static during integrated launch",
+      "status": "PASS",
+      "expected": "Publisher count: 1 (robot_state_publisher), no static_tf_pub_laser",
+      "observed": "Publisher count: 1, Node name: robot_state_publisher",
+      "evidence": "ros2 topic info /tf_static -v with display.launch.py + ydlidar_x3.launch.py use_static_tf:=false"
+    },
+    {
+      "id": "E02_3_SCAN_QOS_AND_FRAME",
+      "description": "Verify /scan topic frame_id and Best Effort QoS during integrated launch",
+      "status": "PASS",
+      "expected": "Publisher ydlidar_ros2_driver_node, Reliability BEST_EFFORT, frame_id laser_frame",
+      "observed": "Publisher count: 1 (ydlidar_ros2_driver_node), Reliability BEST_EFFORT, frame_id laser_frame, 718 beams",
+      "evidence": "ros2 topic info /scan -v & ros2 topic echo /scan --once --no-arr"
+    },
+    {
+      "id": "E02_3_VIEW_FRAMES_GRAPH",
+      "description": "Generate TF tree diagram for full robot frame hierarchy",
+      "status": "PASS",
+      "expected": "base_footprint -> base_link -> {laser_frame, camera_link, imu_link, 4 wheel links}",
+      "observed": "Generated docs/e02_2_e02_3/frames_2026-11-20_22.06.26.pdf and .gv with all 9 frames",
+      "evidence": "ros2 run tf2_tools view_frames"
+    },
+    {
+      "id": "E02_3_RVIZ_AND_4DIR_ACCEPTANCE",
+      "description": "Visual RobotModel + LaserScan (Fixed Frame = base_link) and 4-direction obstacle check",
+      "status": "PASS",
+      "expected": "3-plate chassis + 4 wheels + obstacles aligned in FRONT/+X, LEFT/+Y, BACK/-X, RIGHT/-Y",
+      "observed": "Confirmed PASS by operator after physical RViz + 4-direction acceptance run ('nghiem thu okay het roi')",
+      "evidence": "Operator acceptance confirmation (2026-11-20 21:44 +07)"
+    }
+  ]
+}

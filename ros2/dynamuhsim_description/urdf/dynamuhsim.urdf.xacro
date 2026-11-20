@@ -15,9 +15,17 @@
 
   <xacro:property name="body_h" value="${chassis_h - ground_clearance}"/>
   <xacro:property name="body_center_z" value="${ground_clearance + body_h / 2.0 - wheel_r}"/>
+  <!-- Measured pole diameter is 0.003 m (radius 0.0015 m); plate thickness and corner XY are provisional visualization placeholders. -->
+  <xacro:property name="plate_t" value="0.004"/>
+  <xacro:property name="standoff_r" value="0.0015"/>
+  <xacro:property name="standoff_dx" value="${chassis_l / 2.0 - 0.015}"/>
+  <xacro:property name="standoff_dy" value="${chassis_w / 2.0 - 0.015}"/>
 
   <material name="chassis_dark">
     <color rgba="0.18 0.22 0.28 1.0"/>
+  </material>
+  <material name="standoff_brass">
+    <color rgba="0.78 0.62 0.25 1.0"/>
   </material>
   <material name="wheel_rubber">
     <color rgba="0.10 0.10 0.12 1.0"/>
@@ -37,14 +45,36 @@
     <origin xyz="0.0 0.0 ${wheel_r}" rpy="0.0 0.0 0.0"/>
   </joint>
 
-  <link name="base_link">
+  <xacro:macro name="deck_plate" params="z_from_floor">
     <visual>
-      <origin xyz="0.0 0.0 ${body_center_z}" rpy="0.0 0.0 0.0"/>
+      <origin xyz="0.0 0.0 ${z_from_floor - wheel_r}" rpy="0.0 0.0 0.0"/>
       <geometry>
-        <box size="${chassis_l} ${chassis_w} ${body_h}"/>
+        <box size="${chassis_l} ${chassis_w} ${plate_t}"/>
       </geometry>
       <material name="chassis_dark"/>
     </visual>
+  </xacro:macro>
+
+  <xacro:macro name="corner_standoff" params="sx sy">
+    <visual>
+      <origin xyz="${sx * standoff_dx} ${sy * standoff_dy} ${body_center_z}" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <cylinder radius="${standoff_r}" length="${body_h}"/>
+      </geometry>
+      <material name="standoff_brass"/>
+    </visual>
+  </xacro:macro>
+
+  <link name="base_link">
+    <!-- Three deck plates at 5 cm, 13 cm, and 21 cm from floor (approx. 4 mm thick). -->
+    <xacro:deck_plate z_from_floor="${ground_clearance}"/>
+    <xacro:deck_plate z_from_floor="${(ground_clearance + chassis_h) / 2.0}"/>
+    <xacro:deck_plate z_from_floor="${chassis_h}"/>
+    <xacro:corner_standoff sx="1" sy="1"/>
+    <xacro:corner_standoff sx="1" sy="-1"/>
+    <xacro:corner_standoff sx="-1" sy="1"/>
+    <xacro:corner_standoff sx="-1" sy="-1"/>
+    <!-- Collision box covers nominal deck envelope; conservative Nav2 footprint (0.255 x 0.220 m) is kept in nav2_mecanum.yaml. -->
     <collision>
       <origin xyz="0.0 0.0 ${body_center_z}" rpy="0.0 0.0 0.0"/>
       <geometry>
@@ -62,7 +92,8 @@
         </geometry>
         <material name="wheel_rubber"/>
       </visual>
-      <collision>
+      <!-- Collision box covers nominal deck envelope; conservative Nav2 footprint (0.255 x 0.220 m) is kept in nav2_mecanum.yaml. -->
+    <collision>
         <origin xyz="0.0 0.0 0.0" rpy="${pi / 2.0} 0.0 0.0"/>
         <geometry>
           <cylinder radius="${wheel_r}" length="${wheel_w}"/>
