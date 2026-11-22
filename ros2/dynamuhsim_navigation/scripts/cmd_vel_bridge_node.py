@@ -23,6 +23,8 @@ class CmdVelBridge(Node):
         self.declare_parameter("max_vx", 0.30)
         self.declare_parameter("max_vy", 0.25)
         self.declare_parameter("max_wz", 1.00)
+        self.declare_parameter("min_vx_active", 0.0)
+        self.declare_parameter("min_wz_active", 0.0)
         self.declare_parameter("forward_step_threshold", 0.0)
         self.declare_parameter("command_timeout_s", 0.25)
         self.declare_parameter("publish_rate_hz", 20.0)
@@ -31,6 +33,8 @@ class CmdVelBridge(Node):
         self.max_vx = float(self.get_parameter("max_vx").value)
         self.max_vy = float(self.get_parameter("max_vy").value)
         self.max_wz = float(self.get_parameter("max_wz").value)
+        self.min_vx_active = float(self.get_parameter("min_vx_active").value)
+        self.min_wz_active = float(self.get_parameter("min_wz_active").value)
         self.forward_step_threshold = float(self.get_parameter("forward_step_threshold").value)
         self.timeout_s = float(self.get_parameter("command_timeout_s").value)
 
@@ -79,6 +83,19 @@ class CmdVelBridge(Node):
         if self.forward_step_threshold > 0.0:
             # Compensate for the measured motor dead zone during a straight trial.
             clamped.linear.x = self.max_vx if vx >= self.forward_step_threshold else 0.0
+        else:
+            if self.min_vx_active > 0.0:
+                if abs(vx) >= 0.03:
+                    mag = min(self.max_vx, max(abs(clamped.linear.x), self.min_vx_active))
+                    clamped.linear.x = math.copysign(mag, vx)
+                else:
+                    clamped.linear.x = 0.0
+            if self.min_wz_active > 0.0 and clamped.linear.x == 0.0 and clamped.linear.y == 0.0:
+                if abs(wz) >= 0.08:
+                    mag = min(self.max_wz, max(abs(clamped.angular.z), self.min_wz_active))
+                    clamped.angular.z = math.copysign(mag, wz)
+                else:
+                    clamped.angular.z = 0.0
         self._last_cmd = clamped
         self._last_cmd_at = time.monotonic()
 

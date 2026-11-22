@@ -116,6 +116,24 @@ Cây hành vi chỉ tính đường và bám đường; progress checker yêu c�
 truyền `drive_profile:=limited` kèm `--limited`.
 So sánh quãng đường và hướng đo bằng dấu sàn với báo cáo từ encoder và AMCL.
 
+## E06.3 — Đặt goal trực tiếp trên RViz (`rviz_navigation.launch.py`)
+
+Dừng launch E06.2 cũ trước (giữ phiên E05 `localization.launch.py` chạy nền), sau đó mở:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/dynamuhsim_ros2_ws/install/setup.bash
+ARG="motor_cmd_topic:=/dynamuhsim/cmd_vel"
+ros2 launch dynamuhsim_navigation rviz_navigation.launch.py $ARG
+```
+
+Launch mở `planner_server`, `controller_server` (MPPI), `velocity_smoother`,
+`behavior_server`, `bt_navigator` (có replanning mặc định và nhận `/goal_pose`
+từ công cụ **Nav2 Goal** trên `rviz/nav2.rviz`), và `cmd_vel_bridge` với bù
+dead-zone cho cả tiến/lùi (`min_vx_active=0.42..0.48`) và xoay tại chỗ
+(`min_wz_active=2.6..3.0` khi `vx=0`). Luôn thử trước ở hành lang trống
+(`1–2 m`) và giữ công tắc ngắt nguồn motor trong tầm tay.
+
 ## Quét bản đồ hành lang bằng LiDAR (`odom_source:=lidar`)
 
 1. Mở SLAM (tự chạy YDLIDAR X3 + ICP LiDAR Odometry + `slam_toolbox` + RViz2):

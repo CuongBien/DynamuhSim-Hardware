@@ -1,0 +1,108 @@
+"""Launch interactive RViz Nav2 (planner, MPPI, behaviors, replanning BT) on an active E05 session."""
+
+from pathlib import Path
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    share = Path(get_package_share_directory("dynamuhsim_navigation"))
+    params = [
+        str(share / "config/nav2_mecanum.yaml"),
+        str(share / "config/rviz_navigation.yaml"),
+    ]
+    controller_output = "/nav_rviz/controller_cmd_vel"
+    smoothed_output = "/nav_rviz/smoothed_cmd_vel"
+
+    planner = Node(
+        package="nav2_planner",
+        executable="planner_server",
+        name="planner_server",
+        parameters=params,
+        output="screen",
+    )
+    controller = Node(
+        package="nav2_controller",
+        executable="controller_server",
+        name="controller_server",
+        parameters=params,
+        remappings=[("cmd_vel", controller_output)],
+        output="screen",
+    )
+    smoother = Node(
+        package="nav2_velocity_smoother",
+        executable="velocity_smoother",
+        name="velocity_smoother",
+        parameters=params,
+        remappings=[("cmd_vel", controller_output), ("cmd_vel_smoothed", smoothed_output)],
+        output="screen",
+    )
+    behaviors = Node(
+        package="nav2_behaviors",
+        executable="behavior_server",
+        name="behavior_server",
+        parameters=params,
+        remappings=[("cmd_vel", smoothed_output)],
+        output="screen",
+    )
+    navigator = Node(
+        package="nav2_bt_navigator",
+        executable="bt_navigator",
+        name="bt_navigator",
+        parameters=params,
+        output="screen",
+    )
+    bridge = Node(
+        package="dynamuhsim_navigation",
+        executable="cmd_vel_bridge_node.py",
+        name="cmd_vel_bridge",
+        parameters=[*params, {
+            "in_topic": smoothed_output,
+            "out_topic": LaunchConfiguration("motor_cmd_topic"),
+        }],
+        output="screen",
+    )
+    manager = Node(
+        package="nav2_lifecycle_manager",
+        executable="lifecycle_manager",
+        name="lifecycle_manager_nav_rviz",
+        parameters=[{"autostart": True, "node_names": [
+            "planner_server",
+            "controller_server",
+            "velocity_smoother",
+            "behavior_server",
+            "bt_navigator",
+        ]}],
+        output="screen",
+    )
+    rviz = Node(
+        package="rviz2",
+        executable="rviz2",
+        name="rviz_nav2",
+        condition=IfCondition(LaunchConfiguration("rviz")),
+        arguments=["-d", str(share / "rviz/nav2.rviz")],
+        output="screen",
+    )
+
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            "motor_cmd_topic",
+            default_value="/e063/dry_run_motor_cmd_vel",
+            choices=["/e063/dry_run_motor_cmd_vel", "/dynamuhsim/cmd_vel"],
+            description="Set /dynamuhsim/cmd_vel only when robot lane is clear and supervised.",
+        ),
+        DeclareLaunchArgument("rviz", default_value="true"),
+        planner,
+        controller,
+        smoother,
+        behaviors,
+        navigator,
+        bridge,
+        manager,
+        rviz,
+    ])
