@@ -1,0 +1,28 @@
+icp_odometry:
+  ros__parameters:
+    use_sim_time: false
+    frame_id: base_footprint
+    odom_frame_id: odom
+    publish_tf: true
+    wait_for_transform: 0.2
+    qos: 2  # Best Effort to match /scan from ydlidar_ros2_driver
+    scan_range_min: 0.12
+    scan_range_max: 8.0
+    scan_voxel_size: 0.03
+    scan_normal_k: 5
+    topic_queue_size: 2
+    publish_null_when_lost: true
+
+    # Force planar 2D (x, y, yaw) and keep PointToPoint fallback active in corridors
+    Reg/Force3DoF: "true"
+    Icp/Strategy: "1"
+    Icp/PointToPlane: "true"
+    Icp/PointToPlaneLowComplexityStrategy: "2"
+    Icp/MaxCorrespondenceDistance: "0.25"
+    Icp/MaxTranslation: "0.5"
+    Icp/MaxRotation: "0.78"
+    Icp/CorrespondenceRatio: "0.1"
+    Icp/Iterations: "30"
+    Odom/ScanKeyFrameThr: "0.9"
+    OdomF2M/ScanSubtractRadius: "0.05"
+    OdomF2M/ScanMaxSize: "2000"
