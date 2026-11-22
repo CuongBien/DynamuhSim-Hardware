@@ -48,6 +48,7 @@ def _launch_setup(context, *args, **kwargs):
     share_dir = get_package_share_directory("dynamuhsim_lidar")
     params_file = LaunchConfiguration("params_file").perform(context)
     port = LaunchConfiguration("port").perform(context).strip()
+    fixed_resolution = LaunchConfiguration("fixed_resolution").perform(context)
     use_static_tf = LaunchConfiguration("use_static_tf")
     rviz = LaunchConfiguration("rviz")
     rviz_config = os.path.join(share_dir, "rviz", "ydlidar_x3.rviz")
@@ -55,6 +56,8 @@ def _launch_setup(context, *args, **kwargs):
     parameters = [params_file]
     if port:
         parameters.append({"port": port})
+    if fixed_resolution:
+        parameters.append({"fixed_resolution": fixed_resolution == "true"})
 
     driver_node = Node(
         package="ydlidar_ros2_driver",
@@ -111,6 +114,12 @@ def generate_launch_description():
             "port",
             default_value="",
             description="Optional serial port override (e.g. /dev/ydlidar or /dev/ttyUSB0).",
+        ),
+        DeclareLaunchArgument(
+            "fixed_resolution",
+            default_value="",
+            choices=["", "true", "false"],
+            description="Optional scan resolution override. Leave empty to use the parameters file.",
         ),
         DeclareLaunchArgument(
             "use_static_tf",
