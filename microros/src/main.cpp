@@ -13,20 +13,89 @@
 #include <cstdio>
 #include <cstring>
 #include "config/settings.h"
-#include "drivers/motor_driver.h"
 #include "drivers/imu_driver.h"
 #include "microros/control.h"
 #include "microros/encoder.h"
+#include "microros/wheel_pid.h"
 
 namespace {
 static_assert(MicroRosConfig::COMMAND_MS+Config::MOTOR_CONTROL_PERIOD_MS < 500, "Local deadman margin");
-Drivers::MotorDriver motors[4] = {
-  Drivers::MotorDriver{Config::MOTOR_CONFIGS[0]}, Drivers::MotorDriver{Config::MOTOR_CONFIGS[1]},
-  Drivers::MotorDriver{Config::MOTOR_CONFIGS[2]}, Drivers::MotorDriver{Config::MOTOR_CONFIGS[3]}};
+
+// Glitch-free motor channel for closed-loop PID: never drops LEDC PWM to 0 on
+// same-direction duty updates (unlike open-loop MotorDriver::writeOutput).
+class SmoothMotorChannel {
+ public:
+  explicit constexpr SmoothMotorChannel(Core::MotorConfig config) : config_(config) {}
+  bool begin() {
+    commanded_ = applied_ = 0;
+    reversing_ = false;
+    pinMode(config_.pins.pwm, OUTPUT);
+    digitalWrite(config_.pins.pwm, LOW);
+    pinMode(config_.pins.in1, OUTPUT);
+    pinMode(config_.pins.in2, OUTPUT);
+    digitalWrite(config_.pins.in1, LOW);
+    digitalWrite(config_.pins.in2, LOW);
+    if (!ledcAttachChannel(config_.pins.pwm, Config::PWM_HZ,
+                           Config::PWM_BITS, config_.pwmChannel)) {
+      digitalWrite(config_.pins.pwm, LOW);
+      return false;
+    }
+    initialized_ = true;
+    stop();
+    return true;
+  }
+  void stop() {
+    commanded_ = 0;
+    reversing_ = false;
+    if (!initialized_) return;
+    ledcWrite(config_.pins.pwm, 0);
+    digitalWrite(config_.pins.in1, LOW);
+    digitalWrite(config_.pins.in2, LOW);
+    applied_ = 0;
+  }
+  void setSpeed(int16_t speed) {
+    if (!initialized_) return;
+    commanded_ = std::clamp<int16_t>(speed, -Config::MAX_PWM, Config::MAX_PWM);
+    if (commanded_ == 0) {
+      if (applied_ != 0 || reversing_) stop();
+      return;
+    }
+    const int16_t target = config_.invertDirection ? -commanded_ : commanded_;
+    if (int32_t(applied_) * target < 0) {
+      ledcWrite(config_.pins.pwm, 0);
+      digitalWrite(config_.pins.in1, LOW);
+      digitalWrite(config_.pins.in2, LOW);
+      applied_ = 0;
+      stoppedAt_ = millis();
+      reversing_ = true;
+      return;
+    }
+    if (reversing_ && uint32_t(millis() - stoppedAt_) < Config::MOTOR_REVERSE_DEADTIME_MS) return;
+    reversing_ = false;
+    if (target == applied_) return;
+    if (applied_ == 0) {
+      digitalWrite(config_.pins.in1, target > 0 ? HIGH : LOW);
+      digitalWrite(config_.pins.in2, target < 0 ? HIGH : LOW);
+    }
+    ledcWrite(config_.pins.pwm, target < 0 ? -target : target);
+    applied_ = target;
+  }
+  int16_t getAppliedSpeed() const { return applied_; }
+ private:
+  const Core::MotorConfig config_;
+  bool initialized_ = false, reversing_ = false;
+  int16_t commanded_ = 0, applied_ = 0;
+  uint32_t stoppedAt_ = 0;
+};
+
+SmoothMotorChannel motors[4] = {
+  SmoothMotorChannel{Config::MOTOR_CONFIGS[0]}, SmoothMotorChannel{Config::MOTOR_CONFIGS[1]},
+  SmoothMotorChannel{Config::MOTOR_CONFIGS[2]}, SmoothMotorChannel{Config::MOTOR_CONFIGS[3]}};
 Drivers::ImuDriver imu;
 MicroRos::EncoderBank encoders;
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 MicroRos::Control control;
+MicroRos::WheelPidBank wheelPid;
 Communication::ImuReading reading;
 Core::WheelSpeeds applied{};
 const char *stopReason = "BOOT_STOP";
@@ -42,10 +111,39 @@ void disconnected(const char *why) {
 void motorTask(void *) {
   TickType_t wake=xTaskGetTickCount();
   for (;;) {
+    const uint32_t now=millis();
+    const bool usePid=MicroRos::pidConfigured(MicroRosConfig::PID) &&
+                      encoders.initialized() &&
+                      MicroRos::encoderCalibrated(MicroRosConfig::ENCODER);
+    std::array<double,Core::WHEEL_COUNT> targets{};
+    Core::WheelSpeeds duty{};
+    bool pidActive=false;
+    const char *reason=nullptr;
+
     portENTER_CRITICAL(&mux);
-    const auto duty=control.tick(millis(), Config::MOTOR_OUTPUT_ENABLED, MicroRosConfig::CALIBRATION);
-    const char *reason=control.reason();
+    if (usePid) {
+      pidActive=control.tickTargets(now,Config::MOTOR_OUTPUT_ENABLED,MicroRosConfig::CALIBRATION,targets);
+    } else {
+      duty=control.tick(now,Config::MOTOR_OUTPUT_ENABLED,MicroRosConfig::CALIBRATION);
+    }
+    reason=control.reason();
     portEXIT_CRITICAL(&mux);
+
+    if (usePid) {
+      if (pidActive) {
+        std::array<int64_t,Core::WHEEL_COUNT> ticks{};
+        std::array<uint64_t,Core::WHEEL_COUNT> invalid{};
+        encoders.readTicks(MicroRosConfig::ENCODER,ticks,invalid);
+        duty=wheelPid.update(targets,true,ticks,now,MicroRosConfig::ENCODER,
+                             MicroRosConfig::PID,MicroRosConfig::CALIBRATION.maxPwm);
+      } else {
+        wheelPid.reset();
+        duty={};
+      }
+    } else {
+      wheelPid.reset();
+    }
+
     Core::WheelSpeeds actual{};
     for (size_t i=0;i<4;++i) { motors[i].setSpeed(duty[i]); actual[i]=motors[i].getAppliedSpeed(); }
     portENTER_CRITICAL(&mux);
@@ -236,8 +334,9 @@ bool publishDiagnostics() {
   std::array<int64_t,Core::WHEEL_COUNT> ticks{};
   std::array<uint64_t,Core::WHEEL_COUNT> invalid{};
   encoders.readTicks(MicroRosConfig::ENCODER,ticks,invalid);
+  const bool pidOn=MicroRos::pidConfigured(MicroRosConfig::PID) && encCalibrated;
   value(0,"%s",connected?"true":"false");value(1,"%s",enabled?"true":"false");value(2,"%s",reason);
-  value(3,"%s",calibrated?"verified_open_loop":"UNCONFIGURED_MOVE_BLOCKED");
+  value(3,"%s",calibrated?(pidOn?"verified_pid_closed_loop":"verified_open_loop"):"UNCONFIGURED_MOVE_BLOCKED");
   value(4,"%s",synchronized?"synced":"UNSYNCED_IMU_NOT_PUBLISHED");
   value(5,"%s",imuTaskReady && sample.initialized?"true":"false");
   value(6,"%s",sample.readStatus);value(7,"%lu",static_cast<unsigned long>(sample.sampleSeq));
@@ -292,7 +391,7 @@ void rosTask(void *) {
         ok=code==RCL_RET_OK || code==RCL_RET_TIMEOUT;
       }
       if (ok && uint32_t(now-lastImu)>=MicroRosConfig::IMU_PUBLISH_MS) {lastImu=now;ok=publishImu();}
-      if (ok && uint32_t(now-lastJoint)>=MicroRosConfig::ENCODER.publishMs) {lastJoint=now;ok=publishJointStates(now);}
+      if (ok && uint32_t(now-lastJoint)>=MicroRosConfig::ENCODER.publishMs) {lastJoint=now;ok=publishJointStates(millis());}
       if (ok && uint32_t(now-lastDiag)>=1000) {lastDiag=now;ok=publishDiagnostics();}
       if (ok && uint32_t(now-lastSync)>=5000) {
         lastSync=now;synchronized=rmw_uros_sync_session(100)==RMW_RET_OK && rmw_uros_epoch_synchronized();
