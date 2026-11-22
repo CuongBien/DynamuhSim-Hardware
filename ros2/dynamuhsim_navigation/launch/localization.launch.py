@@ -1,0 +1,74 @@
+"""Launch E05 localization on a saved map with wheel odometry and YDLIDAR X3."""
+
+from pathlib import Path
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    navigation_share = Path(get_package_share_directory("dynamuhsim_navigation"))
+    bringup_share = Path(get_package_share_directory("dynamuhsim_bringup"))
+    lidar_share = Path(get_package_share_directory("dynamuhsim_lidar"))
+    nav2_share = Path(get_package_share_directory("nav2_bringup"))
+
+    wheel_odom = GroupAction([
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(str(bringup_share / "launch/wheel_odom.launch.py")),
+            launch_arguments={
+                "use_agent": LaunchConfiguration("use_agent"),
+                "publish_tf": "true",
+            }.items(),
+        ),
+    ])
+
+    lidar = GroupAction(
+        condition=IfCondition(LaunchConfiguration("use_lidar")),
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(str(lidar_share / "launch/ydlidar_x3.launch.py")),
+                launch_arguments={
+                    "use_static_tf": "false",
+                    "fixed_resolution": "true",
+                    "rviz": "false",
+                }.items(),
+            ),
+        ],
+    )
+
+    localization = GroupAction([
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(str(nav2_share / "launch/localization_launch.py")),
+            launch_arguments={
+                "map": LaunchConfiguration("map"),
+                "params_file": str(navigation_share / "config/localization.yaml"),
+                "use_sim_time": "false",
+                "autostart": "true",
+                "use_composition": "False",
+            }.items(),
+        ),
+    ])
+
+    rviz = Node(
+        package="rviz2",
+        executable="rviz2",
+        condition=IfCondition(LaunchConfiguration("rviz")),
+        arguments=["-d", str(navigation_share / "rviz/localization.rviz")],
+        output="screen",
+    )
+
+    return LaunchDescription([
+        DeclareLaunchArgument("map", description="Absolute path to a saved occupancy map YAML."),
+        DeclareLaunchArgument("use_agent", default_value="true"),
+        DeclareLaunchArgument("use_lidar", default_value="true"),
+        DeclareLaunchArgument("rviz", default_value="true"),
+        wheel_odom,
+        lidar,
+        localization,
+        rviz,
+    ])
