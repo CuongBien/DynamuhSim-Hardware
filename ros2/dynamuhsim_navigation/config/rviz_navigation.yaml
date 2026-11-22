@@ -14,8 +14,8 @@ controller_server:
       required_movement_radius: 0.05
       movement_time_allowance: 10.0
     general_goal_checker:
-      xy_goal_tolerance: 0.10
-      yaw_goal_tolerance: 0.25
+      xy_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.45
     FollowPath:
       motion_model: DiffDrive
       open_loop: true
@@ -61,8 +61,8 @@ cmd_vel_bridge:
   ros__parameters:
     allow_strafe: false
     max_vx: 0.48
-    min_vx_active: 0.42
-    max_wz: 3.0
-    min_wz_active: 2.6
+    min_vx_active: 0.44
+    max_wz: 3.4
+    min_wz_active: 3.0
     forward_step_threshold: 0.0
     command_timeout_s: 0.25
