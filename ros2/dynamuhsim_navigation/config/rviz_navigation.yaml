@@ -1,35 +1,39 @@
 # Safe interactive RViz Nav2 profile built on E05 + E06.1/E06.2 findings.
 planner_server:
   ros__parameters:
+    expected_planner_frequency: 1.0
     GridBased:
-      tolerance: 0.10
+      tolerance: 0.25
 
 controller_server:
   ros__parameters:
     odom_topic: /wheel/odom
+    controller_frequency: 10.0
     enable_stamped_cmd_vel: false
     publish_zero_velocity: true
-    failure_tolerance: 0.3
+    failure_tolerance: 1.5
     progress_checker:
       required_movement_radius: 0.05
-      movement_time_allowance: 10.0
+      movement_time_allowance: 20.0
     general_goal_checker:
       xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.45
     FollowPath:
       motion_model: DiffDrive
       open_loop: true
-      time_steps: 30
-      batch_size: 600
-      vx_max: 0.25
-      vx_min: -0.15
+      model_dt: 0.10
+      time_steps: 20
+      batch_size: 350
+      transform_tolerance: 0.5
+      vx_max: 0.35
+      vx_min: -0.20
       vy_max: 0.0
-      wz_max: 0.80
+      wz_max: 1.20
       ax_max: 1.2
       ax_min: -1.5
-      az_max: 1.5
-      vx_std: 0.08
-      wz_std: 0.20
+      az_max: 1.8
+      vx_std: 0.10
+      wz_std: 0.25
       gamma: 0.015
       iteration_count: 1
 
@@ -37,19 +41,19 @@ velocity_smoother:
   ros__parameters:
     odom_topic: /wheel/odom
     enable_stamped_cmd_vel: false
-    max_velocity: [0.25, 0.0, 0.80]
-    min_velocity: [-0.15, 0.0, -0.80]
-    max_accel: [1.2, 0.0, 1.5]
-    max_decel: [-1.5, 0.0, -1.5]
-    velocity_timeout: 0.25
+    max_velocity: [0.35, 0.0, 1.20]
+    min_velocity: [-0.20, 0.0, -1.20]
+    max_accel: [1.2, 0.0, 1.8]
+    max_decel: [-1.5, 0.0, -1.8]
+    velocity_timeout: 0.5
 
 behavior_server:
   ros__parameters:
     odom_topic: /wheel/odom
     enable_stamped_cmd_vel: false
-    max_rotational_vel: 0.80
-    min_rotational_vel: 0.35
-    rotational_acc_lim: 1.5
+    max_rotational_vel: 1.20
+    min_rotational_vel: 0.75
+    rotational_acc_lim: 1.8
 
 bt_navigator:
   ros__parameters:
@@ -60,9 +64,21 @@ bt_navigator:
 cmd_vel_bridge:
   ros__parameters:
     allow_strafe: false
-    max_vx: 0.48
-    min_vx_active: 0.44
-    max_wz: 3.4
-    min_wz_active: 3.0
+    max_vx: 0.38
+    min_vx_active: 0.12
+    max_wz: 1.5
+    min_wz_active: 0.70
     forward_step_threshold: 0.0
-    command_timeout_s: 0.25
+    command_timeout_s: 0.50
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      inflation_layer:
+        inflation_radius: 0.22
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      inflation_layer:
+        inflation_radius: 0.22
