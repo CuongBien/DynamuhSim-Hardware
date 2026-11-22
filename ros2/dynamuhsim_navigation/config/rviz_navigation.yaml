@@ -20,6 +20,7 @@ controller_server:
       motion_model: DiffDrive
       open_loop: true
       time_steps: 30
+      batch_size: 600
       vx_max: 0.25
       vx_min: -0.15
       vy_max: 0.0
@@ -53,6 +54,7 @@ behavior_server:
 bt_navigator:
   ros__parameters:
     odom_topic: /wheel/odom
+    default_server_timeout: 1000
     navigators: [navigate_to_pose]
 
 cmd_vel_bridge:
