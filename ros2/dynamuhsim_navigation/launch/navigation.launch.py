@@ -6,7 +6,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, SetEnvironmentVariable
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
@@ -44,6 +44,8 @@ def generate_launch_description():
         default_value="true",
         description="Enabled after E03.1 verified 2L+2R X-pattern strafe; set false to lock out lateral vy.",
     )
+    owner_arg = DeclareLaunchArgument("external_command_owner", default_value="false", description="True when native Website bridge owns the sole motor output")
+    motor_arg = DeclareLaunchArgument("enable_motor_output", default_value="false", description="Operator-only activation; no implicit autonomous lease")
     rviz_arg = DeclareLaunchArgument("rviz", default_value="true")
 
     use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'wheel_ekf'"])
@@ -83,14 +85,15 @@ def generate_launch_description():
     cmd_vel_bridge = Node(
         package="dynamuhsim_navigation",
         executable="cmd_vel_bridge_node.py",
-        name="cmd_vel_bridge",
+        condition=UnlessCondition(LaunchConfiguration("external_command_owner")),
         parameters=[{
             "in_topic": "/cmd_vel",
             "out_topic": "/dynamuhsim/cmd_vel",
             "allow_strafe": LaunchConfiguration("allow_strafe"),
-            "max_vx": 0.25,
-            "max_vy": 0.20,
-            "max_wz": 1.00,
+            "enable_output": LaunchConfiguration("enable_motor_output"),
+            "max_vx": 0.10,
+            "max_vy": 0.10,
+            "max_wz": 0.30,
         }],
         output="screen",
     )
@@ -131,6 +134,8 @@ def generate_launch_description():
         use_camera_arg,
         allow_strafe_arg,
         rviz_arg,
+        owner_arg,
+        motor_arg,
         robot_launch,
         icp_odom_node,
         cmd_vel_bridge,
