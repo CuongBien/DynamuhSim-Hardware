@@ -4,7 +4,8 @@ project(dynamuhsim_navigation)
 find_package(ament_cmake REQUIRED)
 
 install(
-  PROGRAMS scripts/cmd_vel_bridge_node.py
+  PROGRAMS scripts/cmd_vel_bridge_node.py scripts/planner_goal_node.py
+           scripts/first_navigation_trial.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

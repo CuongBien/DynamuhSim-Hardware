@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bridge Nav2 /cmd_vel -> /dynamuhsim/cmd_vel (Best Effort) and auto-unlock WAITING_ZERO_CMD."""
 
+import math
 import time
 
 import rclpy
@@ -22,6 +23,7 @@ class CmdVelBridge(Node):
         self.declare_parameter("max_vx", 0.30)
         self.declare_parameter("max_vy", 0.25)
         self.declare_parameter("max_wz", 1.00)
+        self.declare_parameter("forward_step_threshold", 0.0)
         self.declare_parameter("command_timeout_s", 0.25)
         self.declare_parameter("publish_rate_hz", 20.0)
 
@@ -29,6 +31,7 @@ class CmdVelBridge(Node):
         self.max_vx = float(self.get_parameter("max_vx").value)
         self.max_vy = float(self.get_parameter("max_vy").value)
         self.max_wz = float(self.get_parameter("max_wz").value)
+        self.forward_step_threshold = float(self.get_parameter("forward_step_threshold").value)
         self.timeout_s = float(self.get_parameter("command_timeout_s").value)
 
         self._last_cmd = Twist()
@@ -61,12 +64,21 @@ class CmdVelBridge(Node):
         )
 
     def _on_cmd_vel(self, msg: Twist) -> None:
+        vx, vy, wz = msg.linear.x, msg.linear.y, msg.angular.z
+        if self._waiting_zero or not all(math.isfinite(value) for value in (vx, vy, wz)):
+            self._last_cmd = Twist()
+            self._last_cmd_at = 0.0
+            return
+
         clamped = Twist()
-        clamped.linear.x = max(-self.max_vx, min(self.max_vx, float(msg.linear.x)))
+        clamped.linear.x = max(-self.max_vx, min(self.max_vx, vx))
         clamped.linear.y = (
-            max(-self.max_vy, min(self.max_vy, float(msg.linear.y))) if self.allow_strafe else 0.0
+            max(-self.max_vy, min(self.max_vy, vy)) if self.allow_strafe else 0.0
         )
-        clamped.angular.z = max(-self.max_wz, min(self.max_wz, float(msg.angular.z)))
+        clamped.angular.z = max(-self.max_wz, min(self.max_wz, wz))
+        if self.forward_step_threshold > 0.0:
+            # Compensate for the measured motor dead zone during a straight trial.
+            clamped.linear.x = self.max_vx if vx >= self.forward_step_threshold else 0.0
         self._last_cmd = clamped
         self._last_cmd_at = time.monotonic()
 
@@ -78,6 +90,9 @@ class CmdVelBridge(Node):
             values.get("agent_connected") == "true"
             and values.get("stop_reason") == "WAITING_ZERO_CMD"
         )
+        if self._waiting_zero:
+            self._last_cmd = Twist()
+            self._last_cmd_at = 0.0
 
     def _on_timer(self) -> None:
         if self._waiting_zero:
