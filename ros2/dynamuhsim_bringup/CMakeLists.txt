@@ -4,7 +4,9 @@ project(dynamuhsim_bringup)
 find_package(ament_cmake REQUIRED)
 
 install(
-  PROGRAMS scripts/mecanum_odom_node.py
+  PROGRAMS
+    scripts/mecanum_odom_node.py
+    scripts/test_wheel_odom.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

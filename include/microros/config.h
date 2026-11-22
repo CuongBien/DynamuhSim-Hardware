@@ -15,9 +15,9 @@ struct Calibration {
 };
 inline constexpr Calibration CALIBRATION{
     true,                      // confirmed: unlock motion
-    0.10,                      // halfLengthM: 10 cm (center to front/rear axle)
-    0.10,                      // halfWidthM: 10 cm (center to left/right wheel)
-    0.03,                      // radiusM: 30 mm radius (standard 60 mm Mecanum)
+    0.055,                     // halfLengthM: 5.5 cm (V0.1 center to front/rear axle)
+    0.090,                     // halfWidthM: 9.0 cm (V0.1 center to left/right wheel)
+    0.031,                     // radiusM: 31 mm radius (V0.1 62 mm Mecanum wheel)
     {29.3, 29.3, 29.3, 29.3},  // wheelRadPerSecAtFullPwm: ~280 RPM at full duty
     0.88, 0.88, 4.4,           // maxVx, maxVy (m/s), maxWz (rad/s) — full-scale open-loop range
     255                        // maxPwm: allow 0..100% duty controlled dynamically from Jetson cmd_vel
@@ -44,9 +44,9 @@ struct EncoderCalibration {
 };
 inline constexpr EncoderCalibration ENCODER{
     true,
-    false,
-    {{{1, 2}, {35, 36}, {18, 21}, {37, 38}}}, // FL, FR, RL, RR
-    {1, 1, 1, 1},
-    0.0,
+    true,                                       // E03.2 verified: 21-rev bench + 1m floor cross-check
+    {{{1, 2}, {35, 36}, {18, 21}, {37, 38}}},   // FL, FR, RL, RR
+    {-1, 1, -1, 1},                             // Forward rolling is positive
+    900.8,                                      // x4 counts/rev (bench mean 900.8; 1m push 902.5)
     50};
 }

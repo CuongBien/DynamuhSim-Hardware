@@ -24,11 +24,15 @@ int main() {
   q.edge(0b11);
   assert(q.count == 0 && q.valid == 8 && q.invalid == 1 && q.ab == 0b11);
 
-  // Default config is uncalibrated until confirmed and countsPerRev > 0.
-  assert(!MicroRos::encoderCalibrated(MicroRosConfig::ENCODER));
+  // E03.2 physical calibration is active and valid on ENCODER.
+  assert(MicroRos::encoderCalibrated(MicroRosConfig::ENCODER));
   MicroRosConfig::EncoderCalibration cal = MicroRosConfig::ENCODER;
+  cal.confirmed = false;
+  assert(!MicroRos::encoderCalibrated(cal));
   cal.confirmed = true;
-  cal.countsPerRev = 1320.0;
+  cal.countsPerRev = 0.0;
+  assert(!MicroRos::encoderCalibrated(cal));
+  cal.countsPerRev = 900.8;
   assert(MicroRos::encoderCalibrated(cal));
 
   cal.sign[1] = 0;

@@ -26,9 +26,9 @@ class MecanumOdomNode(Node):
     def __init__(self) -> None:
         super().__init__("mecanum_odom_node")
         self.declare_parameter("dimensions_file", "")
-        self.declare_parameter("wheel_radius", 0.030)
-        self.declare_parameter("half_length", 0.100)
-        self.declare_parameter("half_width", 0.100)
+        self.declare_parameter("wheel_radius", 0.031)
+        self.declare_parameter("half_length", 0.055)
+        self.declare_parameter("half_width", 0.090)
         self.declare_parameter("odom_frame", "odom")
         self.declare_parameter("base_frame", "base_footprint")
         self.declare_parameter("publish_tf", False)
@@ -81,9 +81,11 @@ class MecanumOdomNode(Node):
             w_fl, w_fr, w_rl, w_rr = (float(vel_by_name[name]) for name in JOINT_ORDER)
         except KeyError:
             return
+        if not all(math.isfinite(v) for v in (w_fl, w_fr, w_rl, w_rr)):
+            return
 
         stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
-        if stamp_ns <= 0:
+        if msg.header.stamp.sec < 0 or stamp_ns <= 0:
             stamp_ns = self.get_clock().now().nanoseconds
 
         if self.last_stamp_ns is None:
