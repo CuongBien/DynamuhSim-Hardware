@@ -7,7 +7,7 @@ planner_server:
 
 controller_server:
   ros__parameters:
-    odom_topic: /wheel/odom
+    odom_topic: /odometry/filtered
     controller_frequency: 10.0
     enable_stamped_cmd_vel: false
     publish_zero_velocity: true
@@ -39,7 +39,7 @@ controller_server:
 
 velocity_smoother:
   ros__parameters:
-    odom_topic: /wheel/odom
+    odom_topic: /odometry/filtered
     enable_stamped_cmd_vel: false
     max_velocity: [0.35, 0.0, 1.20]
     min_velocity: [-0.20, 0.0, -1.20]
@@ -49,7 +49,7 @@ velocity_smoother:
 
 behavior_server:
   ros__parameters:
-    odom_topic: /wheel/odom
+    odom_topic: /odometry/filtered
     enable_stamped_cmd_vel: false
     max_rotational_vel: 1.20
     min_rotational_vel: 0.75
@@ -57,7 +57,7 @@ behavior_server:
 
 bt_navigator:
   ros__parameters:
-    odom_topic: /wheel/odom
+    odom_topic: /odometry/filtered
     default_server_timeout: 1000
     navigators: [navigate_to_pose]
 

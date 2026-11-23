@@ -7,7 +7,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -22,10 +22,21 @@ def generate_launch_description():
             PythonLaunchDescriptionSource(str(bringup_share / "launch/wheel_odom.launch.py")),
             launch_arguments={
                 "use_agent": LaunchConfiguration("use_agent"),
-                "publish_tf": "true",
+                "publish_tf": PythonExpression([
+                    "'false' if '", LaunchConfiguration("use_ekf"), "' == 'true' else 'true'"
+                ]),
             }.items(),
         ),
     ])
+
+    ekf_node = Node(
+        package="robot_localization",
+        executable="ekf_node",
+        name="ekf_filter_node",
+        condition=IfCondition(LaunchConfiguration("use_ekf")),
+        parameters=[str(bringup_share / "config/ekf.yaml")],
+        output="screen",
+    )
 
     lidar = GroupAction(
         condition=IfCondition(LaunchConfiguration("use_lidar")),
@@ -66,8 +77,10 @@ def generate_launch_description():
         DeclareLaunchArgument("map", description="Absolute path to a saved occupancy map YAML."),
         DeclareLaunchArgument("use_agent", default_value="true"),
         DeclareLaunchArgument("use_lidar", default_value="true"),
+        DeclareLaunchArgument("use_ekf", default_value="true"),
         DeclareLaunchArgument("rviz", default_value="true"),
         wheel_odom,
+        ekf_node,
         lidar,
         localization,
         rviz,
