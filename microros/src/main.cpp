@@ -100,6 +100,10 @@ Communication::ImuReading reading;
 Core::WheelSpeeds applied{};
 const char *stopReason = "BOOT_STOP";
 bool motorReady=false, imuTaskReady=false;
+std::array<double,3> gyroBiasDeg{};
+bool gyroBiasReady=false;
+uint8_t gyroCalibCount=0;
+std::array<double,3> gyroCalibSum{};
 
 // One transport owner (ROS task); no other task prints to either serial object.
 Stream &serialStream() { return MicroRosConfig::USE_UART0 ? static_cast<Stream &>(Serial0) : static_cast<Stream &>(Serial); }
@@ -154,10 +158,33 @@ void motorTask(void *) {
 }
 void imuTask(void *) {
   imu.begin();
+  uint32_t lastCalibSeq=0;
   for (;;) {
     imu.update();
     const auto sample=imu.snapshot();
-    portENTER_CRITICAL(&mux); reading=sample; portEXIT_CRITICAL(&mux);
+    portENTER_CRITICAL(&mux);
+    reading=sample;
+    const bool motorsStopped=(applied[0]==0 && applied[1]==0 && applied[2]==0 && applied[3]==0);
+    if (!gyroBiasReady && sample.initialized && sample.valid && sample.hasSample &&
+        sample.sampleSeq!=lastCalibSeq) {
+      lastCalibSeq=sample.sampleSeq;
+      const bool calm=motorsStopped && std::abs(sample.axes[3])<12.0 &&
+                      std::abs(sample.axes[4])<12.0 && std::abs(sample.axes[5])<12.0;
+      if (calm) {
+        if (gyroCalibCount==0) {
+          for (size_t i=0;i<3;++i) gyroCalibSum[i]=sample.axes[3+i];
+        } else {
+          for (size_t i=0;i<3;++i) gyroCalibSum[i]+=sample.axes[3+i];
+        }
+        if (++gyroCalibCount>=75) {
+          for (size_t i=0;i<3;++i) gyroBiasDeg[i]=gyroCalibSum[i]/static_cast<double>(gyroCalibCount);
+          gyroBiasReady=true;
+        }
+      } else {
+        gyroCalibCount=0;
+      }
+    }
+    portEXIT_CRITICAL(&mux);
     vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
@@ -215,7 +242,12 @@ void prepareMessages() {
   jointMessage.velocity.size=jointMessage.velocity.capacity=Core::WHEEL_COUNT;
   bind(diagMessage.header.frame_id,diagFrame,sizeof(diagFrame));
   imuMessage.orientation_covariance[0]=-1; // No orientation estimate, no fabricated quaternion.
-  // Zero covariance arrays mean unknown, not a claimed calibrated covariance.
+  imuMessage.angular_velocity_covariance[0]=0.001;
+  imuMessage.angular_velocity_covariance[4]=0.001;
+  imuMessage.angular_velocity_covariance[8]=0.0008;
+  imuMessage.linear_acceleration_covariance[0]=0.02;
+  imuMessage.linear_acceleration_covariance[4]=0.02;
+  imuMessage.linear_acceleration_covariance[8]=0.02;
   bind(diagStatus.name,diagName,sizeof(diagName));
   bind(diagStatus.hardware_id,hardwareId,sizeof(hardwareId));
   bind(diagStatus.message,diagText,sizeof(diagText));
@@ -298,16 +330,33 @@ bool stamp(builtin_interfaces__msg__Time &stamp,uint32_t ageMs) {
   stamp.nanosec=static_cast<uint32_t>(epoch%1000000000);return true;
 }
 bool publishImu() {
-  portENTER_CRITICAL(&mux);const auto sample=reading;portEXIT_CRITICAL(&mux);
+  portENTER_CRITICAL(&mux);
+  const auto sample=reading;
+  const auto pwm=applied;
+  auto bias=gyroBiasDeg;
+  const bool biasReady=gyroBiasReady;
   const uint32_t age=millis()-sample.lastUpdate;
   if (!sample.initialized || !sample.valid || !sample.hasSample || age>=Config::IMU_STALE_MS ||
-      (havePublished && sample.sampleSeq==publishedSeq)) return true;
-  for (size_t i=0;i<6;++i) if (!std::isfinite(sample.axes[i])) return true;
+      (havePublished && sample.sampleSeq==publishedSeq)) {
+    portEXIT_CRITICAL(&mux);
+    return true;
+  }
+  for (size_t i=0;i<6;++i) if (!std::isfinite(sample.axes[i])) { portEXIT_CRITICAL(&mux); return true; }
+
+  const bool motorsStopped=(pwm[0]==0 && pwm[1]==0 && pwm[2]==0 && pwm[3]==0);
+  if (biasReady && motorsStopped && std::abs(sample.axes[3]-bias[0])<8.0 &&
+      std::abs(sample.axes[4]-bias[1])<8.0 && std::abs(sample.axes[5]-bias[2])<8.0) {
+    // Gently track thermal gyro drift while robot is stationary.
+    for (size_t i=0;i<3;++i) bias[i]=0.995*bias[i]+0.005*sample.axes[3+i];
+    gyroBiasDeg=bias;
+  }
+  portEXIT_CRITICAL(&mux);
+
   if (!stamp(imuMessage.header.stamp,age)) return true; // No invented Unix timestamp.
   imuMessage.linear_acceleration.x=sample.axes[0];imuMessage.linear_acceleration.y=sample.axes[1];imuMessage.linear_acceleration.z=sample.axes[2];
-  imuMessage.angular_velocity.x=MicroRos::degreesToRadians(sample.axes[3]);
-  imuMessage.angular_velocity.y=MicroRos::degreesToRadians(sample.axes[4]);
-  imuMessage.angular_velocity.z=MicroRos::degreesToRadians(sample.axes[5]);
+  imuMessage.angular_velocity.x=MicroRos::degreesToRadians(sample.axes[3]-bias[0]);
+  imuMessage.angular_velocity.y=MicroRos::degreesToRadians(sample.axes[4]-bias[1]);
+  imuMessage.angular_velocity.z=MicroRos::degreesToRadians(sample.axes[5]-bias[2]);
   if (rcl_publish(&imuPub,&imuMessage,nullptr)!=RCL_RET_OK) return false;
   publishedSeq=sample.sampleSeq;havePublished=true;return true;
 }
