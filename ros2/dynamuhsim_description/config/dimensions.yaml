@@ -29,10 +29,10 @@ lidar:
   yaw: 3.141592653589793
 
 camera:
-  # Uncalibrated / unverified parameters preserved from baseline.
-  x: 0.000
+  # Measured E07.1B placement: 7.5 cm forward of wheel center, 17 cm from floor, level forward.
+  x: 0.075
   y: 0.000
-  z_from_floor: 0.360
+  z_from_floor: 0.170
   roll: 0.0
   pitch: 0.0
   yaw: 0.0

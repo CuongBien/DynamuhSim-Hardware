@@ -23,4 +23,5 @@
 
     align_depth.enable: true
     pointcloud__neon_.enable: true
+    pointcloud__neon_.stream_filter: 2
     pointcloud__neon_.allow_no_texture_points: false
