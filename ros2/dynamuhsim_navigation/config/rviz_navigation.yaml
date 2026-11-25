@@ -25,14 +25,14 @@ controller_server:
       time_steps: 20
       batch_size: 350
       transform_tolerance: 0.5
-      vx_max: 0.35
-      vx_min: -0.20
+      vx_max: 0.50
+      vx_min: -0.25
       vy_max: 0.0
       wz_max: 1.20
-      ax_max: 1.2
-      ax_min: -1.5
+      ax_max: 1.5
+      ax_min: -1.8
       az_max: 1.8
-      vx_std: 0.10
+      vx_std: 0.15
       wz_std: 0.25
       gamma: 0.015
       iteration_count: 1
@@ -41,10 +41,10 @@ velocity_smoother:
   ros__parameters:
     odom_topic: /odometry/filtered
     enable_stamped_cmd_vel: false
-    max_velocity: [0.35, 0.0, 1.20]
-    min_velocity: [-0.20, 0.0, -1.20]
-    max_accel: [1.2, 0.0, 1.8]
-    max_decel: [-1.5, 0.0, -1.8]
+    max_velocity: [0.50, 0.0, 1.20]
+    min_velocity: [-0.25, 0.0, -1.20]
+    max_accel: [1.5, 0.0, 1.8]
+    max_decel: [-1.8, 0.0, -1.8]
     velocity_timeout: 0.5
 
 behavior_server:
@@ -64,7 +64,7 @@ bt_navigator:
 cmd_vel_bridge:
   ros__parameters:
     allow_strafe: false
-    max_vx: 0.38
+    max_vx: 0.55
     min_vx_active: 0.12
     max_wz: 1.5
     min_wz_active: 0.70
@@ -74,11 +74,15 @@ cmd_vel_bridge:
 local_costmap:
   local_costmap:
     ros__parameters:
+      footprint_padding: 0.01
       inflation_layer:
-        inflation_radius: 0.22
+        cost_scaling_factor: 10.0
+        inflation_radius: 0.19
 
 global_costmap:
   global_costmap:
     ros__parameters:
+      footprint_padding: 0.01
       inflation_layer:
-        inflation_radius: 0.22
+        cost_scaling_factor: 10.0
+        inflation_radius: 0.19
