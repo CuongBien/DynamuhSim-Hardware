@@ -21,6 +21,7 @@ def generate_launch_description():
 
     rviz_arg = DeclareLaunchArgument("rviz", default_value="false")
     use_urdf_arg = DeclareLaunchArgument("use_urdf", default_value="true")
+    pointcloud_arg = DeclareLaunchArgument("enable_pointcloud", default_value="false")
 
     urdf_launch = GroupAction(
         actions=[
@@ -38,7 +39,7 @@ def generate_launch_description():
         executable="realsense2_camera_node",
         namespace="camera",
         name="camera",
-        parameters=[d435i_params],
+        parameters=[d435i_params, {"pointcloud__neon_.enable": LaunchConfiguration("enable_pointcloud")}],
         output="screen",
         emulate_tty=True,
     )
@@ -52,4 +53,4 @@ def generate_launch_description():
         output="screen",
     )
 
-    return LaunchDescription([rviz_arg, use_urdf_arg, urdf_launch, camera_node, rviz_node])
+    return LaunchDescription([rviz_arg, use_urdf_arg, pointcloud_arg, urdf_launch, camera_node, rviz_node])
