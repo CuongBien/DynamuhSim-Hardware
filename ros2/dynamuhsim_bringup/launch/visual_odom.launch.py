@@ -39,6 +39,18 @@ def generate_launch_description():
         ],
     )
 
+    vo_quality_gate_node = Node(
+        package="dynamuhsim_bringup",
+        executable="vo_quality_gate_node.py",
+        name="vo_quality_gate_node",
+        condition=IfCondition(LaunchConfiguration("use_quality_gate")),
+        output="screen",
+        parameters=[{
+            "input_odom_topic": LaunchConfiguration("odom_topic"),
+            "output_odom_topic": LaunchConfiguration("validated_odom_topic"),
+        }],
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument(
             "use_camera",
@@ -51,6 +63,11 @@ def generate_launch_description():
             description="Publish robot URDF TF frames when launching camera_d435i",
         ),
         DeclareLaunchArgument(
+            "use_quality_gate",
+            default_value="true",
+            description="Run E07.3A VO Quality Gate node",
+        ),
+        DeclareLaunchArgument(
             "params_file",
             default_value=default_vo_params,
             description="Path to RTAB-Map rgbd_odometry YAML configuration",
@@ -60,6 +77,12 @@ def generate_launch_description():
             default_value="/visual/odom",
             description="Output Odometry topic for RGB-D visual odometry",
         ),
+        DeclareLaunchArgument(
+            "validated_odom_topic",
+            default_value="/visual/odom_validated",
+            description="Filtered Odometry output topic from VO Quality Gate",
+        ),
         camera_launch,
         rgbd_odometry_node,
+        vo_quality_gate_node,
     ])
