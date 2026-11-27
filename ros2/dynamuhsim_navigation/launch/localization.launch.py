@@ -30,12 +30,12 @@ def generate_launch_description():
     ])
 
     use_baseline_ekf = PythonExpression([
-        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
-        LaunchConfiguration("use_visual_odom"), "' != 'true'"
+        "'", LaunchConfiguration("use_ekf"), "'.lower() == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "'.lower() != 'true'"
     ])
     use_vo_ekf = PythonExpression([
-        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
-        LaunchConfiguration("use_visual_odom"), "' == 'true'"
+        "'", LaunchConfiguration("use_ekf"), "'.lower() == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "'.lower() == 'true'"
     ])
 
     ekf_node = Node(

@@ -90,16 +90,16 @@ def generate_launch_description():
     )
 
     need_camera = PythonExpression([
-        "'", LaunchConfiguration("use_camera"), "' == 'true' or '",
-        LaunchConfiguration("use_visual_odom"), "' == 'true'"
+        "'", LaunchConfiguration("use_camera"), "'.lower() == 'true' or '",
+        LaunchConfiguration("use_visual_odom"), "'.lower() == 'true'"
     ])
     use_baseline_ekf = PythonExpression([
-        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
-        LaunchConfiguration("use_visual_odom"), "' != 'true'"
+        "'", LaunchConfiguration("use_ekf"), "'.lower() == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "'.lower() != 'true'"
     ])
     use_vo_ekf = PythonExpression([
-        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
-        LaunchConfiguration("use_visual_odom"), "' == 'true'"
+        "'", LaunchConfiguration("use_ekf"), "'.lower() == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "'.lower() == 'true'"
     ])
 
     camera_launch = GroupAction(
