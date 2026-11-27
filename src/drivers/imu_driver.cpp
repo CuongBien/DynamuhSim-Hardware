@@ -6,7 +6,32 @@
 
 namespace Drivers {
 bool ImuDriver::beginBus() {
+  if (wireStarted) {
+    Wire.end();
+    wireStarted = false;
+  }
+  // Release a wedged ICM-20948 holding SDA low after reset or I2C timeout.
+  pinMode(Config::SDA_PIN, INPUT_PULLUP);
+  pinMode(Config::SCL_PIN, INPUT_PULLUP);
+  delayMicroseconds(10);
+  if (digitalRead(Config::SDA_PIN) == LOW) {
+    for (int pulse = 0; pulse < 9 && digitalRead(Config::SDA_PIN) == LOW; ++pulse) {
+      pinMode(Config::SCL_PIN, OUTPUT);
+      digitalWrite(Config::SCL_PIN, LOW);
+      delayMicroseconds(5);
+      pinMode(Config::SCL_PIN, INPUT_PULLUP);
+      delayMicroseconds(5);
+    }
+    pinMode(Config::SDA_PIN, OUTPUT);
+    digitalWrite(Config::SDA_PIN, LOW);
+    delayMicroseconds(5);
+    pinMode(Config::SCL_PIN, INPUT_PULLUP);
+    delayMicroseconds(5);
+    pinMode(Config::SDA_PIN, INPUT_PULLUP);
+    delayMicroseconds(5);
+  }
   const bool ready = Wire.begin(Config::SDA_PIN, Config::SCL_PIN);
+  wireStarted = ready;
   Wire.setClock(Config::I2C_HZ);
   Wire.setTimeOut(Config::I2C_TIMEOUT_MS);
   if (!ready && (!errorLogged || uint32_t(millis() - lastErrorLog) >= Config::IMU_ERROR_LOG_MS)) {
@@ -50,6 +75,14 @@ Communication::ImuReading ImuDriver::snapshot() const {
   for (size_t i = 0; i < 9; ++i) sample.axes[i] = readings[i];
   return sample;
 }
+bool ImuDriver::configureFilter() {
+  ICM_20948_dlpcfg_t dlpcfg = {};
+  dlpcfg.a = acc_d23bw9_n34bw4;
+  dlpcfg.g = gyr_d11bw6_n17bw8;
+  return imu.setDLPFcfg(ICM_20948_Internal_Acc | ICM_20948_Internal_Gyr, dlpcfg) == ICM_20948_Stat_Ok &&
+         imu.enableDLPF(ICM_20948_Internal_Acc, true) == ICM_20948_Stat_Ok &&
+         imu.enableDLPF(ICM_20948_Internal_Gyr, true) == ICM_20948_Stat_Ok;
+}
 // SparkFun begin() also requires the AK09916. Keep real accel/gyro readings
 // available if only that auxiliary sensor fails, using the same public API.
 bool ImuDriver::startSixAxis() {
@@ -65,8 +98,7 @@ bool ImuDriver::startSixAxis() {
   range.a = gpm2;
   range.g = dps250;
   return imu.setFullScale(ICM_20948_Internal_Acc | ICM_20948_Internal_Gyr, range) == ICM_20948_Stat_Ok &&
-         imu.enableDLPF(ICM_20948_Internal_Acc, false) == ICM_20948_Stat_Ok &&
-         imu.enableDLPF(ICM_20948_Internal_Gyr, false) == ICM_20948_Stat_Ok;
+         configureFilter();
 }
 
 void ImuDriver::probeImu() {
@@ -78,10 +110,15 @@ void ImuDriver::probeImu() {
   identityKnown = failurePending = false;
   readStatus = "INITIALIZING";
   imuAddress = 0;
+  const char *failReason = "UNAVAILABLE";
   for (uint8_t address : {0x68, 0x69}) {
     Wire.beginTransmission(address);
     const uint8_t busStatus = Wire.endTransmission();
     if (busStatus != 0) {
+      if (busStatus == 5) failReason = "PROBE_TIMEOUT";
+      else if (busStatus == 4) failReason = "PROBE_BUS_ERR";
+      else if (busStatus == 2) failReason = "PROBE_NACK_ADDR";
+      else failReason = "PROBE_ERR";
       if (logErrors) Serial.printf("[IMU][WARN] I2C address=0x%02X probe_error=%u (SDA=%u SCL=%u)\n",
                     address, busStatus, Config::SDA_PIN, Config::SCL_PIN);
       continue;
@@ -91,13 +128,16 @@ void ImuDriver::probeImu() {
     // Raw bank access ends here; begin invalidates the library's bank cache.
     Wire.beginTransmission(address);
     Wire.write(uint8_t(0x7F)); Wire.write(uint8_t(0));
-    if (Wire.endTransmission(true) != 0) continue;
+    if (Wire.endTransmission(true) != 0) { failReason = "BANK0_TX_ERR"; continue; }
     Wire.beginTransmission(address); Wire.write(uint8_t(0));
-    const auto pointerStatus = Wire.endTransmission(false);
+    const auto pointerStatus = Wire.endTransmission(true);
     const size_t received = Wire.requestFrom(address, size_t(1), true);
     const int identity = Wire.available() ? Wire.read() : -1;
     while (Wire.available()) Wire.read();
-    if (pointerStatus != 0 || received != 1 || identity != 0xEA) {
+    if (pointerStatus != 0) { failReason = "WHOAMI_TX_ERR"; continue; }
+    if (received != 1) { failReason = "WHOAMI_RX_ERR"; continue; }
+    if (identity != 0xEA) {
+      failReason = "WHOAMI_BAD_ID";
       if (logErrors) Serial.printf("[IMU][WARN] addr=0x%02X WHO_AM_I unavailable/invalid tx=%u bytes=%u id=%d\n",
                                   address, pointerStatus, unsigned(received), identity);
       continue;
@@ -112,7 +152,8 @@ void ImuDriver::probeImu() {
     settledFrom = millis();
     return;
   }
-  readStatus = "UNAVAILABLE";
+  busReady = false;
+  readStatus = failReason;
   readError = true;
   readCode = int(ICM_20948_Stat_Err); // No valid identity; not a measured Wire error.
   if (logErrors) Serial.println("[IMU][ERROR] ICM-20948 unavailable; retry every 2 s, error log every 10 s");
@@ -132,8 +173,8 @@ void ImuDriver::update() {
     const bool identified = identityStatus == ICM_20948_Stat_Ok && identity == 0xEA;
     identityKnown = identified;
     magAvailable = identified && startupStatus == ICM_20948_Stat_Ok;
-    imuInitialized = identified && (magAvailable || startSixAxis());
-    readStatus = imuInitialized ? "WAITING_SAMPLE" : "UNAVAILABLE";
+    imuInitialized = identified && (magAvailable || startSixAxis()) && configureFilter();
+    readStatus = imuInitialized ? "WAITING_SAMPLE" : (identified ? "SETTLE_CFG_FAIL" : "SETTLE_NO_ID");
     readCode = int(imu.status);
     readError = !imuInitialized;
     lastProbe = millis();
@@ -141,10 +182,13 @@ void ImuDriver::update() {
       initializedAt = millis(); // Initialization is not a new sample timestamp.
       Serial.printf("[IMU][INFO] addr=0x%02X begin_status=%d six_axis_configured=true magnetometer=%s; waiting for fresh sample\n",
                     imuAddress, int(startupStatus), magAvailable ? "available" : "unavailable");
-    } else if (!errorLogged || uint32_t(millis() - lastErrorLog) >= Config::IMU_ERROR_LOG_MS) {
-      errorLogged = true; lastErrorLog = millis();
-      Serial.printf("[IMU][WARN] addr=0x%02X unavailable after settle; ID_status=%d config_status=%d; manual web control unaffected\n",
-                    imuAddress, int(identityStatus), int(imu.status));
+    } else {
+      busReady = false;
+      if (!errorLogged || uint32_t(millis() - lastErrorLog) >= Config::IMU_ERROR_LOG_MS) {
+        errorLogged = true; lastErrorLog = millis();
+        Serial.printf("[IMU][WARN] addr=0x%02X unavailable after settle; ID_status=%d config_status=%d; manual web control unaffected\n",
+                      imuAddress, int(identityStatus), int(imu.status));
+      }
     }
     return;
   }
@@ -204,13 +248,17 @@ void ImuDriver::update() {
 void ImuDriver::readFailure(ICM_20948_Status_e code) {
   readStatus = "I2C_ERROR"; readCode = int(code); readError = true;
   if (!failurePending) { firstFailure = millis(); failurePending = true; }
-  if (uint32_t(millis()-firstFailure) >= Config::IMU_RETRY_MS) recover("BUS_ERROR_TIMEOUT");
+  if (uint32_t(millis()-firstFailure) >= 600U) recover("BUS_ERROR_TIMEOUT");
 }
 void ImuDriver::recover(const char *reason) {
+  busReady = false;
   imuInitialized = false;
+  settling = false;
+  failurePending = false;
   if (readError) identityKnown = false;
   readStatus = reason;
-  lastProbe = millis(); // Wait the existing 2-s IMU retry backoff before probe/begin.
+  // Trigger immediate I2C bus clear + probe on next update(); subsequent failures wait IMU_RETRY_MS.
+  lastProbe = millis() - Config::IMU_RETRY_MS;
 }
 void ImuDriver::logDiagnostics() {
   const uint32_t now = millis();

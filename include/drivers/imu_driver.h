@@ -11,13 +11,14 @@ class ImuDriver {
   Communication::ImuReading snapshot() const;
  private:
   bool beginBus();
+  bool configureFilter();
   bool startSixAxis();
   void probeImu();
   void readFailure(ICM_20948_Status_e code);
   void recover(const char *reason);
   void logDiagnostics();
   ICM_20948_I2C imu;
-  bool busReady = false, imuInitialized = false, sampleValid = false;
+  bool wireStarted = false, busReady = false, imuInitialized = false, sampleValid = false;
   bool hasSample = false, magValid = false, magAvailable = false, errorLogged = false;
   bool settling = false;
   bool identityKnown = false, readError = false, failurePending = false;
