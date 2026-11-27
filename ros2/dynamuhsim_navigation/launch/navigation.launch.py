@@ -39,6 +39,11 @@ def generate_launch_description():
     )
     use_agent_arg = DeclareLaunchArgument("use_agent", default_value="true")
     use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
+    use_visual_odom_arg = DeclareLaunchArgument(
+        "use_visual_odom",
+        default_value="false",
+        description="Fuse /visual/odom_validated (vx, vy) into EKF when odom_source:=wheel_ekf.",
+    )
     allow_strafe_arg = DeclareLaunchArgument(
         "allow_strafe",
         default_value="true",
@@ -48,6 +53,10 @@ def generate_launch_description():
 
     use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'wheel_ekf'"])
     use_lidar_odom = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'lidar'"])
+    enable_visual_odom = PythonExpression([
+        "'true' if ('", LaunchConfiguration("odom_source"), "' == 'wheel_ekf' and '",
+        LaunchConfiguration("use_visual_odom"), "' == 'true') else 'false'"
+    ])
 
     robot_launch = GroupAction(
         actions=[
@@ -57,6 +66,7 @@ def generate_launch_description():
                     "use_agent": LaunchConfiguration("use_agent"),
                     "use_lidar": "true",
                     "use_camera": LaunchConfiguration("use_camera"),
+                    "use_visual_odom": enable_visual_odom,
                     "use_odom": use_wheel_ekf,
                     "use_ekf": use_wheel_ekf,
                     "rviz": "false",
@@ -129,6 +139,7 @@ def generate_launch_description():
         odom_source_arg,
         use_agent_arg,
         use_camera_arg,
+        use_visual_odom_arg,
         allow_strafe_arg,
         rviz_arg,
         robot_launch,

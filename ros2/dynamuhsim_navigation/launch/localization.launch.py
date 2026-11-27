@@ -29,13 +29,45 @@ def generate_launch_description():
         ),
     ])
 
+    use_baseline_ekf = PythonExpression([
+        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "' != 'true'"
+    ])
+    use_vo_ekf = PythonExpression([
+        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "' == 'true'"
+    ])
+
     ekf_node = Node(
         package="robot_localization",
         executable="ekf_node",
         name="ekf_filter_node",
-        condition=IfCondition(LaunchConfiguration("use_ekf")),
+        condition=IfCondition(use_baseline_ekf),
         parameters=[str(bringup_share / "config/ekf.yaml")],
         output="screen",
+    )
+
+    ekf_vo_node = Node(
+        package="robot_localization",
+        executable="ekf_node",
+        name="ekf_filter_node",
+        condition=IfCondition(use_vo_ekf),
+        parameters=[str(bringup_share / "config/ekf_vo.yaml")],
+        output="screen",
+    )
+
+    visual_odom = GroupAction(
+        condition=IfCondition(use_vo_ekf),
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(str(bringup_share / "launch/visual_odom.launch.py")),
+                launch_arguments={
+                    "use_camera": "true",
+                    "use_urdf": "false",
+                    "use_quality_gate": "true",
+                }.items(),
+            ),
+        ],
     )
 
     lidar = GroupAction(
@@ -78,9 +110,16 @@ def generate_launch_description():
         DeclareLaunchArgument("use_agent", default_value="true"),
         DeclareLaunchArgument("use_lidar", default_value="true"),
         DeclareLaunchArgument("use_ekf", default_value="true"),
+        DeclareLaunchArgument(
+            "use_visual_odom",
+            default_value="false",
+            description="Fuse /visual/odom_validated (vx, vy) into EKF when use_ekf:=true.",
+        ),
         DeclareLaunchArgument("rviz", default_value="true"),
         wheel_odom,
+        visual_odom,
         ekf_node,
+        ekf_vo_node,
         lidar,
         localization,
         rviz,

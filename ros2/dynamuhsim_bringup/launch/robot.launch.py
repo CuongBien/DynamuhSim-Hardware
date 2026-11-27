@@ -8,7 +8,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -19,10 +19,16 @@ def generate_launch_description():
 
     dims_file = os.path.join(desc_share, "config", "dimensions.yaml")
     ekf_file = os.path.join(bringup_share, "config", "ekf.yaml")
+    ekf_vo_file = os.path.join(bringup_share, "config", "ekf_vo.yaml")
     rviz_file = os.path.join(bringup_share, "rviz", "sensors_view.rviz")
 
     use_lidar_arg = DeclareLaunchArgument("use_lidar", default_value="true")
     use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
+    use_visual_odom_arg = DeclareLaunchArgument(
+        "use_visual_odom",
+        default_value="false",
+        description="Enable D435i RGB-D visual odometry + quality gate fusion into EKF (vx, vy only).",
+    )
     use_agent_arg = DeclareLaunchArgument("use_agent", default_value="false")
     use_ekf_arg = DeclareLaunchArgument("use_ekf", default_value="true")
     use_odom_arg = DeclareLaunchArgument("use_odom", default_value="true")
@@ -83,6 +89,19 @@ def generate_launch_description():
         scoped=True,
     )
 
+    need_camera = PythonExpression([
+        "'", LaunchConfiguration("use_camera"), "' == 'true' or '",
+        LaunchConfiguration("use_visual_odom"), "' == 'true'"
+    ])
+    use_baseline_ekf = PythonExpression([
+        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "' != 'true'"
+    ])
+    use_vo_ekf = PythonExpression([
+        "'", LaunchConfiguration("use_ekf"), "' == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "' == 'true'"
+    ])
+
     camera_launch = GroupAction(
         actions=[
             IncludeLaunchDescription(
@@ -90,7 +109,22 @@ def generate_launch_description():
                 launch_arguments={"use_urdf": "false", "rviz": "false"}.items(),
             )
         ],
-        condition=IfCondition(LaunchConfiguration("use_camera")),
+        condition=IfCondition(need_camera),
+        scoped=True,
+    )
+
+    visual_odom_launch = GroupAction(
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(bringup_share, "launch", "visual_odom.launch.py")),
+                launch_arguments={
+                    "use_camera": "false",
+                    "use_urdf": "false",
+                    "use_quality_gate": "true",
+                }.items(),
+            )
+        ],
+        condition=IfCondition(LaunchConfiguration("use_visual_odom")),
         scoped=True,
     )
 
@@ -110,8 +144,17 @@ def generate_launch_description():
         package="robot_localization",
         executable="ekf_node",
         name="ekf_filter_node",
-        condition=IfCondition(LaunchConfiguration("use_ekf")),
+        condition=IfCondition(use_baseline_ekf),
         parameters=[ekf_file],
+        output="screen",
+    )
+
+    ekf_vo_node = Node(
+        package="robot_localization",
+        executable="ekf_node",
+        name="ekf_filter_node",
+        condition=IfCondition(use_vo_ekf),
+        parameters=[ekf_vo_file],
         output="screen",
     )
 
@@ -127,6 +170,7 @@ def generate_launch_description():
     return LaunchDescription([
         use_lidar_arg,
         use_camera_arg,
+        use_visual_odom_arg,
         use_agent_arg,
         use_ekf_arg,
         use_odom_arg,
@@ -138,7 +182,9 @@ def generate_launch_description():
         agent_node,
         lidar_launch,
         camera_launch,
+        visual_odom_launch,
         mecanum_odom_node,
         ekf_node,
+        ekf_vo_node,
         rviz_node,
     ])
