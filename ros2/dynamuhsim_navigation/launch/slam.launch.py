@@ -43,12 +43,8 @@ def generate_launch_description():
     )
     rviz_arg = DeclareLaunchArgument("rviz", default_value="true")
 
-    use_wheel_ekf = PythonExpression([
-        "'true' if '", LaunchConfiguration("odom_source"), "' == 'wheel_ekf' else 'false'"
-    ])
-    use_lidar_odom = PythonExpression([
-        "'true' if '", LaunchConfiguration("odom_source"), "' == 'lidar' else 'false'"
-    ])
+    use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'wheel_ekf'"])
+    use_lidar_odom = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'lidar'"])
     enable_visual_odom = PythonExpression([
         "'true' if ('", LaunchConfiguration("odom_source"), "' == 'wheel_ekf' and '",
         LaunchConfiguration("use_visual_odom"), "'.lower() == 'true') else 'false'"
