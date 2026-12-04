@@ -1,0 +1,158 @@
+"""Unit checks for E07 firmware diagnostics, deadband shaping, and Collision Monitor gating."""
+import importlib
+import sys
+import time
+from types import SimpleNamespace as NS
+
+
+def _load_ros_node(monkeypatch, with_cm=True):
+    class Twist:
+        def __init__(self):
+            self.linear = NS(x=0.0, y=0.0, z=0.0)
+            self.angular = NS(x=0.0, y=0.0, z=0.0)
+
+    class Publisher:
+        def __init__(self):
+            self.sent = []
+
+        def publish(self, msg):
+            self.sent.append((msg.linear.x, msg.linear.y, msg.angular.z))
+
+    class FakeNode:
+        def __init__(self, name):
+            self.name = name
+            self.params = {}
+            self.created = []
+
+        def declare_parameter(self, name, value):
+            self.params[name] = value
+
+        def get_parameter(self, name):
+            return NS(value=self.params[name])
+
+        def create_timer(self, *args):
+            pass
+
+        def get_logger(self):
+            return NS(info=lambda message: None)
+
+        def get_name(self):
+            return self.name
+
+        def get_namespace(self):
+            return "/"
+
+        def get_subscriptions_info_by_topic(self, topic):
+            return [NS(topic_type="geometry_msgs/msg/Twist")]
+
+        def get_publishers_info_by_topic(self, topic):
+            if topic == "/dynamuhsim/cmd_vel":
+                return (
+                    [NS(node_name=self.name, node_namespace="/", topic_type="geometry_msgs/msg/Twist")]
+                    if self.created
+                    else []
+                )
+            if topic == "/collision_monitor_state":
+                return [NS(topic_type="nav2_msgs/msg/CollisionMonitorState")]
+            if topic == "/dynamuhsim/diagnostics":
+                return [NS(topic_type="diagnostic_msgs/msg/DiagnosticArray")]
+            return [NS(topic_type="geometry_msgs/msg/Twist")]
+
+        def create_publisher(self, *args):
+            pub = Publisher()
+            self.created.append(pub)
+            return pub
+
+        def create_subscription(self, *args):
+            return NS()
+
+    monkeypatch.setitem(sys.modules, "rclpy.node", NS(Node=FakeNode))
+    monkeypatch.setitem(
+        sys.modules,
+        "rclpy.qos",
+        NS(
+            QoSProfile=lambda **kw: NS(**kw),
+            ReliabilityPolicy=NS(BEST_EFFORT=1),
+            DurabilityPolicy=NS(VOLATILE=1),
+            HistoryPolicy=NS(KEEP_LAST=1),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "geometry_msgs.msg", NS(Twist=Twist))
+    monkeypatch.setitem(sys.modules, "diagnostic_msgs.msg", NS(DiagnosticArray=object))
+    if with_cm:
+        monkeypatch.setitem(sys.modules, "nav2_msgs.msg", NS(CollisionMonitorState=object))
+    sys.modules.pop("dynamuhsim_control.ros_node", None)
+    return importlib.import_module("dynamuhsim_control.ros_node")
+
+
+def _diag(calibration="verified_pid_closed_loop", stop_reason="NONE"):
+    vals = {
+        "agent_connected": "true",
+        "motor_enabled": "true",
+        "calibration": calibration,
+        "time_sync": "synced",
+        "encoder_available": "ready ticks=0,0,0,0 inv=0,0,0,0",
+        "stop_reason": stop_reason,
+    }
+    return NS(
+        status=[
+            NS(
+                name="dynamuhsim_base",
+                hardware_id="esp32-s3",
+                values=[NS(key=k, value=v) for k, v in vals.items()],
+            )
+        ]
+    )
+
+
+def test_accepts_pid_closed_loop_diagnostics(monkeypatch):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True)
+        node.discover()
+        node.on_diag(_diag("verified_pid_closed_loop"))
+        node.tick()
+        assert node.safety_ok is True
+        assert node.policy.ready is True
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+def test_deadband_shaping_and_collision_monitor_gate(monkeypatch):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True, limits=(0.22, 0.15, 1.5))
+        node.min_vx_active = 0.08
+        node.min_vy_active = 0.10
+        node.min_wz_active = 0.45
+        node.vx_deadband = 0.04
+        node.vy_deadband = 0.04
+        node.wz_deadband = 0.10
+        node.preserve_curvature = True
+        node.auto_authorize_nav = True
+
+        node.discover()
+        node.on_diag(_diag("verified_pid_closed_loop"))
+        node.tick()
+
+        # Slow vx=0.05 should bump to 0.08 and scale wz proportionally (0.20 * 0.08/0.05 = 0.32)
+        cmd = NS(linear=NS(x=0.05, y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.20))
+        node.on_nav(cmd)
+        node.tick()
+        vx, vy, wz = node.created[0].sent[-1]
+        assert round(vx, 4) == 0.08
+        assert round(wz, 4) == 0.32
+
+        # When CollisionMonitor signals APPROACH (action_type=3), deadband boost must stop boosting
+        node.on_collision_state(NS(action_type=3))
+        node.on_nav(NS(linear=NS(x=0.05, y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
+        node.tick()
+        vx_cm, _, _ = node.created[0].sent[-1]
+        assert round(vx_cm, 4) == 0.05
+
+        # Below vx_deadband (0.026) cuts completely to 0.0
+        node.on_nav(NS(linear=NS(x=0.026, y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
+        node.tick()
+        assert node.created[0].sent[-1] == (0.0, 0.0, 0.0)
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)

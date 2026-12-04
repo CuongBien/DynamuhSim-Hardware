@@ -1,0 +1,228 @@
+"""The only downstream command publisher, reused by native Website bridge.
+
+No publisher is created unless enable_output is explicitly true. The original
+Nav2 input remains /cmd_vel, requiring an explicit autonomous lease unless
+auto_authorize_nav:=true is opted into by a supervised local ROS launch.
+"""
+import math
+import time
+import uuid
+
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
+from geometry_msgs.msg import Twist
+from diagnostic_msgs.msg import DiagnosticArray
+from .arbiter import Arbiter, ZERO
+
+try:
+    from nav2_msgs.msg import CollisionMonitorState
+except ImportError:
+    CollisionMonitorState = None
+
+
+class CommandOwner(Node):
+    def __init__(self, enable_output=None, limits=None):
+        super().__init__('dynamuhsim_command_owner_' + uuid.uuid4().hex[:8])
+        self.declare_parameter('enable_output', False)
+        self.declare_parameter('auto_authorize_nav', False)
+        self.declare_parameter('in_topic', '/cmd_vel')
+        self.declare_parameter('out_topic', '/dynamuhsim/cmd_vel')
+        self.declare_parameter('diagnostics_topic', '/dynamuhsim/diagnostics')
+        self.declare_parameter('collision_state_topic', '/collision_monitor_state')
+        self.declare_parameter('allow_strafe', True)
+        self.declare_parameter('max_vx', .10)
+        self.declare_parameter('max_vy', .10)
+        self.declare_parameter('max_wz', .30)
+        self.declare_parameter('min_vx_active', 0.0)
+        self.declare_parameter('min_vy_active', 0.0)
+        self.declare_parameter('min_wz_active', 0.0)
+        self.declare_parameter('vx_deadband', 0.0)
+        self.declare_parameter('vy_deadband', 0.0)
+        self.declare_parameter('wz_deadband', 0.0)
+        self.declare_parameter('preserve_curvature', False)
+        self.declare_parameter('forward_step_threshold', 0.0)
+        self.declare_parameter('command_timeout_s', 0.20)
+        self.declare_parameter('publish_rate_hz', 20.0)
+
+        enabled = bool(self.get_parameter('enable_output').value) if enable_output is None else enable_output
+        limits = limits or tuple(float(self.get_parameter(n).value) for n in ('max_vx', 'max_vy', 'max_wz'))
+        self.auto_authorize_nav = bool(self.get_parameter('auto_authorize_nav').value)
+        self.allow_strafe = bool(self.get_parameter('allow_strafe').value)
+        self.min_vx_active = float(self.get_parameter('min_vx_active').value)
+        self.min_vy_active = float(self.get_parameter('min_vy_active').value)
+        self.min_wz_active = float(self.get_parameter('min_wz_active').value)
+        self.vx_deadband = float(self.get_parameter('vx_deadband').value)
+        self.vy_deadband = float(self.get_parameter('vy_deadband').value)
+        self.wz_deadband = float(self.get_parameter('wz_deadband').value)
+        self.preserve_curvature = bool(self.get_parameter('preserve_curvature').value)
+        self.forward_step_threshold = float(self.get_parameter('forward_step_threshold').value)
+        self.command_timeout_s = max(0.05, float(self.get_parameter('command_timeout_s').value))
+
+        arbiter_timeout = min(0.25, max(0.05, self.command_timeout_s))
+        self.policy = Arbiter(enabled=enabled, limits=limits, timeout=arbiter_timeout)
+        self.out_topic = str(self.get_parameter('out_topic').value)
+        self.in_topic = str(self.get_parameter('in_topic').value)
+        self.diag_at, self.agent, self.waiting_zero = 0., False, True
+        self.safety_ok = False
+        self._cm_stop = False
+        self._nav_raw_at = 0.0
+        self.readiness_check = lambda: True
+        self.qos = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
+            reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
+        self.pub, self.sub, self.diag_sub, self.cm_sub = None, None, None, None
+        rate = max(1.0, float(self.get_parameter('publish_rate_hz').value))
+        self.create_timer(1.0 / rate, self.tick)
+        self.create_timer(.5, self.discover)
+        self.get_logger().info('Command arbiter installed; output enabled=' + str(enabled))
+
+    def _require_firmware_subscriber(self):
+        return self.out_topic == '/dynamuhsim/cmd_vel'
+
+    def discover(self):
+        # Require actual firmware subscriber type on motor topic and refuse any other final publisher.
+        subscribers = self.get_subscriptions_info_by_topic(self.out_topic)
+        publishers = self.get_publishers_info_by_topic(self.out_topic)
+        own = self.get_name()
+        conflict = any(i.node_name != own or i.node_namespace != self.get_namespace() for i in publishers) or len(publishers) > 1
+        typed = (not self._require_firmware_subscriber()) or (
+            bool(subscribers) and all(i.topic_type == 'geometry_msgs/msg/Twist' for i in subscribers)
+        )
+        if conflict or not typed:
+            self.policy.connectivity(False, conflict=conflict)
+            return
+        if self.policy.enabled and self.pub is None and not publishers:
+            self.pub = self.create_publisher(Twist, self.out_topic, self.qos)
+        subs = [
+            ('sub', self.in_topic, 'geometry_msgs/msg/Twist', self.on_nav, Twist),
+            ('diag_sub', str(self.get_parameter('diagnostics_topic').value), 'diagnostic_msgs/msg/DiagnosticArray', self.on_diag, DiagnosticArray),
+        ]
+        if CollisionMonitorState is not None:
+            subs.append((
+                'cm_sub',
+                str(self.get_parameter('collision_state_topic').value),
+                'nav2_msgs/msg/CollisionMonitorState',
+                self.on_collision_state,
+                CollisionMonitorState,
+            ))
+        for field, topic, kind, callback, cls in subs:
+            infos = self.get_publishers_info_by_topic(topic)
+            if infos and all(i.topic_type == kind for i in infos) and getattr(self, field) is None:
+                sub_qos = 10 if cls is CollisionMonitorState else self.qos
+                setattr(self, field, self.create_subscription(cls, topic, callback, sub_qos))
+
+    def on_collision_state(self, msg):
+        self._cm_stop = int(msg.action_type) in (1, 3)
+
+    def _ensure_auto_lease(self):
+        if not self.auto_authorize_nav:
+            return
+        with self.policy.lock:
+            if not (self.policy.enabled and self.policy.ready):
+                return
+            if self.policy.source != 'autonomous' or not self.policy.lease or not self.policy.auto_authorized:
+                lease = self.policy.claim('autonomous')
+                self.policy.authorize_autonomous(lease)
+
+    def on_nav(self, msg):
+        if msg.linear.z != 0 or msg.angular.x != 0 or msg.angular.y != 0:
+            self.policy.stop('Unsupported Nav2 axes')
+            return
+        if self.waiting_zero:
+            self.policy.autonomous(ZERO)
+            return
+        self._nav_raw_at = time.monotonic()
+        self._ensure_auto_lease()
+        vy = msg.linear.y if self.allow_strafe else 0.0
+        self.policy.autonomous((msg.linear.x, vy, msg.angular.z))
+
+    def on_diag(self, msg):
+        for status in msg.status:
+            if status.name == 'dynamuhsim_base' and status.hardware_id == 'esp32-s3':
+                values = {v.key: v.value for v in status.values}
+                agent = values.get('agent_connected') == 'true'
+                calibration_ok = values.get('calibration') in ('verified_open_loop', 'verified_pid_closed_loop')
+                self.safety_ok = (
+                    values.get('motor_enabled') == 'true'
+                    and calibration_ok
+                    and values.get('time_sync') == 'synced'
+                    and values.get('encoder_available', '').startswith('ready')
+                )
+                waiting = values.get('stop_reason') == 'WAITING_ZERO_CMD'
+                if not agent or waiting or agent != self.agent:
+                    self.policy.connectivity(False)
+                self.agent, self.waiting_zero, self.diag_at = agent, waiting, time.monotonic()
+
+    def _shape_command(self, value):
+        vx, vy, wz = value
+        max_vx, max_vy, max_wz = self.policy.limits
+        if not self.allow_strafe:
+            vy = 0.0
+        if self.forward_step_threshold > 0.0:
+            return (max_vx if vx >= self.forward_step_threshold else 0.0, 0.0, 0.0)
+
+        vx = 0.0 if abs(vx) < self.vx_deadband else vx
+        vy = 0.0 if abs(vy) < self.vy_deadband else vy
+        if not self._cm_stop:
+            if vx != 0.0 and self.min_vx_active > 0.0 and abs(vx) < self.min_vx_active:
+                target_vx = min(max_vx, self.min_vx_active)
+                if self.preserve_curvature and abs(vx) > 1e-6:
+                    scale = target_vx / abs(vx)
+                    if self.allow_strafe and vy != 0.0:
+                        vy = max(-max_vy, min(max_vy, vy * scale))
+                    wz = max(-max_wz, min(max_wz, wz * scale))
+                vx = math.copysign(target_vx, vx)
+
+            if vx == 0.0 and vy != 0.0 and self.min_vy_active > 0.0 and abs(vy) < self.min_vy_active:
+                target_vy = min(max_vy, self.min_vy_active)
+                if self.preserve_curvature and abs(vy) > 1e-6:
+                    scale = target_vy / abs(vy)
+                    wz = max(-max_wz, min(max_wz, wz * scale))
+                vy = math.copysign(target_vy, vy)
+
+            if self.min_wz_active > 0.0 and vx == 0.0 and vy == 0.0:
+                if abs(wz) >= self.wz_deadband:
+                    wz = math.copysign(min(max_wz, max(abs(wz), self.min_wz_active)), wz)
+                else:
+                    wz = 0.0
+        elif vx == 0.0 and vy == 0.0 and abs(wz) < self.wz_deadband:
+            wz = 0.0
+        return (vx, vy, wz)
+
+    def tick(self):
+        # Check exclusivity on every output, never revive a lease after a graph fault.
+        publishers = self.get_publishers_info_by_topic(self.out_topic)
+        conflict = any(p.node_name != self.get_name() or p.node_namespace != self.get_namespace() for p in publishers) or len(publishers) > 1
+        typed = self.get_subscriptions_info_by_topic(self.out_topic)
+        if self._require_firmware_subscriber():
+            ready = bool(self.pub and typed) and all(p.topic_type == 'geometry_msgs/msg/Twist' for p in typed)
+            ready = ready and self.agent and time.monotonic() - self.diag_at < 2.5 and not self.waiting_zero and self.safety_ok and self.readiness_check()
+        else:
+            ready = bool(self.pub) and self.readiness_check()
+        with self.policy.lock:
+            self.policy.connectivity(ready, conflict=conflict)
+            if (
+                self.auto_authorize_nav
+                and ready
+                and self.policy.source == 'autonomous'
+                and self._nav_raw_at > 0.0
+                and (time.monotonic() - self._nav_raw_at) <= self.command_timeout_s
+            ):
+                now = self.policy.clock()
+                self.policy.deadline = max(self.policy.deadline, now + self.policy.timeout)
+                if self.policy.input_at is not None:
+                    self.policy.input_at = max(self.policy.input_at, now)
+            value = self.policy.output()
+            if self.pub is None or conflict:
+                return
+            shaped = self._shape_command(value) if ready else ZERO
+            msg = Twist()
+            msg.linear.x, msg.linear.y, msg.angular.z = shaped
+            # Zero preserves the firmware WAITING_ZERO_CMD unlock without granting a lease.
+            self.pub.publish(msg)
+
+    def close(self):
+        self.policy.stop('Bridge shutdown')
+        if self.pub:
+            publishers = self.get_publishers_info_by_topic(self.out_topic)
+            if len(publishers) == 1 and publishers[0].node_name == self.get_name():
+                self.pub.publish(Twist())

@@ -5,7 +5,7 @@ from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -69,9 +69,12 @@ def generate_launch_description():
         package="dynamuhsim_navigation",
         executable="cmd_vel_bridge_node.py",
         name="cmd_vel_bridge",
+        condition=UnlessCondition(LaunchConfiguration("external_command_owner")),
         parameters=[*params, {
             "in_topic": collision_output,
             "out_topic": LaunchConfiguration("motor_cmd_topic"),
+            "enable_output": True,
+            "auto_authorize_nav": True,
         }],
         output="screen",
     )
@@ -104,6 +107,11 @@ def generate_launch_description():
             default_value="/e063/dry_run_motor_cmd_vel",
             choices=["/e063/dry_run_motor_cmd_vel", "/dynamuhsim/cmd_vel"],
             description="Set /dynamuhsim/cmd_vel only when robot lane is clear and supervised.",
+        ),
+        DeclareLaunchArgument(
+            "external_command_owner",
+            default_value="false",
+            description="True when native Website bridge owns the sole motor output.",
         ),
         DeclareLaunchArgument("rviz", default_value="true"),
         planner,
