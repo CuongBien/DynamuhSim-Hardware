@@ -26,7 +26,7 @@ lidar:
   z_from_floor: 0.240
   roll: 0.0   # provisional until physical levelness is validated
   pitch: 0.0  # provisional until physical levelness is validated
-  yaw: 3.141592653589793
+  yaw: 3.141592653589793  # verified for both YDLIDAR X3 and RPLIDAR C1 (cable forward / 0 deg backward)
 
 camera:
   # Measured E07.1B placement: 7.5 cm forward of wheel center, 17 cm from floor, level forward.

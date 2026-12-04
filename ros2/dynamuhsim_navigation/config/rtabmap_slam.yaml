@@ -21,38 +21,45 @@ rtabmap:
     subscribe_user_data: false
 
     approx_sync: true
-    topic_queue_size: 10
-    sync_queue_size: 10
+    approx_sync_max_interval: 0.08
+    topic_queue_size: 30
+    sync_queue_size: 30
     qos_image: 0
     qos_camera_info: 0
     qos_scan: 2
     qos_odom: 0
 
-    # Graph & loop closure (E08.1 Multisensor Graph SLAM: Visual + 2D LiDAR + EKF Fused Odom)
-    Rtabmap/DetectionRate: "1.0"
-    RGBD/LinearUpdate: "0.10"
-    RGBD/AngularUpdate: "0.10"
-    RGBD/NeighborLinkRefining: "true"
+    # Graph & loop closure (E08.1: trust EKF wheel+IMU for neighbor links; ICP/Visual for closures)
+    Rtabmap/DetectionRate: "2.0"
+    Mem/ImagePreDecimation: "2"
+    RGBD/LinearUpdate: "0.08"
+    RGBD/AngularUpdate: "0.08"
+    RGBD/NeighborLinkRefining: "false"
     RGBD/ProximityBySpace: "true"
+    RGBD/ProximityPathMaxNeighbors: "10"
     RGBD/OptimizeFromGraphEnd: "false"
+    Optimizer/Strategy: "1"
     Reg/Force3DoF: "true"
-    Reg/Strategy: "2"
+    Reg/Strategy: "1"
     Reg/RepeatOnce: "true"
     Vis/MinInliers: "20"
     Icp/Strategy: "1"
-    Icp/VoxelSize: "0.03"
+    Icp/VoxelSize: "0.0"
     Icp/Iterations: "30"
-    Icp/MaxCorrespondenceDistance: "0.10"
-    Icp/CorrespondenceRatio: "0.20"
-    Icp/PointToPlane: "true"
+    Icp/MaxCorrespondenceDistance: "0.25"
+    Icp/CorrespondenceRatio: "0.15"
+    Icp/MaxTranslation: "0.8"
+    Icp/MaxRotation: "1.57"
+    Icp/PointToPlane: "false"
     Icp/PointToPlaneLowComplexityStrategy: "1"
 
     # 2D Occupancy Grid compatible with Nav2 costmaps (0.03 m/px)
     RGBD/CreateOccupancyGrid: "true"
+    map_empty_ray_tracing: false
     Grid/3D: "false"
     Grid/Sensor: "0"
     Grid/CellSize: "0.03"
     Grid/RangeMin: "0.12"
-    Grid/RangeMax: "8.0"
+    Grid/RangeMax: "6.0"
     Grid/RayTracing: "true"
     Grid/Scan2dUnknownSpaceFilled: "false"

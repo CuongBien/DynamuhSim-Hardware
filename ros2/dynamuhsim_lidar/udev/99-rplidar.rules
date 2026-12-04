@@ -1,0 +1,1 @@
+KERNEL=="ttyUSB*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="880bdde4f331f11180828c5f30d20014", MODE:="0666", GROUP:="dialout", SYMLINK+="rplidar"

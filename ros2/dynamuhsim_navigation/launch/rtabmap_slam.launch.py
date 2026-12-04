@@ -93,7 +93,7 @@ def generate_launch_description():
         display_env,
         xauth_env,
         DeclareLaunchArgument("use_agent", default_value="true"),
-        DeclareLaunchArgument("use_visual_odom", default_value="true"),
+        DeclareLaunchArgument("use_visual_odom", default_value="false"),
         DeclareLaunchArgument("database_path", default_value=default_db),
         DeclareLaunchArgument("delete_db_on_start", default_value="false"),
         DeclareLaunchArgument("rtabmap_params_file", default_value=default_params),

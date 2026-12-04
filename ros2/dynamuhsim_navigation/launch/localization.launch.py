@@ -70,8 +70,30 @@ def generate_launch_description():
         ],
     )
 
-    lidar = GroupAction(
-        condition=IfCondition(LaunchConfiguration("use_lidar")),
+    use_rplidar = PythonExpression([
+        "'", LaunchConfiguration("use_lidar"), "'.lower() == 'true' and '",
+        LaunchConfiguration("lidar_model"), "' == 'rplidar_c1'"
+    ])
+    use_ydlidar = PythonExpression([
+        "'", LaunchConfiguration("use_lidar"), "'.lower() == 'true' and '",
+        LaunchConfiguration("lidar_model"), "' == 'ydlidar_x3'"
+    ])
+
+    rplidar = GroupAction(
+        condition=IfCondition(use_rplidar),
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(str(lidar_share / "launch/rplidar_c1.launch.py")),
+                launch_arguments={
+                    "use_static_tf": "false",
+                    "rviz": "false",
+                }.items(),
+            ),
+        ],
+    )
+
+    ydlidar = GroupAction(
+        condition=IfCondition(use_ydlidar),
         actions=[
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(str(lidar_share / "launch/ydlidar_x3.launch.py")),
@@ -109,6 +131,12 @@ def generate_launch_description():
         DeclareLaunchArgument("map", description="Absolute path to a saved occupancy map YAML."),
         DeclareLaunchArgument("use_agent", default_value="true"),
         DeclareLaunchArgument("use_lidar", default_value="true"),
+        DeclareLaunchArgument(
+            "lidar_model",
+            default_value="rplidar_c1",
+            choices=["rplidar_c1", "ydlidar_x3"],
+            description="Mounted LiDAR driver preset ('rplidar_c1' or 'ydlidar_x3').",
+        ),
         DeclareLaunchArgument("use_ekf", default_value="true"),
         DeclareLaunchArgument(
             "use_visual_odom",
@@ -120,7 +148,8 @@ def generate_launch_description():
         visual_odom,
         ekf_node,
         ekf_vo_node,
-        lidar,
+        rplidar,
+        ydlidar,
         localization,
         rviz,
     ])

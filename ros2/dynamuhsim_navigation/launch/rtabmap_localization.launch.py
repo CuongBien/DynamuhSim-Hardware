@@ -99,7 +99,7 @@ def generate_launch_description():
         DeclareLaunchArgument("database_path", default_value=default_db),
         DeclareLaunchArgument("initial_pose", default_value=""),
         DeclareLaunchArgument("use_agent", default_value="true"),
-        DeclareLaunchArgument("use_visual_odom", default_value="true"),
+        DeclareLaunchArgument("use_visual_odom", default_value="false"),
         DeclareLaunchArgument("rtabmap_params_file", default_value=default_params),
         DeclareLaunchArgument("rviz", default_value="false"),
         robot_launch,

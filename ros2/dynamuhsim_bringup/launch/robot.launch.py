@@ -23,6 +23,12 @@ def generate_launch_description():
     rviz_file = os.path.join(bringup_share, "rviz", "sensors_view.rviz")
 
     use_lidar_arg = DeclareLaunchArgument("use_lidar", default_value="true")
+    lidar_model_arg = DeclareLaunchArgument(
+        "lidar_model",
+        default_value="rplidar_c1",
+        choices=["rplidar_c1", "ydlidar_x3"],
+        description="Mounted LiDAR driver preset ('rplidar_c1' or 'ydlidar_x3').",
+    )
     use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
     use_visual_odom_arg = DeclareLaunchArgument(
         "use_visual_odom",
@@ -78,7 +84,30 @@ def generate_launch_description():
         output="screen",
     )
 
-    lidar_launch = GroupAction(
+    use_rplidar = PythonExpression([
+        "'", LaunchConfiguration("use_lidar"), "'.lower() == 'true' and '",
+        LaunchConfiguration("lidar_model"), "' == 'rplidar_c1'"
+    ])
+    use_ydlidar = PythonExpression([
+        "'", LaunchConfiguration("use_lidar"), "'.lower() == 'true' and '",
+        LaunchConfiguration("lidar_model"), "' == 'ydlidar_x3'"
+    ])
+
+    rplidar_launch = GroupAction(
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(lidar_share, "launch", "rplidar_c1.launch.py")),
+                launch_arguments={
+                    "use_static_tf": "false",
+                    "rviz": "false",
+                }.items(),
+            )
+        ],
+        condition=IfCondition(use_rplidar),
+        scoped=True,
+    )
+
+    ydlidar_launch = GroupAction(
         actions=[
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(lidar_share, "launch", "ydlidar_x3.launch.py")),
@@ -89,7 +118,7 @@ def generate_launch_description():
                 }.items(),
             )
         ],
-        condition=IfCondition(LaunchConfiguration("use_lidar")),
+        condition=IfCondition(use_ydlidar),
         scoped=True,
     )
 
@@ -173,6 +202,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         use_lidar_arg,
+        lidar_model_arg,
         use_camera_arg,
         use_visual_odom_arg,
         use_agent_arg,
@@ -184,7 +214,8 @@ def generate_launch_description():
         urdf_with_agent,
         urdf_without_agent,
         agent_node,
-        lidar_launch,
+        rplidar_launch,
+        ydlidar_launch,
         camera_launch,
         visual_odom_launch,
         mecanum_odom_node,
