@@ -18,6 +18,7 @@ def generate_launch_description():
     ]
     controller_output = "/nav_rviz/controller_cmd_vel"
     smoothed_output = "/nav_rviz/smoothed_cmd_vel"
+    collision_output = "/nav_rviz/collision_cmd_vel"
 
     planner = Node(
         package="nav2_planner",
@@ -57,12 +58,19 @@ def generate_launch_description():
         parameters=params,
         output="screen",
     )
+    collision_monitor = Node(
+        package="nav2_collision_monitor",
+        executable="collision_monitor",
+        name="collision_monitor",
+        parameters=params,
+        output="screen",
+    )
     bridge = Node(
         package="dynamuhsim_navigation",
         executable="cmd_vel_bridge_node.py",
         name="cmd_vel_bridge",
         parameters=[*params, {
-            "in_topic": smoothed_output,
+            "in_topic": collision_output,
             "out_topic": LaunchConfiguration("motor_cmd_topic"),
         }],
         output="screen",
@@ -75,6 +83,7 @@ def generate_launch_description():
             "planner_server",
             "controller_server",
             "velocity_smoother",
+            "collision_monitor",
             "behavior_server",
             "bt_navigator",
         ]}],
@@ -100,6 +109,7 @@ def generate_launch_description():
         planner,
         controller,
         smoother,
+        collision_monitor,
         behaviors,
         navigator,
         bridge,

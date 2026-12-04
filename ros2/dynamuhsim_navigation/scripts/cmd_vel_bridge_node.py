@@ -7,6 +7,7 @@ import time
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import Twist
+from nav2_msgs.msg import CollisionMonitorState
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
@@ -24,7 +25,12 @@ class CmdVelBridge(Node):
         self.declare_parameter("max_vy", 0.25)
         self.declare_parameter("max_wz", 1.00)
         self.declare_parameter("min_vx_active", 0.0)
+        self.declare_parameter("min_vy_active", 0.0)
         self.declare_parameter("min_wz_active", 0.0)
+        self.declare_parameter("vx_deadband", 0.03)
+        self.declare_parameter("vy_deadband", 0.03)
+        self.declare_parameter("wz_deadband", 0.08)
+        self.declare_parameter("preserve_curvature", False)
         self.declare_parameter("forward_step_threshold", 0.0)
         self.declare_parameter("command_timeout_s", 0.25)
         self.declare_parameter("publish_rate_hz", 20.0)
@@ -34,13 +40,19 @@ class CmdVelBridge(Node):
         self.max_vy = float(self.get_parameter("max_vy").value)
         self.max_wz = float(self.get_parameter("max_wz").value)
         self.min_vx_active = float(self.get_parameter("min_vx_active").value)
+        self.min_vy_active = float(self.get_parameter("min_vy_active").value)
         self.min_wz_active = float(self.get_parameter("min_wz_active").value)
+        self.vx_deadband = float(self.get_parameter("vx_deadband").value)
+        self.vy_deadband = float(self.get_parameter("vy_deadband").value)
+        self.wz_deadband = float(self.get_parameter("wz_deadband").value)
+        self.preserve_curvature = bool(self.get_parameter("preserve_curvature").value)
         self.forward_step_threshold = float(self.get_parameter("forward_step_threshold").value)
         self.timeout_s = float(self.get_parameter("command_timeout_s").value)
 
         self._last_cmd = Twist()
         self._last_cmd_at = 0.0
         self._waiting_zero = False
+        self._cm_stop = False
 
         best_effort_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -59,6 +71,12 @@ class CmdVelBridge(Node):
             str(self.get_parameter("diagnostics_topic").value),
             self._on_diagnostics,
             best_effort_qos,
+        )
+        self.create_subscription(
+            CollisionMonitorState,
+            "/collision_monitor_state",
+            self._on_collision_state,
+            10,
         )
         rate = max(1.0, float(self.get_parameter("publish_rate_hz").value))
         self.create_timer(1.0 / rate, self._on_timer)
@@ -84,20 +102,54 @@ class CmdVelBridge(Node):
             # Compensate for the measured motor dead zone during a straight trial.
             clamped.linear.x = self.max_vx if vx >= self.forward_step_threshold else 0.0
         else:
-            if self.min_vx_active > 0.0:
-                if abs(vx) >= 0.03:
-                    mag = min(self.max_vx, max(abs(clamped.linear.x), self.min_vx_active))
-                    clamped.linear.x = math.copysign(mag, vx)
-                else:
-                    clamped.linear.x = 0.0
-            if self.min_wz_active > 0.0 and clamped.linear.x == 0.0 and clamped.linear.y == 0.0:
-                if abs(wz) >= 0.08:
-                    mag = min(self.max_wz, max(abs(clamped.angular.z), self.min_wz_active))
-                    clamped.angular.z = math.copysign(mag, wz)
-                else:
-                    clamped.angular.z = 0.0
+            clamped.linear.x = 0.0 if abs(clamped.linear.x) < self.vx_deadband else clamped.linear.x
+            clamped.linear.y = 0.0 if abs(clamped.linear.y) < self.vy_deadband else clamped.linear.y
+
+            if not self._cm_stop:
+                if (
+                    clamped.linear.x != 0.0
+                    and self.min_vx_active > 0.0
+                    and abs(clamped.linear.x) < self.min_vx_active
+                ):
+                    target_vx = min(self.max_vx, self.min_vx_active)
+                    if self.preserve_curvature and abs(clamped.linear.x) > 1e-6:
+                        scale = target_vx / abs(clamped.linear.x)
+                        if self.allow_strafe and clamped.linear.y != 0.0:
+                            clamped.linear.y = max(
+                                -self.max_vy, min(self.max_vy, clamped.linear.y * scale)
+                            )
+                        clamped.angular.z = max(
+                            -self.max_wz, min(self.max_wz, clamped.angular.z * scale)
+                        )
+                    clamped.linear.x = math.copysign(target_vx, clamped.linear.x)
+
+                if (
+                    clamped.linear.x == 0.0
+                    and clamped.linear.y != 0.0
+                    and self.min_vy_active > 0.0
+                    and abs(clamped.linear.y) < self.min_vy_active
+                ):
+                    target_vy = min(self.max_vy, self.min_vy_active)
+                    if self.preserve_curvature and abs(clamped.linear.y) > 1e-6:
+                        scale = target_vy / abs(clamped.linear.y)
+                        clamped.angular.z = max(
+                            -self.max_wz, min(self.max_wz, clamped.angular.z * scale)
+                        )
+                    clamped.linear.y = math.copysign(target_vy, clamped.linear.y)
+
+                if self.min_wz_active > 0.0 and clamped.linear.x == 0.0 and clamped.linear.y == 0.0:
+                    if abs(clamped.angular.z) >= self.wz_deadband:
+                        mag = min(self.max_wz, max(abs(clamped.angular.z), self.min_wz_active))
+                        clamped.angular.z = math.copysign(mag, clamped.angular.z)
+                    else:
+                        clamped.angular.z = 0.0
+            elif clamped.linear.x == 0.0 and clamped.linear.y == 0.0 and abs(clamped.angular.z) < self.wz_deadband:
+                clamped.angular.z = 0.0
         self._last_cmd = clamped
         self._last_cmd_at = time.monotonic()
+
+    def _on_collision_state(self, msg: CollisionMonitorState) -> None:
+        self._cm_stop = int(msg.action_type) in (1, 3)
 
     def _on_diagnostics(self, msg: DiagnosticArray) -> None:
         if not msg.status:
