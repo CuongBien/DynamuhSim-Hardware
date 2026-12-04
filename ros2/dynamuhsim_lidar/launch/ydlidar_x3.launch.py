@@ -46,7 +46,12 @@ def _load_lidar_static_tf() -> tuple[float, float, float, float, float, float, f
 
 def _launch_setup(context, *args, **kwargs):
     share_dir = get_package_share_directory("dynamuhsim_lidar")
-    params_file = LaunchConfiguration("params_file").perform(context)
+    params_file = os.path.expanduser(LaunchConfiguration("params_file").perform(context))
+    if not os.path.isfile(params_file):
+        raise RuntimeError(
+            f"YDLIDAR X3 parameter file not found: {params_file}. "
+            "Omit params_file to use the installed X3 preset."
+        )
     port = LaunchConfiguration("port").perform(context).strip()
     fixed_resolution = LaunchConfiguration("fixed_resolution").perform(context)
     use_static_tf = LaunchConfiguration("use_static_tf")

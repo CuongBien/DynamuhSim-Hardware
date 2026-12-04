@@ -18,7 +18,7 @@ def generate_launch_description():
     slam_share = get_package_share_directory("slam_toolbox")
 
     icp_params = os.path.join(nav_share, "config", "icp_odom.yaml")
-    slam_params = os.path.join(nav_share, "config", "slam_toolbox.yaml")
+    default_slam_params = os.path.join(nav_share, "config", "slam_toolbox.yaml")
     rviz_config = os.path.join(nav_share, "rviz", "slam.rviz")
 
     display_env = SetEnvironmentVariable(
@@ -42,6 +42,11 @@ def generate_launch_description():
         description="Fuse /visual/odom_validated (vx, vy) into EKF when odom_source:=wheel_ekf.",
     )
     rviz_arg = DeclareLaunchArgument("rviz", default_value="true")
+    slam_params_file_arg = DeclareLaunchArgument(
+        "slam_params_file",
+        default_value=default_slam_params,
+        description="Full path to the slam_toolbox parameters YAML file.",
+    )
 
     use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'wheel_ekf'"])
     use_lidar_odom = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'lidar'"])
@@ -88,7 +93,7 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(os.path.join(slam_share, "launch", "online_async_launch.py")),
                 launch_arguments={
                     "use_sim_time": "false",
-                    "slam_params_file": slam_params,
+                    "slam_params_file": LaunchConfiguration("slam_params_file"),
                 }.items(),
             )
         ],
@@ -112,6 +117,7 @@ def generate_launch_description():
         use_camera_arg,
         use_visual_odom_arg,
         rviz_arg,
+        slam_params_file_arg,
         robot_launch,
         icp_odom_node,
         slam_launch,

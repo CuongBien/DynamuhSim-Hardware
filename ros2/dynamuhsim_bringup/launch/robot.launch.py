@@ -82,7 +82,11 @@ def generate_launch_description():
         actions=[
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(lidar_share, "launch", "ydlidar_x3.launch.py")),
-                launch_arguments={"use_static_tf": "false", "rviz": "false"}.items(),
+                launch_arguments={
+                    "use_static_tf": "false",
+                    "fixed_resolution": "true",
+                    "rviz": "false",
+                }.items(),
             )
         ],
         condition=IfCondition(LaunchConfiguration("use_lidar")),
