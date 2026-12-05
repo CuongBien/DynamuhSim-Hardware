@@ -12,6 +12,8 @@ def test_rgbd_obstacle_cloud_yaml_bounds():
     vl = cm_cfg["local_costmap"]["local_costmap"]["ros__parameters"]["voxel_layer"]
     p = cfg["rgbd_obstacle_cloud_node"]["ros__parameters"]
     assert p["target_frame"] == "base_footprint"
+    assert p["use_depth_image"] is True
+    assert p["depth_stride"] >= 1
     assert p["self_x_min_m"] <= -0.1275 and p["self_x_max_m"] >= 0.1275
     assert p["self_y_min_m"] <= -0.110 and p["self_y_max_m"] >= 0.110
     assert p["clearing_max_range_m"] > p["max_range_m"]

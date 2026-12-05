@@ -1,5 +1,9 @@
 rgbd_obstacle_cloud_node:
   ros__parameters:
+    use_depth_image: true
+    depth_image_topic: "/camera/camera/depth/image_rect_raw"
+    depth_info_topic: "/camera/camera/depth/camera_info"
+    depth_stride: 2
     input_topic: "/camera/camera/depth/color/points"
     obstacles_topic: "/camera/obstacles_cloud"
     clearing_topic: "/camera/clearing_cloud"

@@ -65,7 +65,7 @@ def generate_launch_description():
                     "use_camera": "true",
                     "use_urdf": "false",
                     "use_quality_gate": "true",
-                    "enable_pointcloud": LaunchConfiguration("use_depth_costmap"),
+                    "enable_pointcloud": "false",
                 }.items(),
             ),
         ],
@@ -85,7 +85,8 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(str(bringup_share / "launch/camera_d435i.launch.py")),
                 launch_arguments={
                     "use_urdf": "false",
-                    "enable_pointcloud": LaunchConfiguration("use_depth_costmap"),
+                    "enable_pointcloud": "false",
+                    "align_depth": "false",
                     "rviz": "false",
                 }.items(),
             ),

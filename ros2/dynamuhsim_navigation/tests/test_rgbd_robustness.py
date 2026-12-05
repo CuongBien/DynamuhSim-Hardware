@@ -9,7 +9,7 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import TransformStamped
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import PointCloud2, PointField
+from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
 from tf2_msgs.msg import TFMessage
 
 
@@ -79,6 +79,7 @@ def test_rgbd_node_robustness_lifecycle():
             "--ros-args",
             "-r", f"__ns:={ns}",
             "-p", f"input_topic:={ns}/points_in",
+            "-p", "use_depth_image:=false",
             "-p", f"obstacles_topic:={ns}/obstacles_out",
             "-p", f"clearing_topic:={ns}/clearing_out",
             "-p", f"diagnostics_topic:={ns}/diagnostics",
@@ -221,7 +222,156 @@ def test_rgbd_node_robustness_lifecycle():
         )
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@pytest.mark.skipif(not NODE_BIN.exists(), reason="rgbd_obstacle_cloud_node binary not built")
+def test_rgbd_node_depth_image_z16_mode():
+    ns = "/e082f_z16_test"
+    proc = subprocess.Popen(
+        [
+            str(NODE_BIN),
+            "--ros-args",
+            "-r", f"__ns:={ns}",
+            "-p", "use_depth_image:=true",
+            "-p", f"depth_image_topic:={ns}/depth_raw",
+            "-p", f"depth_info_topic:={ns}/camera_info",
+            "-p", "depth_stride:=2",
+            "-p", f"obstacles_topic:={ns}/obstacles_out",
+            "-p", f"clearing_topic:={ns}/clearing_out",
+            "-p", f"diagnostics_topic:={ns}/diagnostics",
+            "-p", "target_frame:=z16_base_footprint",
+            "-p", "max_rate_hz:=30.0",
+            "-p", "min_valid_input_points:=100",
+            "-p", "temporal_consistency_enabled:=true",
+            "-p", "temporal_window_sec:=1.0",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    if not rclpy.ok():
+        rclpy.init()
+    node = rclpy.create_node("e082f_z16_harness")
+    obs_msgs = []
+    clr_msgs = []
+    diag_msgs = []
+
+    try:
+        qos_rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+        qos_tf = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        img_pub = node.create_publisher(Image, f"{ns}/depth_raw", qos_profile_sensor_data)
+        info_pub = node.create_publisher(CameraInfo, f"{ns}/camera_info", qos_profile_sensor_data)
+        tf_pub = node.create_publisher(TFMessage, "/tf_static", qos_tf)
+        obs_sub = node.create_subscription(PointCloud2, f"{ns}/obstacles_out", obs_msgs.append, qos_rel)
+        clr_sub = node.create_subscription(PointCloud2, f"{ns}/clearing_out", clr_msgs.append, qos_rel)
+        diag_sub = node.create_subscription(DiagnosticArray, f"{ns}/diagnostics", diag_msgs.append, 10)
+
+        def spin_until(pred, timeout: float = 3.0):
+            end = time.time() + timeout
+            while time.time() < end and not pred():
+                rclpy.spin_once(node, timeout_sec=0.02)
+            assert pred()
+
+        spin_until(
+            lambda: img_pub.get_subscription_count() > 0
+            and info_pub.get_subscription_count() > 0
+            and obs_sub.get_publisher_count() > 0
+            and clr_sub.get_publisher_count() > 0
+            and diag_sub.get_publisher_count() > 0
+            and tf_pub.get_subscription_count() > 0,
+            timeout=5.0,
+        )
+
+        tf_msg = TransformStamped()
+        tf_msg.header.stamp = node.get_clock().now().to_msg()
+        tf_msg.header.frame_id = "z16_base_footprint"
+        tf_msg.child_frame_id = "z16_cam_optical"
+        tf_msg.transform.translation.x = 0.075
+        tf_msg.transform.translation.y = 0.0
+        tf_msg.transform.translation.z = 0.170
+        tf_msg.transform.rotation.x = -0.5
+        tf_msg.transform.rotation.y = 0.5
+        tf_msg.transform.rotation.z = -0.5
+        tf_msg.transform.rotation.w = 0.5
+        tf_pub.publish(TFMessage(transforms=[tf_msg]))
+
+        # Build synthetic 160x120 16UC1 depth image: lower rows = floor (z_bf=0), center box = 1.0m at z_bf=0.10m
+        w, h = 160, 120
+        fx = fy = 200.0
+        cx, cy = 80.0, 60.0
+        info = CameraInfo()
+        info.width = w
+        info.height = h
+        info.k = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
+
+        buf = bytearray(w * h * 2)
+        for v in range(h):
+            for u in range(w):
+                d_mm = 0
+                if 54 <= v <= 74 and 70 <= u <= 90:
+                    # center low obstacle (~1.0 m away, y_opt = [-0.03, +0.07] -> z_bf = [0.10, 0.20])
+                    d_mm = 1000
+                elif v >= 78:
+                    # floor plane at y_opt = +0.170 => z_m = 0.170 * fy / (v - cy)
+                    y_px = v - cy
+                    z_m = 0.170 * fy / y_px
+                    if 0.4 <= z_m <= 2.8:
+                        d_mm = int(round(z_m * 1000.0))
+                struct.pack_into("<H", buf, (v * w + u) * 2, d_mm)
+
+        def publish_depth():
+            stamp = node.get_clock().now().to_msg()
+            info.header.stamp = stamp
+            info.header.frame_id = "z16_cam_optical"
+            img = Image()
+            img.header.stamp = stamp
+            img.header.frame_id = "z16_cam_optical"
+            img.height = h
+            img.width = w
+            img.encoding = "16UC1"
+            img.is_bigendian = False
+            img.step = w * 2
+            img.data = bytes(buf)
+            info_pub.publish(info)
+            img_pub.publish(img)
+
+        t_tf = time.time() + 0.1
+        while time.time() < t_tf:
+            rclpy.spin_once(node, timeout_sec=0.02)
+
+        publish_depth()
+        spin_until(lambda: any("RECOVERING" in s.message for d in diag_msgs for s in d.status))
+
+        time.sleep(0.05)
+        obs_msgs.clear()
+        clr_msgs.clear()
+        diag_msgs.clear()
+        publish_depth()
+        spin_until(
+            lambda: len(obs_msgs) >= 1
+            and len(clr_msgs) >= 1
+            and any(s.level == DiagnosticStatus.OK and "HEALTHY" in s.message
+                    for d in diag_msgs for s in d.status)
+        )
+        pts = _unpack_xyz(obs_msgs[-1])
+        assert len(pts) > 0
+        assert all(0.028 <= p[2] <= 0.32 for p in pts)
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
         proc.terminate()
         try:
             proc.wait(timeout=3.0)

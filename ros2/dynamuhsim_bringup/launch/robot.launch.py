@@ -33,7 +33,12 @@ def generate_launch_description():
     enable_camera_pointcloud_arg = DeclareLaunchArgument(
         "enable_camera_pointcloud",
         default_value="false",
-        description="Enable RealSense D435i PointCloud2 stream for E08.2 Voxel Costmap.",
+        description="Enable RealSense D435i PointCloud2 stream (legacy fallback mode).",
+    )
+    align_camera_depth_arg = DeclareLaunchArgument(
+        "align_camera_depth",
+        default_value="true",
+        description="Enable D435i depth-to-color CPU alignment (needed for VO/RTAB-Map, off for raw Z16 obstacle mode).",
     )
     use_visual_odom_arg = DeclareLaunchArgument(
         "use_visual_odom",
@@ -147,6 +152,7 @@ def generate_launch_description():
                 launch_arguments={
                     "use_urdf": "false",
                     "enable_pointcloud": LaunchConfiguration("enable_camera_pointcloud"),
+                    "align_depth": LaunchConfiguration("align_camera_depth"),
                     "rviz": "false",
                 }.items(),
             )
@@ -214,6 +220,7 @@ def generate_launch_description():
         lidar_model_arg,
         use_camera_arg,
         enable_camera_pointcloud_arg,
+        align_camera_depth_arg,
         use_visual_odom_arg,
         use_agent_arg,
         use_ekf_arg,

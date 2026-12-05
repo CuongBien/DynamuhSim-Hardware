@@ -44,6 +44,8 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl_ros/transforms.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <tf2/exceptions.h>
 #include <tf2/time.h>
@@ -74,9 +76,19 @@ public:
     clearing_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(clearing_topic_, pub_qos);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(diagnostics_topic_, 5);
 
-    cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-      input_topic_, rclcpp::SensorDataQoS(),
-      std::bind(&RgbdObstacleCloudNode::onCloud, this, std::placeholders::_1));
+    cloud_sub_.reset();
+    if (use_depth_image_) {
+      depth_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
+        depth_info_topic_, rclcpp::SensorDataQoS(),
+        std::bind(&RgbdObstacleCloudNode::onCameraInfo, this, std::placeholders::_1));
+      depth_img_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
+        depth_image_topic_, rclcpp::SensorDataQoS(),
+        std::bind(&RgbdObstacleCloudNode::onDepthImage, this, std::placeholders::_1));
+    } else {
+      cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+        input_topic_, rclcpp::SensorDataQoS(),
+        std::bind(&RgbdObstacleCloudNode::onCloud, this, std::placeholders::_1));
+    }
 
     const double wd_hz = std::max(1.0, watchdog_hz_);
     watchdog_timer_ = this->create_wall_timer(
@@ -85,9 +97,11 @@ public:
 
     RCLCPP_INFO(
       this->get_logger(),
-      "RGB-D obstacle filter ready: %s -> %s (clear=%s), frame=%s, range=[%.2f, %.2f]m, "
+      "RGB-D obstacle filter ready: %s (stride=%d) -> %s (clear=%s), frame=%s, range=[%.2f, %.2f]m, "
       "z=[%.3f, %.2f]m, leaf=%.3fm, temporal=%s, timeout=%.2fs",
-      input_topic_.c_str(), obstacles_topic_.c_str(), clearing_topic_.c_str(),
+      use_depth_image_ ? depth_image_topic_.c_str() : input_topic_.c_str(),
+      use_depth_image_ ? depth_stride_ : 1,
+      obstacles_topic_.c_str(), clearing_topic_.c_str(),
       target_frame_.c_str(), min_range_m_, max_range_m_,
       ground_clearance_m_, max_obstacle_height_m_, voxel_leaf_m_,
       temporal_consistency_enabled_ ? "on" : "off", camera_timeout_sec_);
@@ -96,6 +110,10 @@ public:
 private:
   void declareAndLoadParams()
   {
+    use_depth_image_ = this->declare_parameter<bool>("use_depth_image", true);
+    depth_image_topic_ = this->declare_parameter<std::string>("depth_image_topic", "/camera/camera/depth/image_rect_raw");
+    depth_info_topic_ = this->declare_parameter<std::string>("depth_info_topic", "/camera/camera/depth/camera_info");
+    depth_stride_ = this->declare_parameter<int>("depth_stride", 2);
     input_topic_ = this->declare_parameter<std::string>("input_topic", "/camera/camera/depth/color/points");
     obstacles_topic_ = this->declare_parameter<std::string>("obstacles_topic", "/camera/obstacles_cloud");
     clearing_topic_ = this->declare_parameter<std::string>("clearing_topic", "/camera/clearing_cloud");
@@ -155,17 +173,17 @@ private:
     diagnostics_period_sec_ = this->declare_parameter<double>("diagnostics_period_sec", 1.0);
   }
 
-  void onCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg)
+  bool beginFrameCheck(
+    const std_msgs::msg::Header & hdr, const rclcpp::Time & now, rclcpp::Time & stamp)
   {
-    const rclcpp::Time now = this->now();
-    const rclcpp::Time stamp(msg->header.stamp, this->get_clock()->get_clock_type());
+    stamp = rclcpp::Time(hdr.stamp, this->get_clock()->get_clock_type());
 
     if (has_input_stamp_ && stamp == last_input_stamp_) {
       ++dropped_frames_;
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 3000,
         "Duplicate camera timestamp %.3f ignored (possible frozen driver).", stamp.seconds());
-      return;
+      return false;
     }
     last_input_stamp_ = stamp;
     has_input_stamp_ = true;
@@ -181,7 +199,7 @@ private:
         if (publish_empty_on_fault_) {
           publishEmptyObstacles(now);
         }
-        return;
+        return false;
       }
     }
 
@@ -192,16 +210,148 @@ private:
     if (max_rate_hz_ > 0.0 && has_processed_stamp_) {
       const double dt = (stamp - last_processed_stamp_).seconds();
       if (dt >= 0.0 && dt < (0.85 / max_rate_hz_)) {
-        return;
+        return false;
       }
+    }
+    return true;
+  }
+
+  void onCameraInfo(const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg)
+  {
+    const double fx = msg->k[0];
+    const double fy = msg->k[4];
+    if (fx <= 1.0 || fy <= 1.0) {
+      return;
+    }
+    cam_fx_ = static_cast<float>(fx);
+    cam_fy_ = static_cast<float>(fy);
+    cam_cx_ = static_cast<float>(msg->k[2]);
+    cam_cy_ = static_cast<float>(msg->k[5]);
+    has_camera_info_ = true;
+  }
+
+  void onDepthImage(const sensor_msgs::msg::Image::ConstSharedPtr msg)
+  {
+    const rclcpp::Time now = this->now();
+    rclcpp::Time stamp;
+    if (!beginFrameCheck(msg->header, now, stamp)) {
+      return;
+    }
+    if (!has_camera_info_) {
+      RCLCPP_WARN_THROTTLE(
+        this->get_logger(), *this->get_clock(), 3000,
+        "Waiting for %s intrinsics before projecting depth image.", depth_info_topic_.c_str());
+      return;
+    }
+    if (msg->width == 0 || msg->height == 0 ||
+        msg->data.size() < static_cast<size_t>(msg->height) * msg->step)
+    {
+      ++dropped_frames_;
+      last_raw_points_ = 0;
+      last_valid_points_ = 0;
+      last_valid_ratio_ = 0.0;
+      resetTemporalHistory();
+      setHealth("DEGRADED_EMPTY_INPUT", diagnostic_msgs::msg::DiagnosticStatus::WARN, now);
+      if (publish_empty_on_fault_) {
+        publishEmptyObstacles(msg->header.stamp);
+      }
+      return;
+    }
+
+    const bool is_u16 = (msg->encoding == "16UC1" || msg->encoding == "mono16");
+    const bool is_f32 = (msg->encoding == "32FC1");
+    if (!is_u16 && !is_f32) {
+      ++dropped_frames_;
+      RCLCPP_WARN_THROTTLE(
+        this->get_logger(), *this->get_clock(), 3000,
+        "Unsupported depth image encoding '%s' (expected 16UC1 or 32FC1).", msg->encoding.c_str());
+      return;
+    }
+
+    const uint32_t stride = static_cast<uint32_t>(std::max(1, depth_stride_));
+    const uint32_t est_pts = ((msg->height + stride - 1) / stride) * ((msg->width + stride - 1) / stride);
+
+    CloudPtr clr_range(new CloudT());
+    CloudPtr obs_range(new CloudT());
+    clr_range->reserve(est_pts);
+    obs_range->reserve(est_pts / 2 + 1);
+
+    const float min_z = static_cast<float>(min_range_m_);
+    const float max_obs_z = static_cast<float>(max_range_m_);
+    const float max_clr_z = static_cast<float>(clearing_max_range_m_);
+    const float inv_fx = 1.0f / cam_fx_;
+    const float inv_fy = 1.0f / cam_fy_;
+
+    size_t total_sampled = 0;
+    size_t valid_raw_points = 0;
+
+    for (uint32_t v = 0; v < msg->height; v += stride) {
+      const uint8_t * row_bytes = msg->data.data() + static_cast<size_t>(v) * msg->step;
+      const float py_norm = (static_cast<float>(v) - cam_cy_) * inv_fy;
+      if (is_u16) {
+        const uint16_t * row = reinterpret_cast<const uint16_t *>(row_bytes);
+        for (uint32_t u = 0; u < msg->width; u += stride) {
+          ++total_sampled;
+          const uint16_t d_mm = row[u];
+          if (d_mm == 0) {
+            continue;
+          }
+          const float z = static_cast<float>(d_mm) * 0.001f;
+          ++valid_raw_points;
+          if (z < min_z || z > max_clr_z) {
+            continue;
+          }
+          PointT pt;
+          pt.x = (static_cast<float>(u) - cam_cx_) * inv_fx * z;
+          pt.y = py_norm * z;
+          pt.z = z;
+          clr_range->push_back(pt);
+          if (z <= max_obs_z) {
+            obs_range->push_back(pt);
+          }
+        }
+      } else {
+        const float * row = reinterpret_cast<const float *>(row_bytes);
+        for (uint32_t u = 0; u < msg->width; u += stride) {
+          ++total_sampled;
+          const float z = row[u];
+          if (!std::isfinite(z) || z <= 0.0f) {
+            continue;
+          }
+          ++valid_raw_points;
+          if (z < min_z || z > max_clr_z) {
+            continue;
+          }
+          PointT pt;
+          pt.x = (static_cast<float>(u) - cam_cx_) * inv_fx * z;
+          pt.y = py_norm * z;
+          pt.z = z;
+          clr_range->push_back(pt);
+          if (z <= max_obs_z) {
+            obs_range->push_back(pt);
+          }
+        }
+      }
+    }
+
+    processExtractedRanges(
+      obs_range, clr_range, msg->header, stamp, now, total_sampled, valid_raw_points);
+  }
+
+  void onCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg)
+  {
+    const rclcpp::Time now = this->now();
+    rclcpp::Time stamp;
+    if (!beginFrameCheck(msg->header, now, stamp)) {
+      return;
     }
 
     CloudPtr raw(new CloudT());
     pcl::fromROSMsg(*msg, *raw);
-    last_raw_points_ = raw->size();
 
     if (raw->empty()) {
       ++dropped_frames_;
+      last_raw_points_ = 0;
       last_valid_points_ = 0;
       last_valid_ratio_ = 0.0;
       resetTemporalHistory();
@@ -216,7 +366,20 @@ private:
     CloudPtr obs_range(new CloudT());
     size_t valid_raw_points = 0;
     extractValidSensorRanges(raw, obs_range, clr_range, valid_raw_points);
+    processExtractedRanges(
+      obs_range, clr_range, msg->header, stamp, now, raw->size(), valid_raw_points);
+  }
 
+  void processExtractedRanges(
+    const CloudPtr & obs_range,
+    const CloudPtr & clr_range,
+    const std_msgs::msg::Header & hdr,
+    const rclcpp::Time & stamp,
+    const rclcpp::Time & now,
+    size_t raw_points,
+    size_t valid_raw_points)
+  {
+    last_raw_points_ = raw_points;
     last_valid_points_ = valid_raw_points;
     last_valid_ratio_ = last_raw_points_ > 0
       ? static_cast<double>(valid_raw_points) / static_cast<double>(last_raw_points_)
@@ -233,7 +396,7 @@ private:
         "Low valid depth coverage (%zu / %zu = %.2f%%); suppressing obstacle cloud and falling back.",
         valid_raw_points, last_raw_points_, last_valid_ratio_ * 100.0);
       if (publish_empty_on_fault_) {
-        publishEmptyObstacles(msg->header.stamp);
+        publishEmptyObstacles(hdr.stamp);
       }
       return;
     }
@@ -243,8 +406,8 @@ private:
 
     CloudPtr obs_base(new CloudT());
     CloudPtr clr_base(new CloudT());
-    if (!transformToTarget(obs_sensor, msg->header, obs_base) ||
-        !transformToTarget(clr_sensor, msg->header, clr_base))
+    if (!transformToTarget(obs_sensor, hdr, obs_base) ||
+        !transformToTarget(clr_sensor, hdr, clr_base))
     {
       ++dropped_frames_;
       resetTemporalHistory();
@@ -274,7 +437,7 @@ private:
         "Abnormal obstacle point spike (%zu > %d, possible glare/washout); suppressing marking.",
         denoised->size(), max_obstacle_points_);
       if (publish_empty_on_fault_) {
-        publishEmptyObstacles(msg->header.stamp);
+        publishEmptyObstacles(hdr.stamp);
       }
       return;
     }
@@ -302,8 +465,8 @@ private:
     last_obstacle_points_ = obstacles->size();
     last_clearing_points_ = clearing->size();
 
-    publishCloud(*obstacles_pub_, *obstacles, msg->header.stamp);
-    publishCloud(*clearing_pub_, *clearing, msg->header.stamp);
+    publishCloud(*obstacles_pub_, *obstacles, hdr.stamp);
+    publishCloud(*clearing_pub_, *clearing, hdr.stamp);
 
     const uint8_t diag_level = (ground_mode_ == "FALLBACK_Z")
       ? diagnostic_msgs::msg::DiagnosticStatus::WARN
@@ -731,6 +894,8 @@ private:
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_img_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr depth_info_sub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr obstacles_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr clearing_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
@@ -765,7 +930,14 @@ private:
   uint64_t dropped_frames_{0};
   uint64_t noise_spikes_{0};
 
+  bool has_camera_info_{false};
+  float cam_fx_{0.0f}, cam_fy_{0.0f}, cam_cx_{0.0f}, cam_cy_{0.0f};
+
   std::string input_topic_;
+  bool use_depth_image_{true};
+  std::string depth_image_topic_;
+  std::string depth_info_topic_;
+  int depth_stride_{2};
   std::string obstacles_topic_;
   std::string clearing_topic_;
   std::string diagnostics_topic_;
