@@ -11,9 +11,9 @@ rgbd_obstacle_cloud_node:
     # Sensor depth window + voxel downsampling
     min_range_m: 0.20
     max_range_m: 3.00
-    clearing_max_range_m: 4.50
-    voxel_leaf_m: 0.04
-    clearing_voxel_leaf_m: 0.10
+    clearing_max_range_m: 6.00
+    voxel_leaf_m: 0.025
+    clearing_voxel_leaf_m: 0.035
 
     # Robot chassis envelope (0.255 x 0.220 m) + cable margin
     self_x_min_m: -0.16
@@ -25,17 +25,18 @@ rgbd_obstacle_cloud_node:
 
     # Hybrid RANSAC ground removal + floor-height guard in base_footprint
     ground_candidate_min_z: -0.08
-    ground_candidate_max_z: 0.09
+    ground_candidate_max_z: 0.06
     ground_ransac_dist_m: 0.025
     max_ground_tilt_deg: 8.0
     max_ground_offset_m: 0.06
     min_ground_points: 80
-    ground_clearance_m: 0.040
-    fallback_ground_z: 0.045
+    ground_clearance_m: 0.032
+    fallback_ground_z: 0.035
+    min_abs_z_m: 0.028
 
     # Obstacle height ceiling & noise filtering (RadiusOutlierRemoval)
     max_obstacle_height_m: 0.50
     clearing_min_z: -0.10
-    clearing_max_z: 1.20
-    outlier_radius_m: 0.08
-    outlier_min_neighbors: 4
+    clearing_max_z: 2.80
+    outlier_radius_m: 0.07
+    outlier_min_neighbors: 3

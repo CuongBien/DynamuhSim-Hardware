@@ -8,11 +8,17 @@ NAV_ROOT = Path(__file__).resolve().parents[1]
 
 def test_rgbd_obstacle_cloud_yaml_bounds():
     cfg = yaml.safe_load((NAV_ROOT / "config/rgbd_obstacle_cloud.yaml").read_text())
+    cm_cfg = yaml.safe_load((NAV_ROOT / "config/depth_voxel_costmap.yaml").read_text())
+    vl = cm_cfg["local_costmap"]["local_costmap"]["ros__parameters"]["voxel_layer"]
     p = cfg["rgbd_obstacle_cloud_node"]["ros__parameters"]
     assert p["target_frame"] == "base_footprint"
     assert p["self_x_min_m"] <= -0.1275 and p["self_x_max_m"] >= 0.1275
     assert p["self_y_min_m"] <= -0.110 and p["self_y_max_m"] >= 0.110
     assert p["clearing_max_range_m"] > p["max_range_m"]
+    assert p["min_abs_z_m"] > vl["origin_z"] + vl["z_resolution"]
+    assert vl["depth_mark"]["min_obstacle_height"] > vl["origin_z"] + vl["z_resolution"]
+    assert p["clearing_voxel_leaf_m"] <= 0.05
+    assert p["clearing_max_z"] >= 2.5
     assert 0.02 <= p["ground_clearance_m"] <= 0.06
     assert p["outlier_min_neighbors"] >= 3
 

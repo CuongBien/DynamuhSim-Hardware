@@ -82,9 +82,9 @@ private:
 
     min_range_m_ = this->declare_parameter<double>("min_range_m", 0.20);
     max_range_m_ = this->declare_parameter<double>("max_range_m", 3.00);
-    clearing_max_range_m_ = this->declare_parameter<double>("clearing_max_range_m", 4.50);
-    voxel_leaf_m_ = this->declare_parameter<double>("voxel_leaf_m", 0.04);
-    clearing_voxel_leaf_m_ = this->declare_parameter<double>("clearing_voxel_leaf_m", 0.10);
+    clearing_max_range_m_ = this->declare_parameter<double>("clearing_max_range_m", 6.00);
+    voxel_leaf_m_ = this->declare_parameter<double>("voxel_leaf_m", 0.025);
+    clearing_voxel_leaf_m_ = this->declare_parameter<double>("clearing_voxel_leaf_m", 0.035);
 
     self_x_min_m_ = this->declare_parameter<double>("self_x_min_m", -0.16);
     self_x_max_m_ = this->declare_parameter<double>("self_x_max_m", 0.17);
@@ -94,21 +94,21 @@ private:
     self_z_max_m_ = this->declare_parameter<double>("self_z_max_m", 0.34);
 
     ground_candidate_min_z_ = this->declare_parameter<double>("ground_candidate_min_z", -0.08);
-    ground_candidate_max_z_ = this->declare_parameter<double>("ground_candidate_max_z", 0.09);
+    ground_candidate_max_z_ = this->declare_parameter<double>("ground_candidate_max_z", 0.06);
     ground_ransac_dist_m_ = this->declare_parameter<double>("ground_ransac_dist_m", 0.025);
     max_ground_tilt_deg_ = this->declare_parameter<double>("max_ground_tilt_deg", 8.0);
     max_ground_offset_m_ = this->declare_parameter<double>("max_ground_offset_m", 0.06);
     min_ground_points_ = this->declare_parameter<int>("min_ground_points", 80);
-    ground_clearance_m_ = this->declare_parameter<double>("ground_clearance_m", 0.035);
-    fallback_ground_z_ = this->declare_parameter<double>("fallback_ground_z", 0.040);
-    min_abs_z_m_ = this->declare_parameter<double>("min_abs_z_m", 0.015);
+    ground_clearance_m_ = this->declare_parameter<double>("ground_clearance_m", 0.032);
+    fallback_ground_z_ = this->declare_parameter<double>("fallback_ground_z", 0.035);
+    min_abs_z_m_ = this->declare_parameter<double>("min_abs_z_m", 0.028);
 
     max_obstacle_height_m_ = this->declare_parameter<double>("max_obstacle_height_m", 0.50);
     clearing_min_z_ = this->declare_parameter<double>("clearing_min_z", -0.10);
-    clearing_max_z_ = this->declare_parameter<double>("clearing_max_z", 1.20);
+    clearing_max_z_ = this->declare_parameter<double>("clearing_max_z", 2.80);
 
-    outlier_radius_m_ = this->declare_parameter<double>("outlier_radius_m", 0.08);
-    outlier_min_neighbors_ = this->declare_parameter<int>("outlier_min_neighbors", 4);
+    outlier_radius_m_ = this->declare_parameter<double>("outlier_radius_m", 0.07);
+    outlier_min_neighbors_ = this->declare_parameter<int>("outlier_min_neighbors", 3);
   }
 
   void onCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg)
@@ -345,9 +345,9 @@ private:
   double tf_timeout_sec_{0.05};
   double min_range_m_{0.20};
   double max_range_m_{3.00};
-  double clearing_max_range_m_{4.50};
-  double voxel_leaf_m_{0.04};
-  double clearing_voxel_leaf_m_{0.10};
+  double clearing_max_range_m_{6.00};
+  double voxel_leaf_m_{0.025};
+  double clearing_voxel_leaf_m_{0.035};
   double self_x_min_m_{-0.16};
   double self_x_max_m_{0.17};
   double self_y_min_m_{-0.14};
@@ -355,19 +355,19 @@ private:
   double self_z_min_m_{-0.05};
   double self_z_max_m_{0.34};
   double ground_candidate_min_z_{-0.08};
-  double ground_candidate_max_z_{0.09};
+  double ground_candidate_max_z_{0.06};
   double ground_ransac_dist_m_{0.025};
   double max_ground_tilt_deg_{8.0};
   double max_ground_offset_m_{0.06};
   int min_ground_points_{80};
-  double ground_clearance_m_{0.035};
-  double fallback_ground_z_{0.040};
-  double min_abs_z_m_{0.015};
+  double ground_clearance_m_{0.032};
+  double fallback_ground_z_{0.035};
+  double min_abs_z_m_{0.028};
   double max_obstacle_height_m_{0.50};
   double clearing_min_z_{-0.10};
-  double clearing_max_z_{1.20};
-  double outlier_radius_m_{0.08};
-  int outlier_min_neighbors_{4};
+  double clearing_max_z_{2.80};
+  double outlier_radius_m_{0.07};
+  int outlier_min_neighbors_{3};
 };
 
 }  // namespace dynamuhsim_navigation
