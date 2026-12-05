@@ -19,7 +19,7 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("use_camera")),
         launch_arguments={
             "use_urdf": LaunchConfiguration("use_urdf"),
-            "enable_pointcloud": "false",
+            "enable_pointcloud": LaunchConfiguration("enable_pointcloud"),
             "rviz": "false",
         }.items(),
     )
@@ -56,6 +56,11 @@ def generate_launch_description():
             "use_camera",
             default_value="true",
             description="Launch D435i RGB-D camera alongside rgbd_odometry",
+        ),
+        DeclareLaunchArgument(
+            "enable_pointcloud",
+            default_value="false",
+            description="Enable D435i PointCloud2 output when launching camera_d435i.",
         ),
         DeclareLaunchArgument(
             "use_urdf",

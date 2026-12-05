@@ -1,0 +1,40 @@
+# E08.2B Local Costmap VoxelLayer overlay (D435i 3D obstacle marking + clearing).
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      plugins: ["obstacle_layer", "voxel_layer", "inflation_layer"]
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: true
+        publish_voxel_map: true
+        origin_z: 0.0
+        z_resolution: 0.04
+        z_voxels: 12
+        unknown_threshold: 12
+        mark_threshold: 1
+        combination_method: 1
+        footprint_clearing_enabled: true
+        max_obstacle_height: 0.50
+        observation_sources: depth_mark depth_clear
+        depth_mark:
+          topic: /camera/obstacles_cloud
+          sensor_frame: camera_depth_optical_frame
+          data_type: "PointCloud2"
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.03
+          max_obstacle_height: 0.50
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.18
+          observation_persistence: 0.0
+        depth_clear:
+          topic: /camera/clearing_cloud
+          sensor_frame: camera_depth_optical_frame
+          data_type: "PointCloud2"
+          marking: false
+          clearing: true
+          min_obstacle_height: -0.10
+          max_obstacle_height: 1.20
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.18
+          observation_persistence: 0.0

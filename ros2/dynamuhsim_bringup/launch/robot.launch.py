@@ -30,6 +30,11 @@ def generate_launch_description():
         description="Mounted LiDAR driver preset ('rplidar_c1' or 'ydlidar_x3').",
     )
     use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
+    enable_camera_pointcloud_arg = DeclareLaunchArgument(
+        "enable_camera_pointcloud",
+        default_value="false",
+        description="Enable RealSense D435i PointCloud2 stream for E08.2 Voxel Costmap.",
+    )
     use_visual_odom_arg = DeclareLaunchArgument(
         "use_visual_odom",
         default_value="false",
@@ -139,7 +144,11 @@ def generate_launch_description():
         actions=[
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(bringup_share, "launch", "camera_d435i.launch.py")),
-                launch_arguments={"use_urdf": "false", "rviz": "false"}.items(),
+                launch_arguments={
+                    "use_urdf": "false",
+                    "enable_pointcloud": LaunchConfiguration("enable_camera_pointcloud"),
+                    "rviz": "false",
+                }.items(),
             )
         ],
         condition=IfCondition(need_camera),
@@ -204,6 +213,7 @@ def generate_launch_description():
         use_lidar_arg,
         lidar_model_arg,
         use_camera_arg,
+        enable_camera_pointcloud_arg,
         use_visual_odom_arg,
         use_agent_arg,
         use_ekf_arg,

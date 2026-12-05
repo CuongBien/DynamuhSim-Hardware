@@ -65,9 +65,40 @@ def generate_launch_description():
                     "use_camera": "true",
                     "use_urdf": "false",
                     "use_quality_gate": "true",
+                    "enable_pointcloud": LaunchConfiguration("use_depth_costmap"),
                 }.items(),
             ),
         ],
+    )
+
+    use_standalone_camera = PythonExpression([
+        "('", LaunchConfiguration("use_camera"), "'.lower() == 'true' or '",
+        LaunchConfiguration("use_depth_costmap"), "'.lower() == 'true') and not (",
+        "'", LaunchConfiguration("use_ekf"), "'.lower() == 'true' and '",
+        LaunchConfiguration("use_visual_odom"), "'.lower() == 'true')"
+    ])
+
+    camera_only = GroupAction(
+        condition=IfCondition(use_standalone_camera),
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(str(bringup_share / "launch/camera_d435i.launch.py")),
+                launch_arguments={
+                    "use_urdf": "false",
+                    "enable_pointcloud": LaunchConfiguration("use_depth_costmap"),
+                    "rviz": "false",
+                }.items(),
+            ),
+        ],
+    )
+
+    depth_cloud_filter = Node(
+        package="dynamuhsim_navigation",
+        executable="rgbd_obstacle_cloud_node",
+        name="rgbd_obstacle_cloud_node",
+        condition=IfCondition(LaunchConfiguration("use_depth_costmap")),
+        parameters=[str(navigation_share / "config/rgbd_obstacle_cloud.yaml")],
+        output="screen",
     )
 
     use_rplidar = PythonExpression([
@@ -143,9 +174,17 @@ def generate_launch_description():
             default_value="false",
             description="Fuse /visual/odom_validated (vx, vy) into EKF when use_ekf:=true.",
         ),
+        DeclareLaunchArgument("use_camera", default_value="false"),
+        DeclareLaunchArgument(
+            "use_depth_costmap",
+            default_value="false",
+            description="Start D435i PointCloud2 + PCL obstacle filter for E08.2 Voxel Costmap.",
+        ),
         DeclareLaunchArgument("rviz", default_value="true"),
         wheel_odom,
         visual_odom,
+        camera_only,
+        depth_cloud_filter,
         ekf_node,
         ekf_vo_node,
         rplidar,

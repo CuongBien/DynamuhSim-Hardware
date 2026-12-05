@@ -1,0 +1,40 @@
+rgbd_obstacle_cloud_node:
+  ros__parameters:
+    input_topic: "/camera/camera/depth/color/points"
+    obstacles_topic: "/camera/obstacles_cloud"
+    clearing_topic: "/camera/clearing_cloud"
+    target_frame: "base_footprint"
+
+    max_rate_hz: 10.0
+    tf_timeout_sec: 0.05
+
+    # Sensor depth window + voxel downsampling
+    min_range_m: 0.20
+    max_range_m: 3.00
+    voxel_leaf_m: 0.03
+    clearing_voxel_leaf_m: 0.08
+
+    # Robot chassis envelope (0.255 x 0.220 m) + cable margin
+    self_x_min_m: -0.16
+    self_x_max_m: 0.17
+    self_y_min_m: -0.14
+    self_y_max_m: 0.14
+    self_z_min_m: -0.05
+    self_z_max_m: 0.34
+
+    # Hybrid RANSAC ground removal + floor-height guard in base_footprint
+    ground_candidate_min_z: -0.08
+    ground_candidate_max_z: 0.09
+    ground_ransac_dist_m: 0.025
+    max_ground_tilt_deg: 8.0
+    max_ground_offset_m: 0.06
+    min_ground_points: 80
+    ground_clearance_m: 0.040
+    fallback_ground_z: 0.045
+
+    # Obstacle height ceiling & noise filtering (RadiusOutlierRemoval)
+    max_obstacle_height_m: 0.50
+    clearing_min_z: -0.10
+    clearing_max_z: 1.20
+    outlier_radius_m: 0.08
+    outlier_min_neighbors: 4

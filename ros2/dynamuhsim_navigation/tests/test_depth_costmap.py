@@ -1,0 +1,40 @@
+"""Unit checks for E08.2 RGB-D obstacle cloud and VoxelLayer costmap configs."""
+from pathlib import Path
+import yaml
+
+
+NAV_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_rgbd_obstacle_cloud_yaml_bounds():
+    cfg = yaml.safe_load((NAV_ROOT / "config/rgbd_obstacle_cloud.yaml").read_text())
+    p = cfg["rgbd_obstacle_cloud_node"]["ros__parameters"]
+    assert p["target_frame"] == "base_footprint"
+    assert p["self_x_min_m"] <= -0.1275 and p["self_x_max_m"] >= 0.1275
+    assert p["self_y_min_m"] <= -0.110 and p["self_y_max_m"] >= 0.110
+    assert 0.02 <= p["ground_clearance_m"] <= 0.06
+    assert p["outlier_min_neighbors"] >= 3
+
+
+def test_depth_voxel_costmap_yaml_fusion_split():
+    cfg = yaml.safe_load((NAV_ROOT / "config/depth_voxel_costmap.yaml").read_text())
+    p = cfg["local_costmap"]["local_costmap"]["ros__parameters"]
+    assert p["plugins"] == ["obstacle_layer", "voxel_layer", "inflation_layer"]
+    vl = p["voxel_layer"]
+    assert vl["plugin"] == "nav2_costmap_2d::VoxelLayer"
+    assert vl["combination_method"] == 1
+    assert vl["depth_mark"]["marking"] is True and vl["depth_mark"]["clearing"] is False
+    assert vl["depth_clear"]["marking"] is False and vl["depth_clear"]["clearing"] is True
+    assert vl["depth_mark"]["sensor_frame"] == "camera_depth_optical_frame"
+
+
+def test_use_depth_costmap_defaults_false_in_launches():
+    for rel in (
+        "launch/navigation.launch.py",
+        "launch/localization.launch.py",
+        "launch/rviz_navigation.launch.py",
+        "launch/costmap_check.launch.py",
+    ):
+        src = (NAV_ROOT / rel).read_text()
+        assert "use_depth_costmap" in src
+        assert 'default_value="false"' in src

@@ -4,18 +4,21 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-def generate_launch_description():
+def _nav_nodes_setup(context, *args, **kwargs):
     share = Path(get_package_share_directory("dynamuhsim_navigation"))
+    use_depth = LaunchConfiguration("use_depth_costmap").perform(context).lower() == "true"
     params = [
         str(share / "config/nav2_mecanum.yaml"),
         str(share / "config/rviz_navigation.yaml"),
     ]
+    if use_depth:
+        params.append(str(share / "config/depth_voxel_costmap.yaml"))
     controller_output = "/nav_rviz/controller_cmd_vel"
     smoothed_output = "/nav_rviz/smoothed_cmd_vel"
     collision_output = "/nav_rviz/collision_cmd_vel"
@@ -100,7 +103,10 @@ def generate_launch_description():
         arguments=["-d", str(share / "rviz/nav2.rviz")],
         output="screen",
     )
+    return [planner, controller, smoother, collision_monitor, behaviors, navigator, bridge, manager, rviz]
 
+
+def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             "motor_cmd_topic",
@@ -113,14 +119,11 @@ def generate_launch_description():
             default_value="false",
             description="True when native Website bridge owns the sole motor output.",
         ),
+        DeclareLaunchArgument(
+            "use_depth_costmap",
+            default_value="false",
+            description="Enable E08.2 VoxelLayer in local_costmap using /camera/obstacles_cloud.",
+        ),
         DeclareLaunchArgument("rviz", default_value="true"),
-        planner,
-        controller,
-        smoother,
-        collision_monitor,
-        behaviors,
-        navigator,
-        bridge,
-        manager,
-        rviz,
+        OpaqueFunction(function=_nav_nodes_setup),
     ])
