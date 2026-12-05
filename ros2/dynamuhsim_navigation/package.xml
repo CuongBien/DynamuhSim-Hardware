@@ -12,7 +12,7 @@
 
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
-  <exec_depend>diagnostic_msgs</exec_depend>
+  <depend>diagnostic_msgs</depend>
   <exec_depend>dynamuhsim_bringup</exec_depend>
   <exec_depend>dynamuhsim_description</exec_depend>
   <exec_depend>dynamuhsim_lidar</exec_depend>

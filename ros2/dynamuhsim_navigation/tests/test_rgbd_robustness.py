@@ -1,0 +1,210 @@
+"""E08.2E runtime robustness integration tests for compiled rgbd_obstacle_cloud_node."""
+from pathlib import Path
+import struct
+import subprocess
+import time
+
+import pytest
+import rclpy
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from geometry_msgs.msg import TransformStamped
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import PointCloud2, PointField
+from tf2_msgs.msg import TFMessage
+
+
+WS_ROOT = Path("/home/wina_robot/dynamuhsim_ros2_ws")
+NODE_BIN = WS_ROOT / "install/dynamuhsim_navigation/lib/dynamuhsim_navigation/rgbd_obstacle_cloud_node"
+
+
+def _make_cloud(stamp_msg, frame_id: str, points):
+    msg = PointCloud2()
+    msg.header.stamp = stamp_msg
+    msg.header.frame_id = frame_id
+    msg.height = 1
+    msg.width = len(points)
+    msg.fields = [
+        PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+        PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+        PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+    ]
+    msg.is_bigendian = False
+    msg.point_step = 12
+    msg.row_step = 12 * len(points)
+    msg.is_dense = False
+    buf = bytearray(12 * len(points))
+    for i, (x, y, z) in enumerate(points):
+        struct.pack_into("<fff", buf, i * 12, x, y, z)
+    msg.data = bytes(buf)
+    return msg
+
+
+def _unpack_xyz(msg: PointCloud2):
+    offs = {f.name: f.offset for f in msg.fields}
+    pts = []
+    for i in range(0, len(msg.data), msg.point_step):
+        x, y, z = struct.unpack_from("<fff", msg.data, i + offs["x"])
+        pts.append((x, y, z))
+    return pts
+
+
+def _corridor_scene_optical(include_obstacle: bool = True, include_flash: bool = False):
+    """Build synthetic D435i optical-frame cloud: floor + optional persistent box + optional 1-frame glint."""
+    pts = []
+    # Floor at base_footprint z=0 => optical y = +0.170, z = distance
+    for z_fwd in [0.5 + 0.08 * i for i in range(25)]:
+        for x_right in [-0.6 + 0.06 * j for j in range(21)]:
+            pts.append((x_right, 0.170, z_fwd))
+    # Persistent small obstacle at x_bf=1.0 (z_opt=0.925), height 0.10m (y_opt=0.07..0.12)
+    if include_obstacle:
+        for z_fwd in [0.90, 0.93, 0.96]:
+            for x_right in [-0.04, 0.0, 0.04]:
+                for y_down in [0.06, 0.09, 0.12]:
+                    pts.append((x_right, y_down, z_fwd))
+    # Transient glare flash far to left (x_right=-0.45, z_opt=1.50, height ~0.20m)
+    if include_flash:
+        for z_fwd in [1.48, 1.51, 1.54]:
+            for x_right in [-0.48, -0.45, -0.42]:
+                for y_down in [-0.05, -0.02, 0.01]:
+                    pts.append((x_right, y_down, z_fwd))
+    return pts
+
+
+@pytest.mark.skipif(not NODE_BIN.exists(), reason="rgbd_obstacle_cloud_node binary not built")
+def test_rgbd_node_robustness_lifecycle():
+    ns = "/e082e_test"
+    proc = subprocess.Popen(
+        [
+            str(NODE_BIN),
+            "--ros-args",
+            "-r", f"__ns:={ns}",
+            "-p", f"input_topic:={ns}/points_in",
+            "-p", f"obstacles_topic:={ns}/obstacles_out",
+            "-p", f"clearing_topic:={ns}/clearing_out",
+            "-p", f"diagnostics_topic:={ns}/diagnostics",
+            "-p", "target_frame:=e082e_base_footprint",
+            "-p", "max_rate_hz:=30.0",
+            "-p", "watchdog_hz:=10.0",
+            "-p", "startup_grace_sec:=0.3",
+            "-p", "camera_timeout_sec:=0.45",
+            "-p", "stale_clear_delay_sec:=0.85",
+            "-p", "min_valid_input_points:=100",
+            "-p", "min_valid_input_ratio:=0.1",
+            "-p", "max_obstacle_points:=500",
+            "-p", "temporal_consistency_enabled:=true",
+            "-p", "temporal_window_sec:=0.8",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    rclpy.init()
+    node = rclpy.create_node("e082e_test_harness")
+    obs_msgs = []
+    clr_msgs = []
+    diag_msgs = []
+
+    try:
+        qos_rel = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE)
+        qos_tf = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        in_pub = node.create_publisher(PointCloud2, f"{ns}/points_in", qos_profile_sensor_data)
+        tf_pub = node.create_publisher(TFMessage, "/tf_static", qos_tf)
+        obs_sub = node.create_subscription(PointCloud2, f"{ns}/obstacles_out", obs_msgs.append, qos_rel)
+        clr_sub = node.create_subscription(PointCloud2, f"{ns}/clearing_out", clr_msgs.append, qos_rel)
+        diag_sub = node.create_subscription(DiagnosticArray, f"{ns}/diagnostics", diag_msgs.append, 10)
+
+        def spin_until(pred, timeout: float = 2.5):
+            end = time.time() + timeout
+            while time.time() < end and not pred():
+                rclpy.spin_once(node, timeout_sec=0.02)
+            assert pred()
+
+        # Wait for full pub/sub discovery, then publish static TF so node's listener receives it
+        spin_until(
+            lambda: in_pub.get_subscription_count() > 0
+            and obs_sub.get_publisher_count() > 0
+            and clr_sub.get_publisher_count() > 0
+            and diag_sub.get_publisher_count() > 0
+            and tf_pub.get_subscription_count() > 0,
+            timeout=5.0,
+        )
+
+        tf_msg = TransformStamped()
+        tf_msg.header.stamp = node.get_clock().now().to_msg()
+        tf_msg.header.frame_id = "e082e_base_footprint"
+        tf_msg.child_frame_id = "e082e_cam_optical"
+        tf_msg.transform.translation.x = 0.075
+        tf_msg.transform.translation.y = 0.0
+        tf_msg.transform.translation.z = 0.170
+        tf_msg.transform.rotation.x = -0.5
+        tf_msg.transform.rotation.y = 0.5
+        tf_msg.transform.rotation.z = -0.5
+        tf_msg.transform.rotation.w = 0.5
+        tf_pub.publish(TFMessage(transforms=[tf_msg]))
+        t_tf = time.time() + 0.1
+        while time.time() < t_tf:
+            rclpy.spin_once(node, timeout_sec=0.02)
+
+        # 1) Frame 1 with obstacle -> temporal filter holds first frame, clearing_out proves Frame 1 ran
+        obs_msgs.clear()
+        clr_msgs.clear()
+        in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical",
+                                   _corridor_scene_optical(include_obstacle=True, include_flash=False)))
+        spin_until(lambda: len(clr_msgs) >= 1 and len(obs_msgs) >= 1)
+        assert len(_unpack_xyz(obs_msgs[-1])) == 0
+
+        # 2) Frame 2 with persistent obstacle + new 1-frame flash -> obstacle survives, 1-frame flash suppressed
+        time.sleep(0.05)
+        obs_msgs.clear()
+        clr_msgs.clear()
+        in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical",
+                                   _corridor_scene_optical(include_obstacle=True, include_flash=True)))
+        spin_until(
+            lambda: len(clr_msgs) >= 1
+            and len(obs_msgs) >= 1
+            and any(s.level == DiagnosticStatus.OK and "HEALTHY" in s.message
+                    for d in diag_msgs for s in d.status)
+        )
+        pts_obs = _unpack_xyz(obs_msgs[-1])
+        assert len(pts_obs) > 0
+        assert all(p[2] >= 0.028 for p in pts_obs)
+        assert all(abs(p[1]) < 0.20 for p in pts_obs)  # flash at y=+0.45 never emitted
+
+        # 3) All-NaN / low-valid-depth washout -> degraded empty cloud + WARN
+        time.sleep(0.05)
+        obs_msgs.clear()
+        diag_msgs.clear()
+        nan_pts = [(float("nan"), float("nan"), float("nan"))] * 400
+        in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical", nan_pts))
+        spin_until(
+            lambda: len(obs_msgs) >= 1
+            and any("DEGRADED_LOW_VALID_DEPTH" in s.message for d in diag_msgs for s in d.status)
+        )
+        assert len(_unpack_xyz(obs_msgs[-1])) == 0
+
+        # 4) Sustained camera loss -> empty heartbeat keeps collision_monitor unblocked + FOV clear sweep + ERROR
+        obs_msgs.clear()
+        clr_msgs.clear()
+        diag_msgs.clear()
+        spin_until(
+            lambda: len(obs_msgs) >= 1
+            and len(clr_msgs) >= 1
+            and any(s.level == DiagnosticStatus.ERROR and "CAMERA_LOST" in s.message
+                    for d in diag_msgs for s in d.status),
+            timeout=2.5,
+        )
+        assert all(len(_unpack_xyz(m)) == 0 for m in obs_msgs)
+        assert len(_unpack_xyz(clr_msgs[-1])) > 20
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()

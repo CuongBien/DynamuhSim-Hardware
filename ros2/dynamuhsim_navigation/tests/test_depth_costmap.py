@@ -21,6 +21,13 @@ def test_rgbd_obstacle_cloud_yaml_bounds():
     assert p["clearing_max_z"] >= 2.5
     assert 0.02 <= p["ground_clearance_m"] <= 0.06
     assert p["outlier_min_neighbors"] >= 3
+    assert p["camera_timeout_sec"] > 0.0
+    assert p["stale_clear_delay_sec"] > p["camera_timeout_sec"]
+    assert p["min_valid_input_points"] >= 100
+    assert 0.0 < p["min_valid_input_ratio"] <= 0.1
+    assert p["max_obstacle_points"] >= 2000
+    assert isinstance(p["temporal_consistency_enabled"], bool)
+    assert isinstance(p["publish_empty_on_fault"], bool)
 
 
 def test_depth_voxel_costmap_yaml_fusion_split():
