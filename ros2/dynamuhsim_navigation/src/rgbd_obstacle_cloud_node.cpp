@@ -9,8 +9,9 @@
  *      and background) for VoxelLayer raytrace clearing without phantom floor marks.
  *
  * E08.2E Robustness features:
- *   - Camera loss, duplicate/frozen timestamp, and stale frame watchdog + safe fallback heartbeat
- *   - Optional sustained-loss FOV clearing sweep to drop ghost depth voxels on camera unplug
+ *   - Camera loss, duplicate/frozen timestamp, and stale frame watchdog (stops obstacle
+ *     output on fault so Nav2 CollisionMonitor source_timeout fail-safes cleanly)
+ *   - Multi-frame confirmation on startup and camera recovery before resuming output
  *   - Invalid/NaN washout & glare/noise spike detection with ground-plane cache fallback
  *   - Multi-frame spatial consistency filter to suppress transient single-frame glare speckles
  *   - `/diagnostics` health reporting (`diagnostic_msgs/DiagnosticArray`)
@@ -128,7 +129,7 @@ private:
     min_abs_z_m_ = this->declare_parameter<double>("min_abs_z_m", 0.028);
     ground_plane_cache_sec_ = this->declare_parameter<double>("ground_plane_cache_sec", 2.0);
 
-    max_obstacle_height_m_ = this->declare_parameter<double>("max_obstacle_height_m", 0.50);
+    max_obstacle_height_m_ = this->declare_parameter<double>("max_obstacle_height_m", 0.32);
     clearing_min_z_ = this->declare_parameter<double>("clearing_min_z", -0.10);
     clearing_max_z_ = this->declare_parameter<double>("clearing_max_z", 2.80);
 
@@ -141,8 +142,8 @@ private:
     camera_timeout_sec_ = this->declare_parameter<double>("camera_timeout_sec", 1.0);
     max_input_age_sec_ = this->declare_parameter<double>("max_input_age_sec", 0.75);
     stale_clear_delay_sec_ = this->declare_parameter<double>("stale_clear_delay_sec", 4.0);
-    publish_empty_on_fault_ = this->declare_parameter<bool>("publish_empty_on_fault", true);
-    clear_voxels_on_sustained_loss_ = this->declare_parameter<bool>("clear_voxels_on_sustained_loss", true);
+    publish_empty_on_fault_ = this->declare_parameter<bool>("publish_empty_on_fault", false);
+    clear_voxels_on_sustained_loss_ = this->declare_parameter<bool>("clear_voxels_on_sustained_loss", false);
 
     min_valid_input_points_ = this->declare_parameter<int>("min_valid_input_points", 300);
     min_valid_input_ratio_ = this->declare_parameter<double>("min_valid_input_ratio", 0.005);
@@ -278,7 +279,25 @@ private:
       return;
     }
 
+    if (!temporal_consistency_enabled_ && !has_prev_cells_) {
+      // Even with temporal filter disabled, confirm 2 valid frames after fault/startup.
+      has_prev_cells_ = true;
+      prev_cells_time_ = now;
+      last_obstacle_points_ = 0;
+      last_clearing_points_ = 0;
+      setHealth("RECOVERING", diagnostic_msgs::msg::DiagnosticStatus::WARN, now);
+      return;
+    }
+
+    const bool had_history = has_prev_cells_ &&
+      (now - prev_cells_time_).seconds() <= temporal_window_sec_;
     CloudPtr obstacles = applyTemporalFilter(denoised, now);
+    if (temporal_consistency_enabled_ && !had_history) {
+      last_obstacle_points_ = 0;
+      last_clearing_points_ = 0;
+      setHealth("RECOVERING", diagnostic_msgs::msg::DiagnosticStatus::WARN, now);
+      return;
+    }
 
     last_obstacle_points_ = obstacles->size();
     last_clearing_points_ = clearing->size();
@@ -774,7 +793,7 @@ private:
   double fallback_ground_z_{0.035};
   double min_abs_z_m_{0.028};
   double ground_plane_cache_sec_{2.0};
-  double max_obstacle_height_m_{0.50};
+  double max_obstacle_height_m_{0.32};
   double clearing_min_z_{-0.10};
   double clearing_max_z_{2.80};
   double outlier_radius_m_{0.07};
@@ -785,8 +804,8 @@ private:
   double camera_timeout_sec_{1.0};
   double max_input_age_sec_{0.75};
   double stale_clear_delay_sec_{4.0};
-  bool publish_empty_on_fault_{true};
-  bool clear_voxels_on_sustained_loss_{true};
+  bool publish_empty_on_fault_{false};
+  bool clear_voxels_on_sustained_loss_{false};
   int min_valid_input_points_{300};
   double min_valid_input_ratio_{0.005};
   int max_obstacle_points_{8000};

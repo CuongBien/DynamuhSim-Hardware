@@ -36,21 +36,21 @@ rgbd_obstacle_cloud_node:
     min_abs_z_m: 0.028
     ground_plane_cache_sec: 2.0
 
-    # Obstacle height ceiling & noise filtering (RadiusOutlierRemoval)
-    max_obstacle_height_m: 0.50
+    # Obstacle height ceiling (0.27 m measured robot max height + 0.05 m clearance)
+    max_obstacle_height_m: 0.32
     clearing_min_z: -0.10
     clearing_max_z: 2.80
     outlier_radius_m: 0.07
     outlier_min_neighbors: 3
 
-    # E08.2E Robustness: camera dropout watchdog, invalid depth & glare spike guards
+    # E08.2E Robustness: fail-stop via CollisionMonitor source_timeout on fault/loss
     watchdog_hz: 5.0
     startup_grace_sec: 3.0
     camera_timeout_sec: 1.0
     max_input_age_sec: 0.75
     stale_clear_delay_sec: 4.0
-    publish_empty_on_fault: true
-    clear_voxels_on_sustained_loss: true
+    publish_empty_on_fault: false
+    clear_voxels_on_sustained_loss: false
     min_valid_input_points: 300
     min_valid_input_ratio: 0.005
     max_obstacle_points: 8000

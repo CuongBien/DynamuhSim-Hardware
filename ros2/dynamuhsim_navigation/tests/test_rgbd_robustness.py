@@ -93,6 +93,8 @@ def test_rgbd_node_robustness_lifecycle():
             "-p", "max_obstacle_points:=500",
             "-p", "temporal_consistency_enabled:=true",
             "-p", "temporal_window_sec:=0.8",
+            "-p", "publish_empty_on_fault:=false",
+            "-p", "clear_voxels_on_sustained_loss:=false",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -150,18 +152,20 @@ def test_rgbd_node_robustness_lifecycle():
         while time.time() < t_tf:
             rclpy.spin_once(node, timeout_sec=0.02)
 
-        # 1) Frame 1 with obstacle -> temporal filter holds first frame, clearing_out proves Frame 1 ran
+        # 1) Frame 1 with obstacle -> RECOVERING state, nothing published yet (fail-safe confirm)
         obs_msgs.clear()
         clr_msgs.clear()
+        diag_msgs.clear()
         in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical",
                                    _corridor_scene_optical(include_obstacle=True, include_flash=False)))
-        spin_until(lambda: len(clr_msgs) >= 1 and len(obs_msgs) >= 1)
-        assert len(_unpack_xyz(obs_msgs[-1])) == 0
+        spin_until(lambda: any("RECOVERING" in s.message for d in diag_msgs for s in d.status))
+        assert len(obs_msgs) == 0 and len(clr_msgs) == 0
 
-        # 2) Frame 2 with persistent obstacle + new 1-frame flash -> obstacle survives, 1-frame flash suppressed
+        # 2) Frame 2 with persistent obstacle + new 1-frame flash -> HEALTHY, obstacle survives, 1-frame flash suppressed
         time.sleep(0.05)
         obs_msgs.clear()
         clr_msgs.clear()
+        diag_msgs.clear()
         in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical",
                                    _corridor_scene_optical(include_obstacle=True, include_flash=True)))
         spin_until(
@@ -175,31 +179,46 @@ def test_rgbd_node_robustness_lifecycle():
         assert all(p[2] >= 0.028 for p in pts_obs)
         assert all(abs(p[1]) < 0.20 for p in pts_obs)  # flash at y=+0.45 never emitted
 
-        # 3) All-NaN / low-valid-depth washout -> degraded empty cloud + WARN
+        # 3) All-NaN / low-valid-depth washout -> stops publishing obstacles_out so CollisionMonitor stops + WARN
         time.sleep(0.05)
         obs_msgs.clear()
+        clr_msgs.clear()
         diag_msgs.clear()
         nan_pts = [(float("nan"), float("nan"), float("nan"))] * 400
         in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical", nan_pts))
         spin_until(
-            lambda: len(obs_msgs) >= 1
-            and any("DEGRADED_LOW_VALID_DEPTH" in s.message for d in diag_msgs for s in d.status)
+            lambda: any("DEGRADED_LOW_VALID_DEPTH" in s.message for d in diag_msgs for s in d.status)
         )
-        assert len(_unpack_xyz(obs_msgs[-1])) == 0
+        assert len(obs_msgs) == 0 and len(clr_msgs) == 0
 
-        # 4) Sustained camera loss -> empty heartbeat keeps collision_monitor unblocked + FOV clear sweep + ERROR
+        # 4) Sustained camera loss -> stops publishing obstacles_out & no fake clearing sweep + ERROR
         obs_msgs.clear()
         clr_msgs.clear()
         diag_msgs.clear()
         spin_until(
-            lambda: len(obs_msgs) >= 1
-            and len(clr_msgs) >= 1
-            and any(s.level == DiagnosticStatus.ERROR and "CAMERA_LOST" in s.message
-                    for d in diag_msgs for s in d.status),
+            lambda: any(s.level == DiagnosticStatus.ERROR and "CAMERA_LOST" in s.message
+                        for d in diag_msgs for s in d.status),
             timeout=2.5,
         )
-        assert all(len(_unpack_xyz(m)) == 0 for m in obs_msgs)
-        assert len(_unpack_xyz(clr_msgs[-1])) > 20
+        assert len(obs_msgs) == 0 and len(clr_msgs) == 0
+
+        # 5) Camera recovery -> requires 2 valid frames (RECOVERING -> HEALTHY) before resuming output
+        diag_msgs.clear()
+        in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical",
+                                   _corridor_scene_optical(include_obstacle=True, include_flash=False)))
+        spin_until(lambda: any("RECOVERING" in s.message for d in diag_msgs for s in d.status))
+        assert len(obs_msgs) == 0
+
+        time.sleep(0.05)
+        diag_msgs.clear()
+        in_pub.publish(_make_cloud(node.get_clock().now().to_msg(), "e082e_cam_optical",
+                                   _corridor_scene_optical(include_obstacle=True, include_flash=False)))
+        spin_until(
+            lambda: len(obs_msgs) >= 1
+            and len(clr_msgs) >= 1
+            and any(s.level == DiagnosticStatus.OK and "HEALTHY" in s.message
+                    for d in diag_msgs for s in d.status)
+        )
     finally:
         node.destroy_node()
         rclpy.shutdown()

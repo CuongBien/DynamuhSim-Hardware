@@ -20,6 +20,11 @@ def test_rgbd_obstacle_cloud_yaml_bounds():
     assert p["clearing_voxel_leaf_m"] <= 0.05
     assert p["clearing_max_z"] >= 2.5
     assert 0.02 <= p["ground_clearance_m"] <= 0.06
+    assert 0.30 <= p["max_obstacle_height_m"] <= 0.36
+    assert vl["unknown_threshold"] == vl["z_voxels"]
+    assert vl["origin_z"] + vl["z_voxels"] * vl["z_resolution"] >= p["max_obstacle_height_m"]
+    assert vl["depth_mark"]["max_obstacle_height"] == p["max_obstacle_height_m"]
+    assert cm_cfg["collision_monitor"]["ros__parameters"]["depth_points"]["max_height"] == p["max_obstacle_height_m"]
     assert p["outlier_min_neighbors"] >= 3
     assert p["camera_timeout_sec"] > 0.0
     assert p["stale_clear_delay_sec"] > p["camera_timeout_sec"]
@@ -27,7 +32,8 @@ def test_rgbd_obstacle_cloud_yaml_bounds():
     assert 0.0 < p["min_valid_input_ratio"] <= 0.1
     assert p["max_obstacle_points"] >= 2000
     assert isinstance(p["temporal_consistency_enabled"], bool)
-    assert isinstance(p["publish_empty_on_fault"], bool)
+    assert p["publish_empty_on_fault"] is False
+    assert p["clear_voxels_on_sustained_loss"] is False
 
 
 def test_depth_voxel_costmap_yaml_fusion_split():
@@ -41,7 +47,9 @@ def test_depth_voxel_costmap_yaml_fusion_split():
     assert vl["depth_clear"]["marking"] is False and vl["depth_clear"]["clearing"] is True
     assert vl["depth_clear"]["raytrace_max_range"] >= 4.0
     assert vl["depth_mark"]["sensor_frame"] == "camera_depth_optical_frame"
+    assert vl["depth_clear"]["sensor_frame"] == "camera_depth_optical_frame"
     cm = cfg["collision_monitor"]["ros__parameters"]
+    assert cm["source_timeout"] <= 1.0
     assert cm["observation_sources"] == ["scan", "depth_points"]
     assert cm["depth_points"]["type"] == "pointcloud"
     assert cm["depth_points"]["topic"] == "/camera/obstacles_cloud"
