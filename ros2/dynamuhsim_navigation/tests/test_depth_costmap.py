@@ -12,6 +12,7 @@ def test_rgbd_obstacle_cloud_yaml_bounds():
     assert p["target_frame"] == "base_footprint"
     assert p["self_x_min_m"] <= -0.1275 and p["self_x_max_m"] >= 0.1275
     assert p["self_y_min_m"] <= -0.110 and p["self_y_max_m"] >= 0.110
+    assert p["clearing_max_range_m"] > p["max_range_m"]
     assert 0.02 <= p["ground_clearance_m"] <= 0.06
     assert p["outlier_min_neighbors"] >= 3
 
@@ -25,7 +26,13 @@ def test_depth_voxel_costmap_yaml_fusion_split():
     assert vl["combination_method"] == 1
     assert vl["depth_mark"]["marking"] is True and vl["depth_mark"]["clearing"] is False
     assert vl["depth_clear"]["marking"] is False and vl["depth_clear"]["clearing"] is True
+    assert vl["depth_clear"]["raytrace_max_range"] >= 4.0
     assert vl["depth_mark"]["sensor_frame"] == "camera_depth_optical_frame"
+    cm = cfg["collision_monitor"]["ros__parameters"]
+    assert cm["observation_sources"] == ["scan", "depth_points"]
+    assert cm["depth_points"]["type"] == "pointcloud"
+    assert cm["depth_points"]["topic"] == "/camera/obstacles_cloud"
+    assert cm["depth_points"]["enabled"] is True
 
 
 def test_use_depth_costmap_defaults_false_in_launches():

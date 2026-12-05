@@ -1,4 +1,4 @@
-# E08.2B Local Costmap VoxelLayer overlay (D435i 3D obstacle marking + clearing).
+# E08.2B/C/D Overlay: Nav2 VoxelLayer fusion (marking/clearing) + RGB-D Collision Monitor.
 local_costmap:
   local_costmap:
     ros__parameters:
@@ -35,6 +35,18 @@ local_costmap:
           clearing: true
           min_obstacle_height: -0.10
           max_obstacle_height: 1.20
-          raytrace_max_range: 3.0
+          raytrace_max_range: 4.5
           raytrace_min_range: 0.18
           observation_persistence: 0.0
+
+collision_monitor:
+  ros__parameters:
+    source_timeout: 1.5
+    observation_sources: ["scan", "depth_points"]
+    depth_points:
+      type: "pointcloud"
+      topic: "/camera/obstacles_cloud"
+      min_height: 0.03
+      max_height: 0.50
+      min_range: 0.15
+      enabled: true

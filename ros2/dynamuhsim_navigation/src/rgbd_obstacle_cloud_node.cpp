@@ -77,13 +77,14 @@ private:
     clearing_topic_ = this->declare_parameter<std::string>("clearing_topic", "/camera/clearing_cloud");
     target_frame_ = this->declare_parameter<std::string>("target_frame", "base_footprint");
 
-    max_rate_hz_ = this->declare_parameter<double>("max_rate_hz", 10.0);
+    max_rate_hz_ = this->declare_parameter<double>("max_rate_hz", 15.0);
     tf_timeout_sec_ = this->declare_parameter<double>("tf_timeout_sec", 0.05);
 
     min_range_m_ = this->declare_parameter<double>("min_range_m", 0.20);
     max_range_m_ = this->declare_parameter<double>("max_range_m", 3.00);
-    voxel_leaf_m_ = this->declare_parameter<double>("voxel_leaf_m", 0.03);
-    clearing_voxel_leaf_m_ = this->declare_parameter<double>("clearing_voxel_leaf_m", 0.08);
+    clearing_max_range_m_ = this->declare_parameter<double>("clearing_max_range_m", 4.50);
+    voxel_leaf_m_ = this->declare_parameter<double>("voxel_leaf_m", 0.04);
+    clearing_voxel_leaf_m_ = this->declare_parameter<double>("clearing_voxel_leaf_m", 0.10);
 
     self_x_min_m_ = this->declare_parameter<double>("self_x_min_m", -0.16);
     self_x_max_m_ = this->declare_parameter<double>("self_x_max_m", 0.17);
@@ -100,6 +101,7 @@ private:
     min_ground_points_ = this->declare_parameter<int>("min_ground_points", 80);
     ground_clearance_m_ = this->declare_parameter<double>("ground_clearance_m", 0.035);
     fallback_ground_z_ = this->declare_parameter<double>("fallback_ground_z", 0.040);
+    min_abs_z_m_ = this->declare_parameter<double>("min_abs_z_m", 0.015);
 
     max_obstacle_height_m_ = this->declare_parameter<double>("max_obstacle_height_m", 0.50);
     clearing_min_z_ = this->declare_parameter<double>("clearing_min_z", -0.10);
@@ -114,7 +116,7 @@ private:
     const rclcpp::Time stamp(msg->header.stamp);
     if (max_rate_hz_ > 0.0 && last_processed_stamp_.nanoseconds() > 0) {
       const double dt = (stamp - last_processed_stamp_).seconds();
-      if (dt >= 0.0 && dt < (1.0 / max_rate_hz_)) {
+      if (dt >= 0.0 && dt < (0.85 / max_rate_hz_)) {
         return;
       }
     }
@@ -125,33 +127,39 @@ private:
       return;
     }
 
-    CloudPtr ranged = filterSensorRangeAndVoxel(raw);
-    CloudPtr base_cloud(new CloudT());
-    if (!transformToTarget(ranged, msg->header, base_cloud)) {
+    CloudPtr obs_sensor = filterSensorRangeAndVoxel(raw, min_range_m_, max_range_m_, voxel_leaf_m_);
+    CloudPtr clr_sensor = filterSensorRangeAndVoxel(raw, min_range_m_, clearing_max_range_m_, clearing_voxel_leaf_m_);
+
+    CloudPtr obs_base(new CloudT());
+    CloudPtr clr_base(new CloudT());
+    if (!transformToTarget(obs_sensor, msg->header, obs_base) ||
+        !transformToTarget(clr_sensor, msg->header, clr_base))
+    {
       return;
     }
     last_processed_stamp_ = stamp;
 
     CloudPtr bounded(new CloudT());
-    CloudPtr clearing_pre(new CloudT());
-    splitSelfFilterAndBounds(base_cloud, bounded, clearing_pre);
+    CloudPtr clearing(new CloudT());
+    filterSelfAndBounds(obs_base, ground_candidate_min_z_, max_obstacle_height_m_, bounded);
+    filterSelfAndBounds(clr_base, clearing_min_z_, clearing_max_z_, clearing);
 
     CloudPtr obstacles = removeGroundAndNoise(bounded);
-    CloudPtr clearing = voxelize(clearing_pre, clearing_voxel_leaf_m_);
 
     publishCloud(*obstacles_pub_, *obstacles, msg->header.stamp);
     publishCloud(*clearing_pub_, *clearing, msg->header.stamp);
   }
 
-  CloudPtr filterSensorRangeAndVoxel(const CloudPtr & in) const
+  CloudPtr filterSensorRangeAndVoxel(
+    const CloudPtr & in, double z_min, double z_max, double leaf_m) const
   {
     CloudPtr pass(new CloudT());
     pcl::PassThrough<PointT> pt;
     pt.setInputCloud(in);
     pt.setFilterFieldName("z");
-    pt.setFilterLimits(static_cast<float>(min_range_m_), static_cast<float>(max_range_m_));
+    pt.setFilterLimits(static_cast<float>(z_min), static_cast<float>(z_max));
     pt.filter(*pass);
-    return voxelize(pass, voxel_leaf_m_);
+    return voxelize(pass, leaf_m);
   }
 
   CloudPtr voxelize(const CloudPtr & in, double leaf_m) const
@@ -205,24 +213,18 @@ private:
            p.z >= self_z_min_m_ && p.z <= self_z_max_m_;
   }
 
-  void splitSelfFilterAndBounds(
-    const CloudPtr & in, CloudPtr & bounded, CloudPtr & clearing) const
+  void filterSelfAndBounds(
+    const CloudPtr & in, double z_min, double z_max, CloudPtr & out) const
   {
-    bounded->reserve(in->size());
-    clearing->reserve(in->size());
+    out->reserve(in->size());
     for (const auto & p : in->points) {
       if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
         continue;
       }
-      if (isInsideRobot(p)) {
+      if (isInsideRobot(p) || p.z < z_min || p.z > z_max) {
         continue;
       }
-      if (p.z >= clearing_min_z_ && p.z <= clearing_max_z_) {
-        clearing->push_back(p);
-      }
-      if (p.z >= ground_candidate_min_z_ && p.z <= max_obstacle_height_m_) {
-        bounded->push_back(p);
-      }
+      out->push_back(p);
     }
   }
 
@@ -292,7 +294,11 @@ private:
     const float clearance = static_cast<float>(ground_clearance_m_);
     const float fallback_z = static_cast<float>(fallback_ground_z_);
 
+    const float min_abs_z = static_cast<float>(min_abs_z_m_);
     for (const auto & p : bounded->points) {
+      if (p.z < min_abs_z) {
+        continue;
+      }
       const float height = has_plane ? (a * p.x + b * p.y + c * p.z + d) : p.z;
       const float thresh = has_plane ? clearance : fallback_z;
       if (height >= thresh) {
@@ -339,8 +345,9 @@ private:
   double tf_timeout_sec_{0.05};
   double min_range_m_{0.20};
   double max_range_m_{3.00};
-  double voxel_leaf_m_{0.03};
-  double clearing_voxel_leaf_m_{0.08};
+  double clearing_max_range_m_{4.50};
+  double voxel_leaf_m_{0.04};
+  double clearing_voxel_leaf_m_{0.10};
   double self_x_min_m_{-0.16};
   double self_x_max_m_{0.17};
   double self_y_min_m_{-0.14};
@@ -355,6 +362,7 @@ private:
   int min_ground_points_{80};
   double ground_clearance_m_{0.035};
   double fallback_ground_z_{0.040};
+  double min_abs_z_m_{0.015};
   double max_obstacle_height_m_{0.50};
   double clearing_min_z_{-0.10};
   double clearing_max_z_{1.20};

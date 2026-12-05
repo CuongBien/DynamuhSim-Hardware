@@ -5,14 +5,15 @@ rgbd_obstacle_cloud_node:
     clearing_topic: "/camera/clearing_cloud"
     target_frame: "base_footprint"
 
-    max_rate_hz: 10.0
+    max_rate_hz: 15.0
     tf_timeout_sec: 0.05
 
     # Sensor depth window + voxel downsampling
     min_range_m: 0.20
     max_range_m: 3.00
-    voxel_leaf_m: 0.03
-    clearing_voxel_leaf_m: 0.08
+    clearing_max_range_m: 4.50
+    voxel_leaf_m: 0.04
+    clearing_voxel_leaf_m: 0.10
 
     # Robot chassis envelope (0.255 x 0.220 m) + cable margin
     self_x_min_m: -0.16
