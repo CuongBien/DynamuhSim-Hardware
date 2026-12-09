@@ -2,15 +2,23 @@
 """Launch Nav2 corridor/room navigation for DynamuhSim (LiDAR ICP odom by default, or wheel+EKF)."""
 
 import os
+from pathlib import Path
+import tempfile
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable
 from launch.conditions import IfCondition, UnlessCondition
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+from dynamuhsim_control.keepout import (
+    INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
+)
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -23,24 +31,101 @@ def _deep_merge(base: dict, overlay: dict) -> dict:
     return merged
 
 
+def _validate_keepout(context):
+    requested = LaunchConfiguration("keepout_mask", default="").perform(context)
+    if requested:
+        context.launch_configurations["keepout_mask"] = validate_mask(requested)
+    return []
+
+
+def _validate_command_owner(context):
+    from launch.actions import LogInfo
+    supervisor = LaunchConfiguration("use_traversability_safety").perform(context).lower() == "true"
+    external = LaunchConfiguration("external_command_owner").perform(context).lower() == "true"
+    if supervisor and external:
+        return [LogInfo(
+            msg="External Website CommandOwner active: ensure PBL6_ENABLE_TRAVERSABILITY_SUPERVISOR=true "
+                "routes through /traversability/velocity_limit -> CollisionMonitor -> /dynamuhsim/cmd_vel"
+        )]
+    return []
+
+
+def _keepout_servers(mask):
+    return [
+        Node(package="nav2_map_server", executable="map_server", name="keepout_mask_server",
+             parameters=[{"yaml_filename": mask, "topic_name": MASK_TOPIC, "frame_id": "map"}]),
+        Node(package="nav2_map_server", executable="costmap_filter_info_server",
+             name="keepout_filter_info_server",
+             parameters=[{"type": 0, "filter_info_topic": INFO_TOPIC,
+                          "mask_topic": MASK_TOPIC, "base": 0.0, "multiplier": 1.0}]),
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
+             name="lifecycle_manager_keepout", parameters=[{
+                 "autostart": True, "node_names": ["keepout_mask_server", "keepout_filter_info_server"],
+             }]),
+    ]
+
+
 def _nav2_bringup_setup(context, *args, **kwargs):
     nav_share = get_package_share_directory("dynamuhsim_navigation")
     nav2_share = get_package_share_directory("nav2_bringup")
     params_path = os.path.expanduser(LaunchConfiguration("nav2_params_file").perform(context))
-    use_depth = LaunchConfiguration("use_depth_costmap").perform(context).lower() == "true"
+    use_traversability = LaunchConfiguration(
+        "use_traversability_costmap", default="false"
+    ).perform(context).lower() == "true"
+    supervisor = LaunchConfiguration(
+        "use_traversability_safety", default="false"
+    ).perform(context).lower() == "true"
+    use_depth = (
+        use_traversability or supervisor
+        or LaunchConfiguration("use_depth_costmap").perform(context).lower() == "true"
+    )
 
-    if use_depth:
-        overlay_path = os.path.join(nav_share, "config", "depth_voxel_costmap.yaml")
+    wheel_ekf = LaunchConfiguration("odom_source").perform(context) in ("wheel_ekf", "adaptive")
+    mask = LaunchConfiguration("keepout_mask", default="").perform(context)
+    cleanup = []
+    if use_depth or wheel_ekf or mask:
         with open(params_path, "r", encoding="utf-8") as handle:
             base_cfg = yaml.safe_load(handle) or {}
-        with open(overlay_path, "r", encoding="utf-8") as handle:
-            overlay_cfg = yaml.safe_load(handle) or {}
-        merged_path = "/tmp/dynamuhsim_nav2_depth_params.yaml"
-        with open(merged_path, "w", encoding="utf-8") as handle:
-            yaml.safe_dump(_deep_merge(base_cfg, overlay_cfg), handle, sort_keys=False)
-        params_path = merged_path
+        overlays = []
+        if use_depth:
+            overlays.append("depth_voxel_costmap.yaml")
+        if use_traversability:
+            overlays.append("traversability_costmap.yaml")
+        for filename in overlays:
+            overlay_path = os.path.join(nav_share, "config", filename)
+            with open(overlay_path, "r", encoding="utf-8") as handle:
+                base_cfg = _deep_merge(base_cfg, yaml.safe_load(handle) or {})
+        if wheel_ekf:
+            for node_name in ("controller_server", "bt_navigator", "velocity_smoother"):
+                params = base_cfg.setdefault(node_name, {}).setdefault("ros__parameters", {})
+                params["odom_topic"] = "/odometry/filtered"
+        if supervisor:
+            monitor = base_cfg.setdefault("collision_monitor", {}).setdefault("ros__parameters", {})
+            monitor.update(
+                enable_stamped_cmd_vel=True,
+                cmd_vel_in_topic="/traversability/velocity_limit",
+                cmd_vel_out_topic="/traversability/collision_checked",
+            )
+        if mask:
+            add_keepout_filters(base_cfg)
+        runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
+        directory = Path(runtime_config.name)
+        if mask and use_traversability:
+            mask = write_neutral_keepout_mask(mask, directory)
+        params_path = str(directory / "nav2.yaml")
+        Path(params_path).write_text(yaml.safe_dump(base_cfg, sort_keys=False), encoding="utf-8")
+
+        def remove_runtime_config(_context):
+            runtime_config.cleanup()
+            return []
+
+        cleanup.append(RegisterEventHandler(OnShutdown(
+            on_shutdown=[OpaqueFunction(function=remove_runtime_config)],
+        )))
 
     return [
+        *cleanup,
+        *(_keepout_servers(mask) if mask else []),
         GroupAction(
             actions=[
                 IncludeLaunchDescription(
@@ -79,17 +164,38 @@ def generate_launch_description():
 
     map_arg = DeclareLaunchArgument("map", default_value=default_map)
     params_arg = DeclareLaunchArgument("nav2_params_file", default_value=default_params)
+    keepout_arg = DeclareLaunchArgument(
+        "keepout_mask", default_value="",
+        description="Path to the surveyed binary keepout mask YAML in the existing map frame.",
+    )
     odom_source_arg = DeclareLaunchArgument(
         "odom_source",
         default_value="lidar",
-        description="Odometry source: 'lidar' (icp_odometry) or 'wheel_ekf' (encoders + IMU EKF).",
+        choices=["lidar", "wheel_ekf", "adaptive"],
+        description="Odometry source. wheel_ekf runs D1 in shadow; adaptive opts in to D1 authority.",
     )
     use_agent_arg = DeclareLaunchArgument("use_agent", default_value="true")
+    use_lidar_arg = DeclareLaunchArgument(
+        "use_lidar", default_value="true", description="Start the C1 driver; false uses an existing /scan publisher.",
+    )
     use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
     use_depth_costmap_arg = DeclareLaunchArgument(
         "use_depth_costmap",
         default_value="false",
         description="Enable E08.2 D435i PCL obstacle pipeline + Nav2 VoxelLayer in local_costmap.",
+    )
+    use_traversability_costmap_arg = DeclareLaunchArgument(
+        "use_traversability_costmap",
+        default_value="false",
+        description="Enable the E08.6E.5 traversability layer and the RGB-D/Voxel pipeline.",
+    )
+    use_traversability_safety_arg = DeclareLaunchArgument(
+        "use_traversability_safety", default_value="false", choices=["true", "false"],
+        description="Enable the E08.6E.6 velocity supervisor on the local motor command owner.",
+    )
+    traversability_strict_arg = DeclareLaunchArgument(
+        "traversability_strict", default_value="true", choices=["true", "false"],
+        description="Block newly swept unknown floor. false allows a reduced CAUTION command.",
     )
     use_visual_odom_arg = DeclareLaunchArgument(
         "use_visual_odom",
@@ -103,18 +209,33 @@ def generate_launch_description():
     )
     owner_arg = DeclareLaunchArgument("external_command_owner", default_value="false", description="True when native Website bridge owns the sole motor output")
     motor_arg = DeclareLaunchArgument("enable_motor_output", default_value="false", description="Operator-only activation; no implicit autonomous lease")
+    auto_nav_arg = DeclareLaunchArgument(
+        "auto_authorize_nav", default_value="false", choices=["true", "false"],
+        description="Explicitly authorize the local Nav2 command lease in a supervised run.",
+    )
     rviz_arg = DeclareLaunchArgument("rviz", default_value="true")
 
-    use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'wheel_ekf'"])
+    use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' in ('wheel_ekf', 'adaptive')"])
+    adaptive_mode = PythonExpression([
+        "'active' if '", LaunchConfiguration("odom_source"), "' == 'adaptive' else 'shadow'"
+    ])
     use_lidar_odom = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'lidar'"])
     enable_visual_odom = PythonExpression([
         "'true' if ('", LaunchConfiguration("odom_source"), "' == 'wheel_ekf' and '",
         LaunchConfiguration("use_visual_odom"), "'.lower() == 'true') else 'false'"
     ])
 
+    use_traversability = LaunchConfiguration("use_traversability_costmap")
+    use_supervisor = LaunchConfiguration("use_traversability_safety")
+    need_ground_grid = PythonExpression([
+        "'", use_traversability, "'.lower() == 'true' or '", use_supervisor, "' == 'true'",
+    ])
+    need_depth = PythonExpression([
+        "'", LaunchConfiguration("use_depth_costmap"), "'.lower() == 'true' or ", need_ground_grid,
+    ])
     need_camera = PythonExpression([
-        "'true' if ('", LaunchConfiguration("use_camera"), "'.lower() == 'true' or '",
-        LaunchConfiguration("use_depth_costmap"), "'.lower() == 'true') else 'false'"
+        "'true' if ('", LaunchConfiguration("use_camera"), "'.lower() == 'true' or ",
+        need_depth, ") else 'false'",
     ])
 
     robot_launch = GroupAction(
@@ -123,13 +244,14 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(os.path.join(bringup_share, "launch", "robot.launch.py")),
                 launch_arguments={
                     "use_agent": LaunchConfiguration("use_agent"),
-                    "use_lidar": "true",
+                    "use_lidar": LaunchConfiguration("use_lidar"),
                     "use_camera": need_camera,
                     "enable_camera_pointcloud": "false",
                     "align_camera_depth": enable_visual_odom,
                     "use_visual_odom": enable_visual_odom,
                     "use_odom": use_wheel_ekf,
                     "use_ekf": use_wheel_ekf,
+                    "adaptive_odom_mode": adaptive_mode,
                     "rviz": "false",
                 }.items(),
             )
@@ -141,8 +263,11 @@ def generate_launch_description():
         package="dynamuhsim_navigation",
         executable="rgbd_obstacle_cloud_node",
         name="rgbd_obstacle_cloud_node",
-        condition=IfCondition(LaunchConfiguration("use_depth_costmap")),
-        parameters=[os.path.join(nav_share, "config", "rgbd_obstacle_cloud.yaml")],
+        condition=IfCondition(need_depth),
+        parameters=[
+            os.path.join(nav_share, "config", "rgbd_obstacle_cloud.yaml"),
+            {"enable_ground_grid": ParameterValue(need_ground_grid, value_type=bool)},
+        ],
         output="screen",
     )
 
@@ -160,18 +285,45 @@ def generate_launch_description():
         output="screen",
     )
 
+    cmd_mux = Node(
+        package="dynamuhsim_navigation",
+        executable="cmd_mux_node.py",
+        parameters=[{
+            "website_topic": "/cmd_vel_web",
+            "teleop_topic": "/cmd_vel",
+            "teleop_alt_topic": "/cmd_vel_teleop",
+            "nav_topic": "/cmd_vel_smoothed",
+            "out_topic": "/cmd_vel_mux",
+        }],
+        output="screen",
+    )
+
     cmd_vel_bridge = Node(
         package="dynamuhsim_navigation",
         executable="cmd_vel_bridge_node.py",
         condition=UnlessCondition(LaunchConfiguration("external_command_owner")),
         parameters=[{
-            "in_topic": "/cmd_vel",
+            "in_topic": "/cmd_vel_mux",
             "out_topic": "/dynamuhsim/cmd_vel",
             "allow_strafe": LaunchConfiguration("allow_strafe"),
             "enable_output": LaunchConfiguration("enable_motor_output"),
-            "max_vx": 0.10,
-            "max_vy": 0.10,
-            "max_wz": 0.30,
+            "auto_authorize_nav": ParameterValue(LaunchConfiguration("auto_authorize_nav"), value_type=bool),
+            "enable_traversability_supervisor": ParameterValue(use_supervisor, value_type=bool),
+            "traversability.strict": ParameterValue(LaunchConfiguration("traversability_strict"), value_type=bool),
+            "traversability.odom_topic": PythonExpression([
+                "'/odometry/filtered' if ", use_wheel_ekf, " else '/odom'",
+            ]),
+            "max_vx": 0.22,
+            "min_vx_active": 0.08,
+            "vx_deadband": 0.04,
+            "max_vy": 0.15,
+            "min_vy_active": 0.10,
+            "vy_deadband": 0.04,
+            "max_wz": 1.5,
+            "min_wz_active": 0.45,
+            "wz_deadband": 0.10,
+            "preserve_curvature": True,
+            "command_timeout_s": 0.50,
         }],
         output="screen",
     )
@@ -192,18 +344,27 @@ def generate_launch_description():
         xauth_env,
         map_arg,
         params_arg,
+        keepout_arg,
+        OpaqueFunction(function=_validate_keepout),
         odom_source_arg,
         use_agent_arg,
+        use_lidar_arg,
         use_camera_arg,
         use_depth_costmap_arg,
+        use_traversability_costmap_arg,
+        use_traversability_safety_arg,
+        traversability_strict_arg,
         use_visual_odom_arg,
         allow_strafe_arg,
         rviz_arg,
         owner_arg,
         motor_arg,
+        auto_nav_arg,
+        OpaqueFunction(function=_validate_command_owner),
         robot_launch,
         depth_cloud_filter,
         icp_odom_node,
+        cmd_mux,
         cmd_vel_bridge,
         nav2_launch,
         rviz_node,

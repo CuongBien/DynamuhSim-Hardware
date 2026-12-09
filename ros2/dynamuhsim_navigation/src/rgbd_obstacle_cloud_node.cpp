@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -32,6 +33,7 @@
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_msgs/msg/key_value.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <pcl/ModelCoefficients.h>
 #include <pcl/common/common.h>
 #include <pcl/filters/radius_outlier_removal.h>
@@ -51,6 +53,8 @@
 #include <tf2/time.h>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
+
+#include "traversability_grid.hpp"
 
 namespace dynamuhsim_navigation
 {
@@ -76,6 +80,12 @@ public:
     clearing_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(clearing_topic_, pub_qos);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(diagnostics_topic_, 5);
 
+    if (enable_ground_grid_) {
+      ground_grid_pub_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>(
+        "/traversability/local_grid", 2);
+      edges_pub_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>(
+        "/traversability/edge_evidence", 2);
+    }
     cloud_sub_.reset();
     if (use_depth_image_) {
       depth_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
@@ -111,6 +121,7 @@ private:
   void declareAndLoadParams()
   {
     use_depth_image_ = this->declare_parameter<bool>("use_depth_image", true);
+    enable_ground_grid_ = this->declare_parameter<bool>("enable_ground_grid", false);
     depth_image_topic_ = this->declare_parameter<std::string>("depth_image_topic", "/camera/camera/depth/image_rect_raw");
     depth_info_topic_ = this->declare_parameter<std::string>("depth_info_topic", "/camera/camera/depth/camera_info");
     depth_stride_ = this->declare_parameter<int>("depth_stride", 2);
@@ -227,6 +238,9 @@ private:
     cam_fy_ = static_cast<float>(fy);
     cam_cx_ = static_cast<float>(msg->k[2]);
     cam_cy_ = static_cast<float>(msg->k[5]);
+    camera_info_frame_ = msg->header.frame_id;
+    camera_info_width_ = msg->width;
+    camera_info_height_ = msg->height;
     has_camera_info_ = true;
   }
 
@@ -237,7 +251,13 @@ private:
     if (!beginFrameCheck(msg->header, now, stamp)) {
       return;
     }
-    if (!has_camera_info_) {
+    if (!has_camera_info_ || (enable_ground_grid_ &&
+      (camera_info_frame_ != msg->header.frame_id || camera_info_width_ != msg->width ||
+      camera_info_height_ != msg->height)))
+    {
+      if (enable_ground_grid_) {
+        setHealth("DEGRADED_DEPTH_CALIBRATION", diagnostic_msgs::msg::DiagnosticStatus::WARN, now);
+      }
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 3000,
         "Waiting for %s intrinsics before projecting depth image.", depth_info_topic_.c_str());
@@ -262,9 +282,19 @@ private:
     const bool is_f32 = (msg->encoding == "32FC1");
     if (!is_u16 && !is_f32) {
       ++dropped_frames_;
+      setHealth("DEGRADED_DEPTH_ENCODING", diagnostic_msgs::msg::DiagnosticStatus::WARN, now);
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 3000,
         "Unsupported depth image encoding '%s' (expected 16UC1 or 32FC1).", msg->encoding.c_str());
+      return;
+    }
+
+    const size_t pixel_bytes = is_u16 ? sizeof(uint16_t) : sizeof(float);
+    if (msg->step < static_cast<size_t>(msg->width) * pixel_bytes ||
+      msg->step % pixel_bytes != 0 || msg->is_bigendian)
+    {
+      ++dropped_frames_;
+      setHealth("DEGRADED_DEPTH_LAYOUT", diagnostic_msgs::msg::DiagnosticStatus::WARN, now);
       return;
     }
 
@@ -425,7 +455,8 @@ private:
     filterSelfAndBounds(obs_base, ground_candidate_min_z_, max_obstacle_height_m_, bounded);
     filterSelfAndBounds(clr_base, clearing_min_z_, clearing_max_z_, clearing);
 
-    CloudPtr denoised = removeGroundAndNoise(bounded, now);
+    std::optional<GroundPlane> fresh_plane;
+    CloudPtr denoised = removeGroundAndNoise(bounded, now, fresh_plane);
 
     if (max_obstacle_points_ > 0 && static_cast<int>(denoised->size()) > max_obstacle_points_) {
       ++dropped_frames_;
@@ -468,10 +499,53 @@ private:
     publishCloud(*obstacles_pub_, *obstacles, hdr.stamp);
     publishCloud(*clearing_pub_, *clearing, hdr.stamp);
 
+    if (enable_ground_grid_) {
+      publishGroundEvidence(bounded, clr_range, obstacles, hdr, fresh_plane);
+    }
+
     const uint8_t diag_level = (ground_mode_ == "FALLBACK_Z")
       ? diagnostic_msgs::msg::DiagnosticStatus::WARN
       : diagnostic_msgs::msg::DiagnosticStatus::OK;
     setHealth("HEALTHY", diag_level, now);
+  }
+
+
+  void publishGroundEvidence(
+    const CloudPtr & bounded, const CloudPtr & returns, const CloudPtr & obstacles,
+    const std_msgs::msg::Header & hdr, const std::optional<GroundPlane> & fresh_plane)
+  {
+    std::optional<GroundPoint> sensor;
+    CloudPtr raw_base(new CloudT());
+    CloudPtr valid_base(new CloudT());
+    if (fresh_plane && transformToTarget(returns, hdr, raw_base, &sensor)) {
+      valid_base->reserve(raw_base->size());
+      for (const auto & hit : raw_base->points) {
+        if (!isInsideRobot(hit)) {
+          valid_base->push_back(hit);
+        }
+      }
+    } else {
+      valid_base = bounded;
+    }
+    publishGroundGrids(
+      classifyGround(valid_base->points, obstacles->points, fresh_plane, sensor), hdr.stamp);
+  }
+
+  void publishGroundGrids(GroundGrid result, const builtin_interfaces::msg::Time & stamp)
+  {
+    nav_msgs::msg::OccupancyGrid msg;
+    msg.header.stamp = stamp;
+    msg.header.frame_id = target_frame_;
+    msg.info.resolution = GroundGrid::resolution;
+    msg.info.width = GroundGrid::width;
+    msg.info.height = GroundGrid::height;
+    msg.info.origin.position.x = GroundGrid::origin_x;
+    msg.info.origin.position.y = GroundGrid::origin_y;
+    msg.info.origin.orientation.w = 1.0;
+    msg.data = std::move(result.state);
+    ground_grid_pub_->publish(msg);
+    msg.data = std::move(result.edges);
+    edges_pub_->publish(msg);
   }
 
   void onWatchdog()
@@ -571,7 +645,8 @@ private:
   }
 
   bool transformToTarget(
-    const CloudPtr & in, const std_msgs::msg::Header & hdr, CloudPtr & out)
+    const CloudPtr & in, const std_msgs::msg::Header & hdr, CloudPtr & out,
+    std::optional<GroundPoint> * sensor_origin = nullptr)
   {
     if (in->empty()) {
       return true;
@@ -582,15 +657,20 @@ private:
     }
     try {
       geometry_msgs::msg::TransformStamped tf;
-      if (tf_buffer_.canTransform(
-          target_frame_, hdr.frame_id, tf2_ros::fromMsg(hdr.stamp),
-          tf2::durationFromSec(tf_timeout_sec_)))
-      {
+      const bool stamped = tf_buffer_.canTransform(
+        target_frame_, hdr.frame_id, tf2_ros::fromMsg(hdr.stamp),
+        tf2::durationFromSec(tf_timeout_sec_));
+      if (stamped) {
         tf = tf_buffer_.lookupTransform(target_frame_, hdr.frame_id, tf2_ros::fromMsg(hdr.stamp));
       } else {
         tf = tf_buffer_.lookupTransform(target_frame_, hdr.frame_id, tf2::TimePointZero);
       }
       pcl_ros::transformPointCloud(*in, *out, tf);
+      if (sensor_origin && stamped) {
+        const auto & t = tf.transform.translation;
+        *sensor_origin = GroundPoint{
+          static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.z)};
+      }
       return true;
     } catch (const tf2::TransformException & ex) {
       RCLCPP_WARN_THROTTLE(
@@ -675,7 +755,8 @@ private:
     return std::fabs(origin_z) <= static_cast<float>(max_ground_offset_m_);
   }
 
-  CloudPtr removeGroundAndNoise(const CloudPtr & bounded, const rclcpp::Time & now)
+  CloudPtr removeGroundAndNoise(
+    const CloudPtr & bounded, const rclcpp::Time & now, std::optional<GroundPlane> & fresh_plane)
   {
     CloudPtr non_ground(new CloudT());
     if (bounded->empty()) {
@@ -686,6 +767,7 @@ private:
     float a = 0.0f, b = 0.0f, c = 1.0f, d = 0.0f;
     bool use_plane = fitGroundPlane(bounded, a, b, c, d);
     if (use_plane) {
+      fresh_plane = GroundPlane{a, b, c, d};
       cached_a_ = a;
       cached_b_ = b;
       cached_c_ = c;
@@ -839,6 +921,9 @@ private:
     const bool changed = (state != health_state_ || level != health_level_);
     health_state_ = state;
     health_level_ = level;
+    if (changed && enable_ground_grid_ && state != "HEALTHY") {
+      publishGroundGrids(GroundGrid{}, now);
+    }
 
     if (changed ||
         last_diag_pub_time_.nanoseconds() == 0 ||
@@ -899,6 +984,8 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr obstacles_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr clearing_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr ground_grid_pub_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr edges_pub_;
   rclcpp::TimerBase::SharedPtr watchdog_timer_;
 
   rclcpp::Time startup_time_{0, 0, RCL_ROS_TIME};
@@ -931,10 +1018,13 @@ private:
   uint64_t noise_spikes_{0};
 
   bool has_camera_info_{false};
+  std::string camera_info_frame_;
+  uint32_t camera_info_width_{0}, camera_info_height_{0};
   float cam_fx_{0.0f}, cam_fy_{0.0f}, cam_cx_{0.0f}, cam_cy_{0.0f};
 
   std::string input_topic_;
   bool use_depth_image_{true};
+  bool enable_ground_grid_{false};
   std::string depth_image_topic_;
   std::string depth_info_topic_;
   int depth_stride_{2};

@@ -13,6 +13,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPo
 from geometry_msgs.msg import Twist
 from diagnostic_msgs.msg import DiagnosticArray
 from .arbiter import Arbiter, ZERO
+from .traversability_safety import compatible_motion
 
 try:
     from nav2_msgs.msg import CollisionMonitorState
@@ -21,8 +22,9 @@ except ImportError:
 
 
 class CommandOwner(Node):
-    def __init__(self, enable_output=None, limits=None):
-        super().__init__('dynamuhsim_command_owner_' + uuid.uuid4().hex[:8])
+    def __init__(self, enable_output=None, limits=None, parameter_overrides=None):
+        kwargs = {'parameter_overrides': parameter_overrides} if parameter_overrides is not None else {}
+        super().__init__('dynamuhsim_command_owner_' + uuid.uuid4().hex[:8], **kwargs)
         self.declare_parameter('enable_output', False)
         self.declare_parameter('auto_authorize_nav', False)
         self.declare_parameter('in_topic', '/cmd_vel')
@@ -43,6 +45,7 @@ class CommandOwner(Node):
         self.declare_parameter('forward_step_threshold', 0.0)
         self.declare_parameter('command_timeout_s', 0.20)
         self.declare_parameter('publish_rate_hz', 20.0)
+        self.declare_parameter('enable_traversability_supervisor', False)
 
         enabled = bool(self.get_parameter('enable_output').value) if enable_output is None else enable_output
         limits = limits or tuple(float(self.get_parameter(n).value) for n in ('max_vx', 'max_vy', 'max_wz'))
@@ -70,6 +73,10 @@ class CommandOwner(Node):
         self.qos = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
             reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
         self.pub, self.sub, self.diag_sub, self.cm_sub = None, None, None, None
+        self.supervisor = None
+        if self.get_parameter('enable_traversability_supervisor').value:
+            from .traversability_safety_ros import TraversabilitySupervisor
+            self.supervisor = TraversabilitySupervisor(self, self._on_guarded_output)
         rate = max(1.0, float(self.get_parameter('publish_rate_hz').value))
         self.create_timer(1.0 / rate, self.tick)
         self.create_timer(.5, self.discover)
@@ -119,9 +126,11 @@ class CommandOwner(Node):
         with self.policy.lock:
             if not (self.policy.enabled and self.policy.ready):
                 return
-            if self.policy.source != 'autonomous' or not self.policy.lease or not self.policy.auto_authorized:
-                lease = self.policy.claim('autonomous')
-                self.policy.authorize_autonomous(lease)
+            # Never steal or overwrite an active manual or pending explicit autonomous lease.
+            if self.policy.lease is not None:
+                return
+            lease = self.policy.claim('autonomous')
+            self.policy.authorize_autonomous(lease)
 
     def on_nav(self, msg):
         if msg.linear.z != 0 or msg.angular.x != 0 or msg.angular.y != 0:
@@ -130,10 +139,15 @@ class CommandOwner(Node):
         if self.waiting_zero:
             self.policy.autonomous(ZERO)
             return
+        vy = msg.linear.y if self.allow_strafe else 0.0
+        cmd = (msg.linear.x, vy, msg.angular.z)
+        if cmd == ZERO:
+            if self.policy.source == 'autonomous' and self.policy.auto_authorized:
+                self.policy.autonomous(ZERO)
+            return
         self._nav_raw_at = time.monotonic()
         self._ensure_auto_lease()
-        vy = msg.linear.y if self.allow_strafe else 0.0
-        self.policy.autonomous((msg.linear.x, vy, msg.angular.z))
+        self.policy.autonomous(cmd)
 
     def on_diag(self, msg):
         for status in msg.status:
@@ -180,7 +194,7 @@ class CommandOwner(Node):
                 vy = math.copysign(target_vy, vy)
 
             if self.min_wz_active > 0.0 and vx == 0.0 and vy == 0.0:
-                if abs(wz) >= self.wz_deadband:
+                if wz != 0.0 and abs(wz) >= self.wz_deadband:
                     wz = math.copysign(min(max_wz, max(abs(wz), self.min_wz_active)), wz)
                 else:
                     wz = 0.0
@@ -188,8 +202,7 @@ class CommandOwner(Node):
             wz = 0.0
         return (vx, vy, wz)
 
-    def tick(self):
-        # Check exclusivity on every output, never revive a lease after a graph fault.
+    def _output_readiness(self):
         publishers = self.get_publishers_info_by_topic(self.out_topic)
         conflict = any(p.node_name != self.get_name() or p.node_namespace != self.get_namespace() for p in publishers) or len(publishers) > 1
         typed = self.get_subscriptions_info_by_topic(self.out_topic)
@@ -198,6 +211,33 @@ class CommandOwner(Node):
             ready = ready and self.agent and time.monotonic() - self.diag_at < 2.5 and not self.waiting_zero and self.safety_ok and self.readiness_check()
         else:
             ready = bool(self.pub) and self.readiness_check()
+        return ready, conflict
+
+    def _publish_velocity(self, velocity):
+        msg = Twist()
+        msg.linear.x, msg.linear.y, msg.angular.z = velocity
+        self.pub.publish(msg)
+
+    def _on_guarded_output(self, request, velocity):
+        ready, conflict = self._output_readiness()
+        with self.policy.lock:
+            self.policy.connectivity(ready, conflict=conflict)
+            if self.pub is None or conflict:
+                return False
+            current = self.policy.output()
+            shaped = self._shape_command(current)
+            if (
+                not ready or current == ZERO or self.policy.generation != request.generation
+                or not (shaped == request.original or compatible_motion(shaped, velocity))
+            ):
+                self._publish_velocity(ZERO)
+                return False
+            self._publish_velocity(velocity)
+            return True
+
+    def tick(self):
+        # Check exclusivity on every output, never revive a lease after a graph fault.
+        ready, conflict = self._output_readiness()
         with self.policy.lock:
             self.policy.connectivity(ready, conflict=conflict)
             if (
@@ -212,13 +252,19 @@ class CommandOwner(Node):
                 if self.policy.input_at is not None:
                     self.policy.input_at = max(self.policy.input_at, now)
             value = self.policy.output()
+            shaped = self._shape_command(value) if ready else ZERO
+            if self.supervisor is not None:
+                waiting = self.supervisor.submit(shaped, self.policy.generation, ready and not conflict)
+                if self.pub is not None and not conflict:
+                    if not waiting:
+                        self._publish_velocity(ZERO)
+                    elif self.supervisor.last_accepted is not None:
+                        self._publish_velocity(self.supervisor.last_accepted[2])
+                return
             if self.pub is None or conflict:
                 return
-            shaped = self._shape_command(value) if ready else ZERO
-            msg = Twist()
-            msg.linear.x, msg.linear.y, msg.angular.z = shaped
             # Zero preserves the firmware WAITING_ZERO_CMD unlock without granting a lease.
-            self.pub.publish(msg)
+            self._publish_velocity(shaped)
 
     def close(self):
         self.policy.stop('Bridge shutdown')

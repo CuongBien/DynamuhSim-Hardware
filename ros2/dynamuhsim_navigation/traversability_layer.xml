@@ -1,0 +1,5 @@
+<library path="traversability_layer">
+  <class type="dynamuhsim_navigation::TraversabilityLayer" base_class_type="nav2_costmap_2d::Layer">
+    <description>Merges stamped RGB-D ground hazards into the local costmap.</description>
+  </class>
+</library>

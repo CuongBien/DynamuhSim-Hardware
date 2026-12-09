@@ -5,6 +5,8 @@ ekf_filter_node:
     two_d_mode: true
     publish_tf: true
     publish_acceleration: false
+    smooth_lagged_data: true
+    history_length: 1.0
 
     map_frame: map
     odom_frame: odom

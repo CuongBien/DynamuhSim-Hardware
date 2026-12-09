@@ -1,0 +1,19 @@
+# E08.6E.5 local-only overlay, applied after E08.2 depth_voxel_costmap.yaml.
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "voxel_layer", "traversability_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: /map
+        map_subscribe_transient_local: true
+        subscribe_to_updates: true
+      traversability_layer:
+        plugin: "dynamuhsim_navigation::TraversabilityLayer"
+        enabled: true
+        grid_topic: /traversability/local_grid
+        edge_topic: /traversability/edge_evidence
+        max_age: 0.6
+        # Cost 1–252 for a soft penalty, or 254 for a lethal mark.
+        suspected_edge_cost: 220

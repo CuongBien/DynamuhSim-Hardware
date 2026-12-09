@@ -32,10 +32,17 @@ def generate_launch_description():
     odom_source_arg = DeclareLaunchArgument(
         "odom_source",
         default_value="lidar",
-        description="Odometry source: 'lidar' (icp_odometry) or 'wheel_ekf' (encoders + IMU EKF).",
+        choices=["lidar", "wheel_ekf", "adaptive"],
+        description="Odometry source. wheel_ekf runs D1 in shadow; adaptive opts in to D1 authority.",
     )
     use_agent_arg = DeclareLaunchArgument("use_agent", default_value="false")
+    use_lidar_arg = DeclareLaunchArgument(
+        "use_lidar", default_value="true", description="Start the C1 driver; false uses an existing /scan publisher.",
+    )
     use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
+    depth_arg = DeclareLaunchArgument(
+        "use_depth_costmap", default_value="false", description="Run the E08.2 raw-depth obstacle pipeline.",
+    )
     use_visual_odom_arg = DeclareLaunchArgument(
         "use_visual_odom",
         default_value="false",
@@ -48,12 +55,28 @@ def generate_launch_description():
         description="Full path to the slam_toolbox parameters YAML file.",
     )
 
-    use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'wheel_ekf'"])
+    use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' in ('wheel_ekf', 'adaptive')"])
+    adaptive_mode = PythonExpression([
+        "'active' if '", LaunchConfiguration("odom_source"), "' == 'adaptive' else 'shadow'"
+    ])
     use_lidar_odom = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'lidar'"])
     enable_visual_odom = PythonExpression([
         "'true' if ('", LaunchConfiguration("odom_source"), "' == 'wheel_ekf' and '",
         LaunchConfiguration("use_visual_odom"), "'.lower() == 'true') else 'false'"
     ])
+
+    need_camera = PythonExpression([
+        "'", LaunchConfiguration("use_camera"), "'.lower() == 'true' or '",
+        LaunchConfiguration("use_depth_costmap"), "'.lower() == 'true'"
+    ])
+    align_depth = PythonExpression([
+        "'", enable_visual_odom, "' == 'true' or '", LaunchConfiguration("use_depth_costmap"), "'.lower() != 'true'"
+    ])
+    depth_filter = Node(
+        package="dynamuhsim_navigation", executable="rgbd_obstacle_cloud_node",
+        name="rgbd_obstacle_cloud_node", condition=IfCondition(LaunchConfiguration("use_depth_costmap")),
+        parameters=[os.path.join(nav_share, "config", "rgbd_obstacle_cloud.yaml")], output="screen",
+    )
 
     robot_launch = GroupAction(
         actions=[
@@ -61,11 +84,13 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(os.path.join(bringup_share, "launch", "robot.launch.py")),
                 launch_arguments={
                     "use_agent": LaunchConfiguration("use_agent"),
-                    "use_lidar": "true",
-                    "use_camera": LaunchConfiguration("use_camera"),
+                    "use_lidar": LaunchConfiguration("use_lidar"),
+                    "use_camera": need_camera,
+                    "align_camera_depth": align_depth,
                     "use_visual_odom": enable_visual_odom,
                     "use_odom": use_wheel_ekf,
                     "use_ekf": use_wheel_ekf,
+                    "adaptive_odom_mode": adaptive_mode,
                     "rviz": "false",
                 }.items(),
             )
@@ -114,11 +139,14 @@ def generate_launch_description():
         xauth_env,
         odom_source_arg,
         use_agent_arg,
+        use_lidar_arg,
         use_camera_arg,
+        depth_arg,
         use_visual_odom_arg,
         rviz_arg,
         slam_params_file_arg,
         robot_launch,
+        depth_filter,
         icp_odom_node,
         slam_launch,
         rviz_node,

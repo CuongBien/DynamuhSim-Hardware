@@ -8,13 +8,22 @@ import pytest
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import TransformStamped
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
 from tf2_msgs.msg import TFMessage
 
 
 WS_ROOT = Path("/home/wina_robot/dynamuhsim_ros2_ws")
 NODE_BIN = WS_ROOT / "install/dynamuhsim_navigation/lib/dynamuhsim_navigation/rgbd_obstacle_cloud_node"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _rclpy_session():
+    if not rclpy.ok():
+        rclpy.init()
+    yield
+    if rclpy.ok():
+        rclpy.shutdown()
 
 
 def _make_cloud(stamp_msg, frame_id: str, points):
@@ -102,7 +111,6 @@ def test_rgbd_node_robustness_lifecycle():
         text=True,
     )
 
-    rclpy.init()
     node = rclpy.create_node("e082e_test_harness")
     obs_msgs = []
     clr_msgs = []
@@ -115,8 +123,9 @@ def test_rgbd_node_robustness_lifecycle():
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
-        in_pub = node.create_publisher(PointCloud2, f"{ns}/points_in", qos_profile_sensor_data)
+        in_pub = node.create_publisher(PointCloud2, f"{ns}/points_in", qos_rel)
         tf_pub = node.create_publisher(TFMessage, "/tf_static", qos_tf)
+        tf_dyn_pub = node.create_publisher(TFMessage, "/tf", 10)
         obs_sub = node.create_subscription(PointCloud2, f"{ns}/obstacles_out", obs_msgs.append, qos_rel)
         clr_sub = node.create_subscription(PointCloud2, f"{ns}/clearing_out", clr_msgs.append, qos_rel)
         diag_sub = node.create_subscription(DiagnosticArray, f"{ns}/diagnostics", diag_msgs.append, 10)
@@ -125,15 +134,18 @@ def test_rgbd_node_robustness_lifecycle():
             end = time.time() + timeout
             while time.time() < end and not pred():
                 rclpy.spin_once(node, timeout_sec=0.02)
+            if not pred():
+                print("LIFECYCLE DEBUG DIAGS:", [s.message for d in diag_msgs for s in d.status],
+                      "OBS:", len(obs_msgs), "CLR:", len(clr_msgs))
             assert pred()
 
-        # Wait for full pub/sub discovery, then publish static TF so node's listener receives it
+        # Wait for full pub/sub discovery and first watchdog diagnostic (proves DDS graph is live)
         spin_until(
             lambda: in_pub.get_subscription_count() > 0
             and obs_sub.get_publisher_count() > 0
             and clr_sub.get_publisher_count() > 0
             and diag_sub.get_publisher_count() > 0
-            and tf_pub.get_subscription_count() > 0,
+            and len(diag_msgs) >= 1,
             timeout=5.0,
         )
 
@@ -149,7 +161,8 @@ def test_rgbd_node_robustness_lifecycle():
         tf_msg.transform.rotation.z = -0.5
         tf_msg.transform.rotation.w = 0.5
         tf_pub.publish(TFMessage(transforms=[tf_msg]))
-        t_tf = time.time() + 0.1
+        tf_dyn_pub.publish(TFMessage(transforms=[tf_msg]))
+        t_tf = time.time() + 0.15
         while time.time() < t_tf:
             rclpy.spin_once(node, timeout_sec=0.02)
 
@@ -222,8 +235,6 @@ def test_rgbd_node_robustness_lifecycle():
         )
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
         proc.terminate()
         try:
             proc.wait(timeout=3.0)
@@ -257,8 +268,6 @@ def test_rgbd_node_depth_image_z16_mode():
         text=True,
     )
 
-    if not rclpy.ok():
-        rclpy.init()
     node = rclpy.create_node("e082f_z16_harness")
     obs_msgs = []
     clr_msgs = []
@@ -271,9 +280,10 @@ def test_rgbd_node_depth_image_z16_mode():
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
-        img_pub = node.create_publisher(Image, f"{ns}/depth_raw", qos_profile_sensor_data)
-        info_pub = node.create_publisher(CameraInfo, f"{ns}/camera_info", qos_profile_sensor_data)
+        img_pub = node.create_publisher(Image, f"{ns}/depth_raw", qos_rel)
+        info_pub = node.create_publisher(CameraInfo, f"{ns}/camera_info", qos_rel)
         tf_pub = node.create_publisher(TFMessage, "/tf_static", qos_tf)
+        tf_dyn_pub = node.create_publisher(TFMessage, "/tf", 10)
         obs_sub = node.create_subscription(PointCloud2, f"{ns}/obstacles_out", obs_msgs.append, qos_rel)
         clr_sub = node.create_subscription(PointCloud2, f"{ns}/clearing_out", clr_msgs.append, qos_rel)
         diag_sub = node.create_subscription(DiagnosticArray, f"{ns}/diagnostics", diag_msgs.append, 10)
@@ -282,6 +292,9 @@ def test_rgbd_node_depth_image_z16_mode():
             end = time.time() + timeout
             while time.time() < end and not pred():
                 rclpy.spin_once(node, timeout_sec=0.02)
+            if not pred():
+                print("DEBUG DIAGS:", [s.message for d in diag_msgs for s in d.status],
+                      "OBS:", len(obs_msgs), "CLR:", len(clr_msgs))
             assert pred()
 
         spin_until(
@@ -290,7 +303,7 @@ def test_rgbd_node_depth_image_z16_mode():
             and obs_sub.get_publisher_count() > 0
             and clr_sub.get_publisher_count() > 0
             and diag_sub.get_publisher_count() > 0
-            and tf_pub.get_subscription_count() > 0,
+            and len(diag_msgs) >= 1,
             timeout=5.0,
         )
 
@@ -333,6 +346,8 @@ def test_rgbd_node_depth_image_z16_mode():
 
         def publish_depth():
             stamp = node.get_clock().now().to_msg()
+            tf_msg.header.stamp = stamp
+            tf_dyn_pub.publish(TFMessage(transforms=[tf_msg]))
             info.header.stamp = stamp
             info.header.frame_id = "z16_cam_optical"
             img = Image()
@@ -345,9 +360,12 @@ def test_rgbd_node_depth_image_z16_mode():
             img.step = w * 2
             img.data = bytes(buf)
             info_pub.publish(info)
+            t_wait_info = time.time() + 0.03
+            while time.time() < t_wait_info:
+                rclpy.spin_once(node, timeout_sec=0.01)
             img_pub.publish(img)
 
-        t_tf = time.time() + 0.1
+        t_tf = time.time() + 0.25
         while time.time() < t_tf:
             rclpy.spin_once(node, timeout_sec=0.02)
 
@@ -370,8 +388,6 @@ def test_rgbd_node_depth_image_z16_mode():
         assert all(0.028 <= p[2] <= 0.32 for p in pts)
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
         proc.terminate()
         try:
             proc.wait(timeout=3.0)

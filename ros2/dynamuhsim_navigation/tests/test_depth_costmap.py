@@ -42,6 +42,10 @@ def test_depth_voxel_costmap_yaml_fusion_split():
     cfg = yaml.safe_load((NAV_ROOT / "config/depth_voxel_costmap.yaml").read_text())
     p = cfg["local_costmap"]["local_costmap"]["ros__parameters"]
     assert p["plugins"] == ["obstacle_layer", "voxel_layer", "inflation_layer"]
+    assert 0.1825 <= p["inflation_layer"]["inflation_radius"] <= 0.20
+    assert p["inflation_layer"]["cost_scaling_factor"] >= 10.0
+    g_inf = cfg["global_costmap"]["global_costmap"]["ros__parameters"]["inflation_layer"]
+    assert 0.1825 <= g_inf["inflation_radius"] <= 0.20
     vl = p["voxel_layer"]
     assert vl["plugin"] == "nav2_costmap_2d::VoxelLayer"
     assert vl["combination_method"] == 1

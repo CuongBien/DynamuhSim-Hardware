@@ -5,11 +5,21 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _validate_adaptive_mode(context):
+    mode = LaunchConfiguration("adaptive_odom_mode").perform(context)
+    use_ekf = LaunchConfiguration("use_ekf").perform(context).lower() == "true"
+    use_vo = LaunchConfiguration("use_visual_odom").perform(context).lower() == "true"
+    if mode == "active" and (not use_ekf or use_vo):
+        raise ValueError("adaptive_odom_mode:=active requires use_ekf:=true and use_visual_odom:=false")
+    return []
 
 
 def generate_launch_description():
@@ -48,6 +58,14 @@ def generate_launch_description():
     use_agent_arg = DeclareLaunchArgument("use_agent", default_value="false")
     use_ekf_arg = DeclareLaunchArgument("use_ekf", default_value="true")
     use_odom_arg = DeclareLaunchArgument("use_odom", default_value="true")
+    adaptive_arg = DeclareLaunchArgument(
+        "adaptive_odom_mode", default_value="shadow", choices=["off", "shadow", "active"],
+        description="Shadow observes Wheel/IMU EKF. Active gives the supervisor sole odometry TF.",
+    )
+    adaptive_params_arg = DeclareLaunchArgument(
+        "adaptive_params_file", default_value=os.path.join(bringup_share, "config", "adaptive_online.yaml"),
+        description="Online matcher and supervisor timing/health parameters.",
+    )
     agent_port_arg = DeclareLaunchArgument("agent_port", default_value="/dev/dynamuhsim_base")
     agent_baud_arg = DeclareLaunchArgument("agent_baud", default_value="115200")
     rviz_arg = DeclareLaunchArgument("rviz", default_value="false")
@@ -176,6 +194,37 @@ def generate_launch_description():
         scoped=True,
     )
 
+    adaptive_active = PythonExpression(["'", LaunchConfiguration("adaptive_odom_mode"), "' == 'active'"])
+    use_adaptive = PythonExpression([
+        "(", use_baseline_ekf, ") and '", LaunchConfiguration("adaptive_odom_mode"), "' != 'off'"
+    ])
+    ekf_topic = PythonExpression(["'/odometry/ekf' if ", adaptive_active, " else '/odometry/filtered'"])
+
+    adaptive_frontend = Node(
+        package="dynamuhsim_bringup",
+        executable="adaptive_odometry_node.py",
+        condition=IfCondition(use_adaptive),
+        parameters=[LaunchConfiguration("adaptive_params_file"), {
+            "online": True, "mode": "d1", "scan_topic": "/scan", "prior_topic": ekf_topic,
+            "odom_frame": "adaptive_odom", "prior_frame": "odom",
+            "publish_tf": False, "publish_slam_scan": False,
+        }],
+        additional_env={"OPENBLAS_NUM_THREADS": "1"},
+        output="screen",
+    )
+    odometry_supervisor = Node(
+        package="dynamuhsim_bringup",
+        executable="odometry_supervisor_node.py",
+        condition=IfCondition(use_adaptive),
+        parameters=[LaunchConfiguration("adaptive_params_file"), {
+            "mode": LaunchConfiguration("adaptive_odom_mode"), "ekf_topic": ekf_topic,
+            "output_topic": "/odometry/filtered", "adaptive_frame": "adaptive_odom",
+            "odom_frame": "odom", "base_frame": "base_footprint",
+        }],
+        additional_env={"OPENBLAS_NUM_THREADS": "1"},
+        output="screen",
+    )
+
     mecanum_odom_node = Node(
         package="dynamuhsim_bringup",
         executable="mecanum_odom_node.py",
@@ -193,7 +242,10 @@ def generate_launch_description():
         executable="ekf_node",
         name="ekf_filter_node",
         condition=IfCondition(use_baseline_ekf),
-        parameters=[ekf_file],
+        parameters=[ekf_file, {"publish_tf": ParameterValue(
+            PythonExpression(["not ", adaptive_active]), value_type=bool,
+        )}],
+        remappings=[("odometry/filtered", ekf_topic)],
         output="screen",
     )
 
@@ -225,6 +277,9 @@ def generate_launch_description():
         use_agent_arg,
         use_ekf_arg,
         use_odom_arg,
+        adaptive_arg,
+        adaptive_params_arg,
+        OpaqueFunction(function=_validate_adaptive_mode),
         agent_port_arg,
         agent_baud_arg,
         rviz_arg,
@@ -238,5 +293,7 @@ def generate_launch_description():
         mecanum_odom_node,
         ekf_node,
         ekf_vo_node,
+        adaptive_frontend,
+        odometry_supervisor,
         rviz_node,
     ])

@@ -3,6 +3,10 @@ local_costmap:
   local_costmap:
     ros__parameters:
       plugins: ["obstacle_layer", "voxel_layer", "inflation_layer"]
+      footprint_padding: 0.010
+      inflation_layer:
+        cost_scaling_factor: 18.0
+        inflation_radius: 0.185
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -40,6 +44,14 @@ local_costmap:
           raytrace_max_range: 6.0
           raytrace_min_range: 0.18
           observation_persistence: 0.0
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      footprint_padding: 0.010
+      inflation_layer:
+        cost_scaling_factor: 18.0
+        inflation_radius: 0.185
 
 collision_monitor:
   ros__parameters:

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """E07.3A VO Quality Gate: filter unreliable /visual/odom frames before EKF."""
 
+import json
 import math
+from pathlib import Path
+import time
 from collections import deque
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from nav_msgs.msg import Odometry
+from rclpy.clock import Clock, ClockType
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rtabmap_msgs.msg import OdomInfo
@@ -45,6 +50,22 @@ class VoQualityGateNode(Node):
         self.declare_parameter("min_twist_cov_x", 0.003)
         self.declare_parameter("min_twist_cov_y", 0.03)
         self.declare_parameter("min_twist_cov_yaw", 0.05)
+        self.declare_parameter("offline_reorder", False)
+        self.declare_parameter("offline_reorder_sec", 0.16)
+        self.declare_parameter("offline_max_wall_wait_sec", 0.70)
+        self.declare_parameter("offline_output_dir", "")
+        self.offline_reorder = self.get_parameter("offline_reorder").value
+        self.offline_window_ns = int(self.get_parameter("offline_reorder_sec").value * 1e9)
+        self.offline_wait_ns = int(self.get_parameter("offline_max_wall_wait_sec").value * 1e9)
+        self.offline_events = {}
+        self.offline_last_stamp = 0
+        self.imu_latest_stamp = 0
+        self.offline_latency_ms = []
+        self.offline_reasons = {}
+        self.offline_status = None
+        if self.offline_reorder:
+            self.offline_status = self.create_publisher(DiagnosticArray, "/visual/replay_frame_status", 60)
+            self.create_timer(0.02, self._offline_drain, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
         self.expected_frame_id = str(self.get_parameter("expected_frame_id").value).strip()
         self.expected_child_frame_id = str(self.get_parameter("expected_child_frame_id").value).strip()
@@ -74,7 +95,8 @@ class VoQualityGateNode(Node):
 
         self.pending_odom: dict[int, Odometry] = {}
         self.pending_info: dict[int, OdomInfo] = {}
-        self.recent_order: deque[int] = deque()
+        # Store (arrival_wall_ns, stamp_ns) so delayed stamps are not evicted before /odom_info arrives
+        self.recent_order: deque[tuple[int, int]] = deque()
         self.imu_buffer: deque[tuple[int, float]] = deque(maxlen=200)
 
         self.last_valid_stamp_ns: int | None = None
@@ -132,6 +154,7 @@ class VoQualityGateNode(Node):
         if st_ns <= 0:
             st_ns = self.get_clock().now().nanoseconds
         self.imu_buffer.append((st_ns, wz))
+        self.imu_latest_stamp = max(self.imu_latest_stamp, st_ns)
 
     def _imu_wz_near(self, vo_stamp_ns: int) -> float | None:
         if not self.imu_buffer:
@@ -146,10 +169,10 @@ class VoQualityGateNode(Node):
             return abs(nearest_wz)
         return None
 
-    def _prune_caches(self, now_ns: int) -> None:
-        cutoff = now_ns - 500_000_000
-        while self.recent_order and self.recent_order[0] < cutoff:
-            old_ns = self.recent_order.popleft()
+    def _prune_caches(self, arrival_wall_ns: int) -> None:
+        cutoff = arrival_wall_ns - 500_000_000
+        while self.recent_order and self.recent_order[0][0] < cutoff:
+            _arr_ns, old_ns = self.recent_order.popleft()
             if old_ns in self.pending_odom and self.require_info:
                 self.pending_odom.pop(old_ns, None)
                 self.counts["rejected_no_info"] += 1
@@ -158,6 +181,9 @@ class VoQualityGateNode(Node):
     def _on_odom(self, msg: Odometry) -> None:
         self.counts["total_vo_frames"] += 1
         st_ns = stamp_to_ns(msg.header.stamp)
+        if self.offline_reorder:
+            self._offline_store(st_ns, odom=msg)
+            return
         if not self.require_info:
             self._evaluate(msg, None)
             return
@@ -165,11 +191,15 @@ class VoQualityGateNode(Node):
         if info is not None:
             self._evaluate(msg, info)
         else:
+            now_wall_ns = time.monotonic_ns()
             self.pending_odom[st_ns] = msg
-            self.recent_order.append(st_ns)
-            self._prune_caches(self.get_clock().now().nanoseconds)
+            self.recent_order.append((now_wall_ns, st_ns))
+            self._prune_caches(now_wall_ns)
 
     def _on_info(self, msg: OdomInfo) -> None:
+        if self.offline_reorder:
+            self._offline_store(stamp_to_ns(msg.header.stamp), info=msg)
+            return
         if msg.lost:
             self.good_streak = 0
             self.need_warmup = True
@@ -182,9 +212,60 @@ class VoQualityGateNode(Node):
             if not msg.lost:
                 self._evaluate(odom, msg)
         elif not msg.lost:
+            now_wall_ns = time.monotonic_ns()
             self.pending_info[st_ns] = msg
-            self.recent_order.append(st_ns)
-            self._prune_caches(self.get_clock().now().nanoseconds)
+            self.recent_order.append((now_wall_ns, st_ns))
+            self._prune_caches(now_wall_ns)
+
+    def _offline_store(self, stamp: int, *, odom=None, info=None) -> None:
+        if stamp <= self.offline_last_stamp:
+            if odom is not None:
+                self.counts["rejected_stale"] += 1
+            return
+        arrived, old_odom, old_info = self.offline_events.get(stamp, (time.monotonic_ns(), None, None))
+        self.offline_events[stamp] = (
+            arrived, odom if odom is not None else old_odom, info if info is not None else old_info,
+        )
+        self._offline_drain()
+
+    def _offline_drain(self) -> None:
+        while self.offline_events:
+            st_ns = min(self.offline_events)
+            arrival, odom, info = self.offline_events[st_ns]
+            complete = (info is not None and info.lost) or (
+                odom is not None and (info is not None or not self.require_info)
+            )
+            if time.monotonic_ns() - arrival < self.offline_wait_ns:
+                if not complete or (self.require_imu and self.imu_latest_stamp < st_ns + self.offline_window_ns):
+                    break
+            del self.offline_events[st_ns]
+            self.offline_last_stamp = st_ns
+            if info is not None and info.lost:
+                self.good_streak = 0
+                self.need_warmup = True
+                self.last_inliers = 0
+                self.counts["rejected_lost"] += 1
+                self._set_state(False, "INFO_LOST")
+            elif not complete:
+                self.good_streak = 0
+                self.need_warmup = True
+                self.counts["rejected_no_info"] += 1
+                self._set_state(False, "INCOMPLETE_VO_PAIR")
+            else:
+                self._evaluate(odom, info)
+            clock = self.get_clock().now().nanoseconds
+            if clock > 0:
+                self.offline_latency_ms.append((clock - st_ns) / 1e6)
+            reason = self.last_reason
+            self.offline_reasons[reason] = self.offline_reasons.get(reason, 0) + 1
+            arr = DiagnosticArray()
+            arr.header = (odom if odom is not None else info).header
+            status = DiagnosticStatus()
+            status.name = "vo_replay_frame"
+            status.level = DiagnosticStatus.OK if self.last_gate_ok else DiagnosticStatus.WARN
+            status.message = reason
+            arr.status.append(status)
+            self.offline_status.publish(arr)
 
     def _set_state(self, ok: bool, reason: str) -> None:
         if self.last_gate_ok != ok or (not ok and self.last_reason != reason):
@@ -234,7 +315,9 @@ class VoQualityGateNode(Node):
             self._set_state(False, "NON_MONOTONIC_STAMP")
             return
         age_ns = now_ns - st_ns
-        if age_ns > self.max_age_ns or age_ns < -100_000_000:
+        # In offline mode, wait time is managed by the event buffer. A delayed
+        # result still belongs to the original capture time.
+        if not self.offline_reorder and (age_ns > self.max_age_ns or age_ns < -100_000_000):
             self.good_streak = 0
             self.need_warmup = True
             self.counts["rejected_stale"] += 1
@@ -321,8 +404,9 @@ class VoQualityGateNode(Node):
         out_msg.twist = msg.twist
         tcov = list(out_msg.twist.covariance)
         if self.twist_cov_scale != 1.0:
-            for idx in (0, 7, 14, 21, 28, 35):
-                tcov[idx] *= self.twist_cov_scale
+            indices = range(36) if self.offline_reorder else range(0, 36, 7)
+            for i in indices:
+                tcov[i] *= self.twist_cov_scale
         tcov[0] = max(tcov[0], self.min_twist_cov_x)
         tcov[7] = max(tcov[7], self.min_twist_cov_y)
         tcov[35] = max(tcov[35], self.min_twist_cov_yaw)
@@ -352,8 +436,25 @@ class VoQualityGateNode(Node):
         self.pub_status.publish(arr)
 
     def _on_timer(self) -> None:
-        self._prune_caches(self.get_clock().now().nanoseconds)
+        self._prune_caches(time.monotonic_ns())
         self._publish_status()
+
+
+    def close(self) -> None:
+        output_dir = self.get_parameter("offline_output_dir").value
+        if not self.offline_reorder or not output_dir:
+            return
+        values = sorted(self.offline_latency_ms)
+        result = {
+            **self.counts,
+            "frame_status_counts": self.offline_reasons,
+            "latency_ms": {key: values[int((len(values) - 1) * q)]
+                           for key, q in (("p50", .5), ("p95", .95), ("max", 1.0))} if values else None,
+            "pending_at_shutdown": len(self.offline_events),
+        }
+        path = Path(output_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "vo_replay_stats.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
 def main() -> None:
@@ -361,12 +462,12 @@ def main() -> None:
     node = VoQualityGateNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        node.close()
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
