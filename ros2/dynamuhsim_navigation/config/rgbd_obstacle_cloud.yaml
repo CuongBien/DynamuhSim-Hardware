@@ -10,7 +10,7 @@ rgbd_obstacle_cloud_node:
     diagnostics_topic: "/diagnostics"
     target_frame: "base_footprint"
 
-    max_rate_hz: 15.0
+    max_rate_hz: 10.0
     tf_timeout_sec: 0.05
 
     # Sensor depth window + voxel downsampling

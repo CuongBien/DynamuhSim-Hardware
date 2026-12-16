@@ -212,7 +212,7 @@ sensor_msgs__msg__Imu imuMessage{};
 sensor_msgs__msg__JointState jointMessage{};
 diagnostic_msgs__msg__DiagnosticArray diagMessage{};
 diagnostic_msgs__msg__DiagnosticStatus diagStatus{};
-constexpr size_t KV_COUNT=15;
+constexpr size_t KV_COUNT=18;
 diagnostic_msgs__msg__KeyValue kv[KV_COUNT]{};
 char kvKeys[KV_COUNT][32]{},kvValues[KV_COUNT][96]{};
 char imuFrame[]="imu_link",jointFrame[]="",diagFrame[]="",diagName[]="dynamuhsim_base",hardwareId[]="esp32-s3";
@@ -255,7 +255,8 @@ void prepareMessages() {
   diagStatus.values.data=kv;diagStatus.values.size=diagStatus.values.capacity=KV_COUNT;
   const char *keys[KV_COUNT]={"agent_connected","motor_enabled","stop_reason","calibration",
     "time_sync","imu_initialized","imu_status","imu_sample_seq","imu_age_ms","encoder_available",
-    "applied_pwm_FL","applied_pwm_FR","applied_pwm_RL","applied_pwm_RR","transport"};
+    "applied_pwm_FL","applied_pwm_FR","applied_pwm_RL","applied_pwm_RR","transport",
+    "imu_startup","imu_first_sample_ms","imu_i2c_detail"};
   for (size_t i=0;i<KV_COUNT;++i) {
     std::snprintf(kvKeys[i],sizeof(kvKeys[i]),"%s",keys[i]);
     bind(kv[i].key,kvKeys[i],sizeof(kvKeys[i]));
@@ -404,6 +405,16 @@ bool publishDiagnostics() {
   }
   for (size_t i=0;i<4;++i) value(10+i,"%d",pwm[i]);
   value(14,"%s",MicroRosConfig::USE_UART0?"Serial0_USB_UART":"Serial_NATIVE_HWCDC");
+  const auto &boot=sample.startup;
+  value(15,"n=%lu sda=%d scl=%d probe=%d/%d id=%d/%d begin=%d cfg=%d first=%s",
+        static_cast<unsigned long>(boot.attempt),boot.sda,boot.scl,boot.probeCodes[0],boot.probeCodes[1],
+        boot.identities[0],boot.identities[1],boot.beginCode,boot.settleCode,
+        boot.firstFailure?boot.firstFailure:"none");
+  value(16,"%lld",sample.hasSample?static_cast<long long>(boot.firstSampleMs):-1LL);
+  value(17,"bank=%d/%d ptr=%d/%d rx=%d/%d read=%s code=%d",
+        boot.bankCodes[0],boot.bankCodes[1],boot.pointerCodes[0],boot.pointerCodes[1],
+        boot.receivedBytes[0],boot.receivedBytes[1],
+        sample.lastReadFailureStage?sample.lastReadFailureStage:"none",sample.lastReadFailureCode);
   diagStatus.level=(calibrated && encCalibrated && sample.initialized && sample.valid)?0:1;
   std::snprintf(diagText,sizeof(diagText),"%s",reason);diagStatus.message.size=std::strlen(diagText);
   diagMessage.header.stamp={};

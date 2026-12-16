@@ -3,7 +3,7 @@
 #include "communication/types.h"
 
 namespace Drivers {
-// The Arduino loop is the sole I2C owner; network reads a copied snapshot.
+// The caller owns I2C in one task; consumers receive a copied snapshot.
 class ImuDriver {
  public:
   void begin();
@@ -11,14 +11,16 @@ class ImuDriver {
   Communication::ImuReading snapshot() const;
  private:
   bool beginBus();
+  bool busFailure(const char *status);
   bool configureFilter();
   bool startSixAxis();
   void probeImu();
-  void readFailure(ICM_20948_Status_e code);
+  void readFailure(const char *stage, int code);
   void recover(const char *reason);
   void logDiagnostics();
   ICM_20948_I2C imu;
-  bool wireStarted = false, busReady = false, imuInitialized = false, sampleValid = false;
+  Communication::ImuStartupDiagnostics startup;
+  bool wireNeedsEnd = false, busReady = false, imuInitialized = false, sampleValid = false;
   bool hasSample = false, magValid = false, magAvailable = false, errorLogged = false;
   bool settling = false;
   bool identityKnown = false, readError = false, failurePending = false;
@@ -30,6 +32,8 @@ class ImuDriver {
   uint32_t lastDiagnostic = 0, updates = 0, previousUpdate = 0, maxUpdateGap = 0;
   bool diagnosticLogged = false;
   int readCode = 0;
+  const char *lastReadFailureStage = nullptr;
+  int lastReadFailureCode = -1;
   const char *readStatus = "INITIALIZING";
   float readings[9] = {};
 };

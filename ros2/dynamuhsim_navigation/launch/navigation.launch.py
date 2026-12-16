@@ -19,6 +19,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
+from dynamuhsim_control.ros_node import load_control_owner_config
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -298,11 +299,13 @@ def generate_launch_description():
         output="screen",
     )
 
+    control_owner_defaults = load_control_owner_config(os.path.join(nav_share, "config", "control_owner.yaml"))
+
     cmd_vel_bridge = Node(
         package="dynamuhsim_navigation",
         executable="cmd_vel_bridge_node.py",
         condition=UnlessCondition(LaunchConfiguration("external_command_owner")),
-        parameters=[{
+        parameters=[control_owner_defaults, {
             "in_topic": "/cmd_vel_mux",
             "out_topic": "/dynamuhsim/cmd_vel",
             "allow_strafe": LaunchConfiguration("allow_strafe"),
@@ -313,17 +316,6 @@ def generate_launch_description():
             "traversability.odom_topic": PythonExpression([
                 "'/odometry/filtered' if ", use_wheel_ekf, " else '/odom'",
             ]),
-            "max_vx": 0.22,
-            "min_vx_active": 0.08,
-            "vx_deadband": 0.04,
-            "max_vy": 0.15,
-            "min_vy_active": 0.10,
-            "vy_deadband": 0.04,
-            "max_wz": 1.5,
-            "min_wz_active": 0.45,
-            "wz_deadband": 0.10,
-            "preserve_curvature": True,
-            "command_timeout_s": 0.50,
         }],
         output="screen",
     )

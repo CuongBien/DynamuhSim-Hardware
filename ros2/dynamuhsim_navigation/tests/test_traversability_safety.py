@@ -7,7 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dynamuhsim_control.arbiter import ZERO  # noqa: E402
 from dynamuhsim_control.traversability_safety import (  # noqa: E402
-    GroundGrid, GroundMemory, Pose, TraversabilityPolicy, safe_collision_reply,
+    GroundGrid, GroundMemory, Pose, TraversabilityPolicy,
+    clamp_collision_reply, compatible_motion, safe_collision_reply, valid_odom_covariance,
 )
 
 
@@ -124,3 +125,30 @@ def test_ground_memory_preserves_hazards_and_expires_old_floor():
     mem.update(second, 14.0, 2.5)
     mem.clear()
     assert len(mem.traversable) == 0
+
+
+def test_odom_covariance_allows_accumulated_position_drift_but_rejects_bad_twist():
+    pose_cov = [0.0] * 36
+    twist_cov = [0.0] * 36
+    pose_cov[0], pose_cov[7], pose_cov[35] = 168.25, 1017.58, 18.80
+    twist_cov[0], twist_cov[7], twist_cov[35] = 0.0032, 0.0049, 0.0010
+    assert valid_odom_covariance(pose_cov, twist_cov)
+    bad_twist = list(twist_cov)
+    bad_twist[7] = 1000.0
+    assert not valid_odom_covariance(pose_cov, bad_twist)
+    bad_pose = list(pose_cov)
+    bad_pose[0] = float("nan")
+    assert not valid_odom_covariance(bad_pose, twist_cov)
+
+
+def test_compatible_motion_allows_small_steering_zero_crossing_but_rejects_reversals():
+    assert compatible_motion((0.08, 0.0, 0.0001), (0.08, 0.0, -0.070))
+    assert not compatible_motion((0.08, 0.0, 0.10), (0.08, 0.0, -0.10))
+    assert not compatible_motion((0.08, 0.0, 0.0), (-0.08, 0.0, 0.0))
+
+
+def test_clamp_collision_reply_handles_safe_to_caution_without_zero_drop():
+    assert clamp_collision_reply((0.0, 0.0, 1.05), (0.0, 0.0, 1.50)) == (0.0, 0.0, 1.05)
+    assert clamp_collision_reply((0.0, 0.0, 1.05), (0.0, 0.0, 0.80)) == (0.0, 0.0, 0.80)
+    assert clamp_collision_reply(ZERO, (0.0, 0.0, 1.50)) == ZERO
+    assert clamp_collision_reply((0.0, 0.0, 1.05), (0.20, 0.0, 0.0)) == ZERO

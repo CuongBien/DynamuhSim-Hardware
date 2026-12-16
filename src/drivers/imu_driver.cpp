@@ -6,15 +6,27 @@
 
 namespace Drivers {
 bool ImuDriver::beginBus() {
-  if (wireStarted) {
-    Wire.end();
-    wireStarted = false;
+  ++startup.attempt;
+  startup.probeCodes.fill(-1);
+  startup.bankCodes.fill(-1);
+  startup.pointerCodes.fill(-1);
+  startup.receivedBytes.fill(-1);
+  startup.identities.fill(-1);
+  startup.beginCode = startup.settleCode = -1;
+  startup.sda = startup.scl = -1;
+  if (wireNeedsEnd) {
+    // Wire can still have an initialized HAL bus when end() fails.
+    // Retry teardown before touching its pins or asking begin() to reopen it.
+    if (!Wire.end()) return busFailure("I2C_END_FAIL");
+    wireNeedsEnd = false;
   }
   // Release a wedged ICM-20948 holding SDA low after reset or I2C timeout.
   pinMode(Config::SDA_PIN, INPUT_PULLUP);
   pinMode(Config::SCL_PIN, INPUT_PULLUP);
   delayMicroseconds(10);
-  if (digitalRead(Config::SDA_PIN) == LOW) {
+  startup.sda = digitalRead(Config::SDA_PIN);
+  startup.scl = digitalRead(Config::SCL_PIN);
+  if (startup.sda == LOW) {
     for (int pulse = 0; pulse < 9 && digitalRead(Config::SDA_PIN) == LOW; ++pulse) {
       pinMode(Config::SCL_PIN, OUTPUT);
       digitalWrite(Config::SCL_PIN, LOW);
@@ -30,16 +42,25 @@ bool ImuDriver::beginBus() {
     pinMode(Config::SDA_PIN, INPUT_PULLUP);
     delayMicroseconds(5);
   }
-  const bool ready = Wire.begin(Config::SDA_PIN, Config::SCL_PIN);
-  wireStarted = ready;
-  Wire.setClock(Config::I2C_HZ);
+  // A failed begin can leave the HAL bus open after partial initialization.
+  wireNeedsEnd = true;
+  if (!Wire.begin(Config::SDA_PIN, Config::SCL_PIN, Config::I2C_HZ))
+    return busFailure("I2C_BEGIN_FAIL");
   Wire.setTimeOut(Config::I2C_TIMEOUT_MS);
-  if (!ready && (!errorLogged || uint32_t(millis() - lastErrorLog) >= Config::IMU_ERROR_LOG_MS)) {
+  return true;
+}
+
+bool ImuDriver::busFailure(const char *status) {
+  readStatus = status;
+  if (!startup.firstFailure) startup.firstFailure = readStatus;
+  readError = true;
+  readCode = int(ICM_20948_Stat_Err);
+  if (!errorLogged || uint32_t(millis() - lastErrorLog) >= Config::IMU_ERROR_LOG_MS) {
     errorLogged = true;
     lastErrorLog = millis();
-    Serial.println("[IMU][ERROR] ESP32 I2C bus initialization failed");
+    Serial.printf("[IMU][ERROR] ESP32 I2C bus initialization: %s\n", status);
   }
-  return ready;
+  return false;
 }
 void ImuDriver::begin() {
   busReady = beginBus(); // Explicit SDA16/SCL17 before scan or SparkFun begin.
@@ -72,6 +93,9 @@ Communication::ImuReading ImuDriver::snapshot() const {
   sample.magValid = magValid;
   sample.lastUpdate = lastSample;
   sample.lastMag = lastMag;
+  sample.startup = startup;
+  sample.lastReadFailureStage = lastReadFailureStage;
+  sample.lastReadFailureCode = lastReadFailureCode;
   for (size_t i = 0; i < 9; ++i) sample.axes[i] = readings[i];
   return sample;
 }
@@ -110,15 +134,18 @@ void ImuDriver::probeImu() {
   identityKnown = failurePending = false;
   readStatus = "INITIALIZING";
   imuAddress = 0;
-  const char *failReason = "UNAVAILABLE";
+  const char *probeFailure = "PROBE_NACK_ADDR";
+  const char *identityFailure = nullptr;
   for (uint8_t address : {0x68, 0x69}) {
+    const size_t index = address - 0x68;
     Wire.beginTransmission(address);
     const uint8_t busStatus = Wire.endTransmission();
+    startup.probeCodes[index] = busStatus;
     if (busStatus != 0) {
-      if (busStatus == 5) failReason = "PROBE_TIMEOUT";
-      else if (busStatus == 4) failReason = "PROBE_BUS_ERR";
-      else if (busStatus == 2) failReason = "PROBE_NACK_ADDR";
-      else failReason = "PROBE_ERR";
+      // An address failure must not mask a later stage reached at the other address.
+      if (busStatus == 5) probeFailure = "PROBE_TIMEOUT";
+      else if (busStatus == 4) probeFailure = "PROBE_BUS_ERR";
+      else if (busStatus != 2) probeFailure = "PROBE_ERR";
       if (logErrors) Serial.printf("[IMU][WARN] I2C address=0x%02X probe_error=%u (SDA=%u SCL=%u)\n",
                     address, busStatus, Config::SDA_PIN, Config::SCL_PIN);
       continue;
@@ -128,16 +155,22 @@ void ImuDriver::probeImu() {
     // Raw bank access ends here; begin invalidates the library's bank cache.
     Wire.beginTransmission(address);
     Wire.write(uint8_t(0x7F)); Wire.write(uint8_t(0));
-    if (Wire.endTransmission(true) != 0) { failReason = "BANK0_TX_ERR"; continue; }
+    const auto bankStatus = Wire.endTransmission(true);
+    startup.bankCodes[index] = bankStatus;
+    if (bankStatus != 0) { identityFailure = "BANK0_TX_ERR"; continue; }
     Wire.beginTransmission(address); Wire.write(uint8_t(0));
-    const auto pointerStatus = Wire.endTransmission(true);
+    // On ESP32, this queues a repeated start; requestFrom executes both phases.
+    const auto pointerStatus = Wire.endTransmission(false);
+    startup.pointerCodes[index] = pointerStatus;
+    if (pointerStatus != 0) { identityFailure = "WHOAMI_TX_ERR"; continue; }
     const size_t received = Wire.requestFrom(address, size_t(1), true);
+    startup.receivedBytes[index] = static_cast<int>(received);
     const int identity = Wire.available() ? Wire.read() : -1;
     while (Wire.available()) Wire.read();
-    if (pointerStatus != 0) { failReason = "WHOAMI_TX_ERR"; continue; }
-    if (received != 1) { failReason = "WHOAMI_RX_ERR"; continue; }
+    if (received != 1 || identity < 0) { identityFailure = "WHOAMI_RX_ERR"; continue; }
+    startup.identities[index] = identity;
     if (identity != 0xEA) {
-      failReason = "WHOAMI_BAD_ID";
+      identityFailure = "WHOAMI_BAD_ID";
       if (logErrors) Serial.printf("[IMU][WARN] addr=0x%02X WHO_AM_I unavailable/invalid tx=%u bytes=%u id=%d\n",
                                   address, pointerStatus, unsigned(received), identity);
       continue;
@@ -146,6 +179,7 @@ void ImuDriver::probeImu() {
     identityKnown = true;
     startupStatus = imu.begin(Wire, address == 0x69); // AD0 bit, not full address.
     readCode = int(startupStatus);
+    startup.beginCode = readCode;
     if (logErrors) Serial.printf("[IMU][INFO] addr=0x%02X verified WHO_AM_I=0xEA begin_status=%d; settling 250 ms\n",
                                 address, int(startupStatus));
     settling = true;
@@ -153,7 +187,8 @@ void ImuDriver::probeImu() {
     return;
   }
   busReady = false;
-  readStatus = failReason;
+  readStatus = identityFailure ? identityFailure : probeFailure;
+  if (!startup.firstFailure) startup.firstFailure = readStatus;
   readError = true;
   readCode = int(ICM_20948_Stat_Err); // No valid identity; not a measured Wire error.
   if (logErrors) Serial.println("[IMU][ERROR] ICM-20948 unavailable; retry every 2 s, error log every 10 s");
@@ -176,6 +211,7 @@ void ImuDriver::update() {
     imuInitialized = identified && (magAvailable || startSixAxis()) && configureFilter();
     readStatus = imuInitialized ? "WAITING_SAMPLE" : (identified ? "SETTLE_CFG_FAIL" : "SETTLE_NO_ID");
     readCode = int(imu.status);
+    startup.settleCode = readCode;
     readError = !imuInitialized;
     lastProbe = millis();
     if (imuInitialized) {
@@ -183,6 +219,7 @@ void ImuDriver::update() {
       Serial.printf("[IMU][INFO] addr=0x%02X begin_status=%d six_axis_configured=true magnetometer=%s; waiting for fresh sample\n",
                     imuAddress, int(startupStatus), magAvailable ? "available" : "unavailable");
     } else {
+      if (!startup.firstFailure) startup.firstFailure = readStatus;
       busReady = false;
       if (!errorLogged || uint32_t(millis() - lastErrorLog) >= Config::IMU_ERROR_LOG_MS) {
         errorLogged = true; lastErrorLog = millis();
@@ -203,10 +240,10 @@ void ImuDriver::update() {
   // SparkFun NoData means either DRDY=0 or a short I2C transaction. Read the
   // same register through its bound callback; setBank keeps the cache coherent.
   const auto bankStatus = imu.setBank(0);
-  if (bankStatus != ICM_20948_Stat_Ok) { readFailure(bankStatus); return; }
+  if (bankStatus != ICM_20948_Stat_Ok) { readFailure("bank", bankStatus); return; }
   uint8_t ready = 0;
   const auto readyStatus = imu._serif.read(AGB0_REG_INT_STATUS_1, &ready, 1, imu._serif.user);
-  if (readyStatus != ICM_20948_Stat_Ok) { readFailure(readyStatus); return; }
+  if (readyStatus != ICM_20948_Stat_Ok) { readFailure("ready", readyStatus); return; }
   if (!(ready & 1)) {
     readStatus = "NO_NEW_DATA"; readCode = 0;
     failurePending = readError = false;
@@ -216,19 +253,20 @@ void ImuDriver::update() {
     return; // Keep last good axes, timestamp and counter. Snapshot applies stale.
   }
   imu.getAGMT();
-  if (imu.status != ICM_20948_Stat_Ok) { readFailure(imu.status); return; }
+  if (imu.status != ICM_20948_Stat_Ok) { readFailure("agmt", imu.status); return; }
   constexpr float MG_TO_MS2 = 9.80665f / 1000.0f;
   const std::array<float, 6> next = {imu.accX() * MG_TO_MS2, imu.accY() * MG_TO_MS2,
                                    imu.accZ() * MG_TO_MS2, imu.gyrX(), imu.gyrY(), imu.gyrZ()};
   for (float axis : next) {
     if (!std::isfinite(axis)) {
-      readFailure(ICM_20948_Stat_Err);
+      readFailure("axes", -1);
       readStatus = "INVALID_SAMPLE";
       return;
     }
   }
   for (size_t i = 0; i < next.size(); ++i) readings[i] = next[i];
   lastSample = millis();
+  if (!hasSample) startup.firstSampleMs = lastSample;
   ++sampleSeq;
   readStatus = "OK"; readCode = 0;
   failurePending = readError = false;
@@ -245,8 +283,10 @@ void ImuDriver::update() {
   }
 }
 
-void ImuDriver::readFailure(ICM_20948_Status_e code) {
-  readStatus = "I2C_ERROR"; readCode = int(code); readError = true;
+void ImuDriver::readFailure(const char *stage, int code) {
+  lastReadFailureStage = stage;
+  lastReadFailureCode = code;
+  readStatus = "I2C_ERROR"; readCode = code; readError = true;
   if (!failurePending) { firstFailure = millis(); failurePending = true; }
   if (uint32_t(millis()-firstFailure) >= 600U) recover("BUS_ERROR_TIMEOUT");
 }

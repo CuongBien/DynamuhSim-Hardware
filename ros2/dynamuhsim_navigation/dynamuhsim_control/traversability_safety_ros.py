@@ -14,7 +14,7 @@ from sensor_msgs.msg import LaserScan
 from .arbiter import ZERO
 from .traversability_safety import (
     GroundGrid, GroundMemory, Pose, TraversabilityPolicy,
-    compatible_motion, safe_collision_reply,
+    clamp_collision_reply, compatible_motion, safe_collision_reply, valid_odom_covariance,
 )
 
 
@@ -167,16 +167,16 @@ class TraversabilitySupervisor:
         if not _fresh(now, stamp, self.odom_timeout) or (self.odom and stamp <= self.odom[-1].stamp <= now):
             return
         velocity = message.twist.twist
-        covariance = (*message.pose.covariance, *message.twist.covariance)
-        if message.header.frame_id != self.odom_frame or message.child_frame_id != self.base or not all(
-            isfinite(covariance[i]) and 0. <= covariance[i] < 1000. for i in (0, 7, 35, 36, 43, 71)
+        if (
+            message.header.frame_id != self.odom_frame or message.child_frame_id != self.base
+            or not valid_odom_covariance(message.pose.covariance, message.twist.covariance)
         ):
             self._clear_odometry()
             return
         try:
             pose = _pose(message.pose.pose)
             twist = velocity.linear.x, velocity.linear.y, velocity.angular.z
-            if not all(isfinite(value) for value in twist) or hypot(*twist[:2]) > 1. or abs(twist[2]) > 3.:
+            if not all(isfinite(value) for value in twist) or hypot(*twist[:2]) > 1.5 or abs(twist[2]) > 6.0:
                 raise ValueError("Invalid odometry twist")
         except ValueError:
             self._clear_odometry()
@@ -186,8 +186,8 @@ class TraversabilitySupervisor:
             dt = _age(stamp, previous.stamp)
             p = previous.pose
             if (
-                not 0. < dt <= self.odom_timeout or hypot(pose.x - p.x, pose.y - p.y) > 0.08 + dt
-                or abs(remainder(pose.yaw - p.yaw, 2 * pi)) > 0.20 + 3 * dt
+                not 0. < dt <= self.odom_timeout or hypot(pose.x - p.x, pose.y - p.y) > 0.15 + 1.5 * dt
+                or abs(remainder(pose.yaw - p.yaw, 2 * pi)) > 0.25 + 6.0 * dt
             ):
                 self._clear_odometry()
         self.odom.append(Odom(stamp, monotonic(), pose, twist))
@@ -382,7 +382,7 @@ class TraversabilitySupervisor:
             self.last_request = None
             self.last_accepted = None
             return False
-        refresh_s = min(0.15, self.monitor_timeout * 0.45)
+        refresh_s = min(0.08, self.monitor_timeout * 0.25)
         inflight = self.last_request
         same_inflight = (
             inflight is not None
@@ -402,6 +402,12 @@ class TraversabilitySupervisor:
             self.pending[now] = req
             self.last_request = req
             self.pre_pub.publish(command)
+        if (
+            recent_reply and self.last_accepted[0] == generation
+            and safe_collision_reply(self.last_accepted[2], limited)
+            and not safe_collision_reply(limited, self.last_accepted[2])
+        ):
+            self.last_accepted = (generation, self.last_accepted[1], limited)
         return (
             recent_reply and self.last_accepted[0] == generation
             and (
@@ -426,9 +432,9 @@ class TraversabilitySupervisor:
             try:
                 reply = _axes(response.twist)
                 _, current_limit = self.evaluate(request.original)
-                if safe_collision_reply(request.limited, reply) and safe_collision_reply(current_limit, reply):
-                    output = reply
+                if safe_collision_reply(request.limited, reply):
+                    output = clamp_collision_reply(current_limit, reply)
             except ValueError:
                 pass
         forwarded = self.on_output(request, output)
-        self.last_accepted = (request.generation, request.sent, output) if valid and forwarded else None
+        self.last_accepted = (request.generation, monotonic(), output) if valid and forwarded else None

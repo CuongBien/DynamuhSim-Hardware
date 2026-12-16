@@ -6,9 +6,21 @@
 web mặc định vẫn là `esp32-s3-devkitc-1`. Không có hai nguồn lệnh đồng thời.
 Không upload hoặc chạy motor trong quá trình tạo bản tích hợp này.
 
-Chưa truy cập Jetson, chưa xác nhận ROS_DISTRO, model module ESP32-S3 hoặc cổng
-USB thực tế. `jazzy` là lựa chọn build tạm theo lịch sử project, không phải bằng
-chứng Jetson đã cài Jazzy. Phải dùng distro Client/Agent khớp với máy thật.
+### Đường truyền IMU đã kiểm tra trên Jetson
+
+Jetson `10.145.89.12` chạy ROS 2 Jazzy. Đường truyền hiện tại là ICM-20948 qua
+I²C (`SDA=GPIO16`, `SCL=GPIO17`, 100 kHz) tới ESP32-S3, rồi qua USB-UART ở
+115200 baud tới micro-ROS Agent trên Jetson. Agent mở `/dev/dynamuhsim_base`,
+trỏ đến `/dev/ttyACM0` tại thời điểm kiểm tra. IP `10.145.89.12` là địa chỉ mạng
+của Jetson. Firmware USB không cần cấu hình IP đích.
+
+Ngày 14/12/2026, Jetson nhận `/dynamuhsim/diagnostics` với `agent_connected=true`
+và `time_sync=synced`. Firmware đang chạy báo `imu_initialized=false`,
+`imu_status=PROBE_NACK_ADDR` và `imu_sample_seq=0`. Topic `/dynamuhsim/imu/data_raw`
+có publisher nhưng không có mẫu trong lúc kiểm tra. Bản standalone v3 từng đọc
+được accel/gyro ở `0x69`. Nếu lỗi lặp lại, kiểm tra nguồn, GND chung và dây
+SDA/SCL tại breakout. Sau khi kiểm tra kết nối vật lý, theo dõi `imu_sample_seq`
+tăng và xác nhận có mẫu IMU mới bằng các lệnh ROS ở dưới.
 
 Giữ platform `espressif32@8.0.0`, Arduino core đang có 3.3.12, SparkFun 1.3.2.
 Dependency micro_ros_platformio ghim SHA
@@ -200,7 +212,7 @@ ros2 topic list -t
 ros2 topic info /dynamuhsim/cmd_vel --verbose
 ros2 topic echo /dynamuhsim/diagnostics --qos-reliability best_effort
 ros2 topic echo /dynamuhsim/imu/data_raw --qos-reliability best_effort
-ros2 topic hz /dynamuhsim/imu/data_raw --qos-reliability best_effort
+ros2 topic hz /dynamuhsim/imu/data_raw
 ```
 
 CLI ROS từng distro có thể khác option của `topic hz`; kiểm tra `ros2 topic hz --help`
@@ -209,6 +221,96 @@ request reliable không tương thích publisher best_effort. Command publisher 
 có thể kết nối best_effort subscriber nhưng không tạo bảo đảm reliable ở ESP32.
 Giữ đúng một publisher điều khiển (hoặc một mux đã kiểm tra trên Jetson); không
 chạy song song Nav2/teleop thử nghiệm vào cùng topic khi chưa phân quyền nguồn lệnh.
+
+## PBL6: xử lý IMU mất phản hồi sau khi cấp nguồn
+
+### Dấu hiệu và kết quả đã ghi
+
+Trên PBL6, Agent và encoder có thể hoạt động trong lúc IMU chưa khởi tạo.
+Ở lượt bật nguội thành công ngày 15/12/2026, ESP32 ghi mẫu đầu tiên sau
+`1496 ms`, Jetson nhận 1.000 mẫu trong 60 giây và bridge báo `LIVE`.
+Ở lượt lỗi cùng bản firmware, `imu_status=PROBE_NACK_ADDR`, bộ đếm
+mẫu là `0` và cả hai địa chỉ trả mã Wire `2`. Lỗi xuất hiện trước khi xác
+nhận `WHO_AM_I`. Hiện tượng chưa được xác nhận là đã khắc phục ổn định.
+
+Bản chẩn đoán đã xác minh trên flash là environment `esp32s3_microros`,
+SHA-256 `70e61d444e4fef61fd479cce8fab0dae1c3f0df44eae93a1659beefdc9aa668f`.
+Hãy ghi lại SHA-256 của image thực tế nếu thay bản. Diagnostics IMU được
+gửi trong `/dynamuhsim/diagnostics` khoảng một lần mỗi giây qua micro-ROS.
+
+| Trường | Cách đọc |
+|---|---|
+| `imu_startup` | `n` là số lượt mở bus. `sda/scl` là mức đọc tại GPIO trước phục hồi bus. `probe` và `id` lần lượt ứng với `0x68/0x69`. Probe `0` là ACK, `2` là nhóm NACK theo ánh xạ Wire ESP32. `id=234` là `0xEA`. `begin/cfg` là mã SparkFun lúc bắt đầu và sau khi ổn định. `-1` nghĩa là chưa có kết quả ở bước đó. `first` giữ lỗi khởi tạo đầu tiên đã ghi trong lần boot. |
+| `imu_first_sample_ms` | Thời điểm mẫu hợp lệ đầu tiên tính từ boot ESP32. Giá trị `-1` nghĩa là chưa có mẫu. Thời gian này có thể khác thời gian Jetson thấy mẫu đầu tiên do Agent cần kết nối lại. |
+| `imu_i2c_detail` | Có trên bản build sửa phục hồi Wire. `bank/ptr/rx` là mã gửi chọn bank, mã chuẩn bị repeated START và số byte Wire báo nhận, theo thứ tự `0x68/0x69`. `-1` nghĩa là chưa thực hiện. `ptr=0` chỉ xác nhận Wire đã chuẩn bị giao dịch. `read/code` giữ pha và mã lỗi đọc mẫu gần nhất kể từ boot, kể cả sau khi hồi phục. `read=axes code=-1` là mẫu có giá trị không hữu hạn, chưa có mã lỗi từ thư viện. |
+
+Bản build sửa phục hồi Wire phân biệt `I2C_BEGIN_FAIL` và `I2C_END_FAIL`.
+Nếu teardown thất bại, lần thử kế tiếp làm lại teardown trước khi cấu hình
+chân hoặc mở bus. Nhịp thử lại vẫn là 2 giây.
+
+### Xử lý theo kết quả trên robot
+
+1. **Giữ Manual khóa và ngắt nguồn công suất động cơ.** Nếu đang thấy lỗi và
+   có dụng cụ, ghi VCC–GND tại breakout và dạng sóng SDA/SCL trước khi reset
+   hoặc đổi dây. Nếu chưa có dụng cụ, tắt mọi nguồn tới ESP32 và IMU rồi
+   kiểm tra, cắm chắc lại VCC, GND chung, SDA GPIO16 và SCL GPIO17 đúng chỗ
+   hiện tại. Ghi rõ USB có thể cấp nguồn cho ESP32 hay không. Đối chiếu sơ
+   đồ breakout trước khi đổi điện áp, jumper hoặc chân. [Sơ đồ robot](../DynamuhSim_Tang1_SoDoNoiChan.md) · [Datasheet ICM-20948](https://www.invensense.tdk.com/en-us/products/9-axis/icm-20948)
+2. **Phân biệt nguồn, đường bus và khởi tạo.** Đo ngay tại breakout khi cấp
+   nguồn, gồm VCC so với GND của breakout và SDA/SCL trong các lượt dò
+   `0x68`, `0x69`. Mức nghỉ cao do ESP32 đọc được chưa xác nhận điện áp
+   hay đường dây phía module. [Đặc tả I²C của NXP](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
+
+   | Quan sát | Việc tiếp theo |
+   |---|---|
+   | VCC thiếu, sụt hoặc lên không ổn định | Sửa nguồn, giắc nguồn hoặc GND. Đo lại tại breakout sau khi sửa. |
+   | Xung có ở ESP32 nhưng không tới breakout, hoặc đường bị giữ thấp | Kiểm tra dây, giắc, mức logic và pull-up theo sơ đồ module. |
+   | Xung tới breakout, nguồn đúng nhưng cả hai địa chỉ thiếu ACK | Đối chiếu cấu hình I²C và AD0 theo đúng model. Thử chéo một breakout tương thích đã biết hoạt động, giữ firmware và bộ dây để so sánh. |
+   | Có ACK nhưng không đọc được `WHO_AM_I=0xEA` | Lưu giao dịch chọn bank 0 và đọc `WHO_AM_I`, rồi đối chiếu với trạng thái `WHOAMI_*` trước khi sửa driver. |
+   | `WHO_AM_I=0xEA` nhưng không khởi tạo | Dùng `begin/cfg` và trạng thái `SETTLE_*` để khoanh vùng bước cấu hình. |
+
+   Log standalone lưu trong `imu_standalone.zip` có một lượt cả Wire lẫn I²C
+   phần mềm đều không nhận ACK, và một lượt khác đọc được ở `0x69`.
+   README đó ghi module thử không đưa chân nCS ra ngoài. Nếu module gắn
+   hiện tại đúng loại này, không thêm dây nCS theo sơ đồ tổng quát.
+
+3. **Chỉ thay một yếu tố mỗi lượt.** Ghi model breakout, đường cấp nguồn kể cả
+   USB, thay đổi cụ thể, kết quả dò và SHA-256 firmware. Nạp image khác khi
+   phép đo hoặc test hồi quy chỉ ra thay đổi firmware cần thiết và có xác
+   nhận nạp riêng. Không dùng thao tác RESET hoặc nạp lại làm bước bật máy thường ngày.
+
+### Xác nhận dùng được qua các lần bật nguội
+
+Giữ Jetson chạy để ghi nhận lần cấp nguồn lại cho ESP32 và IMU. Ngắt đủ các
+đường cấp cho cả hai thiết bị, kể cả USB nếu còn cấp nguồn. Xác nhận mất nguồn
+bằng VCC tại breakout về 0 V hoặc bằng sơ đồ đường cấp đã kiểm chứng. Khi cấp
+lại, để firmware tự chạy. Ghi riêng kết quả reset ESP32 nếu có, vì thao tác đó
+có thể giữ nguồn IMU.
+
+Sau mỗi lần cấp lại, mở hai terminal trên Jetson để kiểm tra. Mở bộ ghi
+diagnostics trước khi cấp nguồn khi cần ghi lại diễn tiến khởi tạo.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+ros2 topic echo /dynamuhsim/diagnostics --qos-reliability best_effort
+```
+
+```bash
+source /opt/ros/jazzy/setup.bash
+timeout 70s ros2 topic hz /dynamuhsim/imu/data_raw
+```
+
+Ghi mỗi lượt theo mẫu dưới đây. Theo dõi ít nhất 60 giây **từ mẫu ROS đầu
+tiên** và kiểm tra bridge hoặc Web/App báo IMU `LIVE`.
+
+| Lượt | Cách xác nhận mất nguồn, trạng thái USB | `imu_first_sample_ms` | `imu_initialized` / `imu_status` | Sequence đầu → cuối | ROS liên tục ≥60 s và bridge `LIVE` |
+|---|---|---:|---|---|---|
+| 1–5 | | | | | |
+
+Chỉ xác nhận đã sửa ổn định sau **5 lượt bật nguội liên tiếp**, mỗi lượt
+`imu_initialized=true`, `imu_status=OK`, sequence tăng, Jetson có mẫu mới
+liên tục và bridge `LIVE`. Nếu một lượt lỗi, giữ trạng thái lỗi để đo theo
+bảng trên. Tiếp tục khóa Manual đến khi đạt đủ các điều kiện.
 
 ## Quy trình thử điều khiển có kiểm soát
 

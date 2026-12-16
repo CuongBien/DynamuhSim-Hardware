@@ -1,0 +1,22 @@
+# Canonical motor-shaping and traversability-safety parameters shared across
+# slam.launch.py, navigation.launch.py, and pbl6-web-bridge/jetson_bridge.
+control_owner:
+  ros__parameters:
+    max_vx: 0.88
+    min_vx_active: 0.08
+    vx_deadband: 0.02
+    max_vy: 0.88
+    min_vy_active: 0.35
+    vy_deadband: 0.02
+    max_wz: 4.40
+    min_wz_active: 1.20
+    wz_deadband: 0.05
+    preserve_curvature: true
+    command_timeout_s: 1.00
+    traversability.caution_scale: 0.85
+    traversability.floor_memory_timeout: 8.0
+    traversability.odom_timeout: 0.50
+    traversability.ground_timeout: 1.0
+    traversability.scan_timeout: 1.0
+    traversability.health_timeout: 3.0
+    traversability.monitor_timeout: 0.50

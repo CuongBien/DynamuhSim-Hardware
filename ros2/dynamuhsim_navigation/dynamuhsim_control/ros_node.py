@@ -5,6 +5,7 @@ Nav2 input remains /cmd_vel, requiring an explicit autonomous lease unless
 auto_authorize_nav:=true is opted into by a supervised local ROS launch.
 """
 import math
+from pathlib import Path
 import time
 import uuid
 
@@ -14,6 +15,29 @@ from geometry_msgs.msg import Twist
 from diagnostic_msgs.msg import DiagnosticArray
 from .arbiter import Arbiter, ZERO
 from .traversability_safety import compatible_motion
+
+
+def load_control_owner_config(config_path=None):
+    """Load shared control_owner ros__parameters from dynamuhsim_navigation/config/control_owner.yaml."""
+    import yaml
+
+    candidates = []
+    if config_path:
+        candidates.append(Path(config_path))
+    else:
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            candidates.append(Path(get_package_share_directory('dynamuhsim_navigation')) / 'config' / 'control_owner.yaml')
+        except Exception:
+            pass
+        candidates.append(Path(__file__).resolve().parents[1] / 'config' / 'control_owner.yaml')
+    for candidate in candidates:
+        if candidate.is_file():
+            data = yaml.safe_load(candidate.read_text(encoding='utf-8')) or {}
+            params = data.get('control_owner', {}).get('ros__parameters', {})
+            if isinstance(params, dict):
+                return dict(params)
+    return {}
 
 try:
     from nav2_msgs.msg import CollisionMonitorState
@@ -61,7 +85,7 @@ class CommandOwner(Node):
         self.forward_step_threshold = float(self.get_parameter('forward_step_threshold').value)
         self.command_timeout_s = max(0.05, float(self.get_parameter('command_timeout_s').value))
 
-        arbiter_timeout = min(0.25, max(0.05, self.command_timeout_s))
+        arbiter_timeout = min(1.0, max(0.05, self.command_timeout_s))
         self.policy = Arbiter(enabled=enabled, limits=limits, timeout=arbiter_timeout)
         self.out_topic = str(self.get_parameter('out_topic').value)
         self.in_topic = str(self.get_parameter('in_topic').value)
@@ -194,8 +218,9 @@ class CommandOwner(Node):
                 vy = math.copysign(target_vy, vy)
 
             if self.min_wz_active > 0.0 and vx == 0.0 and vy == 0.0:
+                min_wz = min(self.min_wz_active, 0.55) if self.policy.source == 'autonomous' else self.min_wz_active
                 if wz != 0.0 and abs(wz) >= self.wz_deadband:
-                    wz = math.copysign(min(max_wz, max(abs(wz), self.min_wz_active)), wz)
+                    wz = math.copysign(min(max_wz, max(abs(wz), min_wz)), wz)
                 else:
                     wz = 0.0
         elif vx == 0.0 and vy == 0.0 and abs(wz) < self.wz_deadband:
@@ -253,15 +278,18 @@ class CommandOwner(Node):
                     self.policy.input_at = max(self.policy.input_at, now)
             value = self.policy.output()
             shaped = self._shape_command(value) if ready else ZERO
-            if self.supervisor is not None:
-                waiting = self.supervisor.submit(shaped, self.policy.generation, ready and not conflict)
-                if self.pub is not None and not conflict:
+            gen = self.policy.generation
+        if self.supervisor is not None:
+            waiting = self.supervisor.submit(shaped, gen, ready and not conflict)
+            with self.policy.lock:
+                if self.pub is not None and not conflict and self.policy.generation == gen:
                     if not waiting:
                         self._publish_velocity(ZERO)
                     elif self.supervisor.last_accepted is not None:
                         self._publish_velocity(self.supervisor.last_accepted[2])
-                return
-            if self.pub is None or conflict:
+            return
+        with self.policy.lock:
+            if self.pub is None or conflict or self.policy.generation != gen:
                 return
             # Zero preserves the firmware WAITING_ZERO_CMD unlock without granting a lease.
             self._publish_velocity(shaped)

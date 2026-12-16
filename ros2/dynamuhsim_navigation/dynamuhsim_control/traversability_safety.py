@@ -194,6 +194,17 @@ def safe_collision_reply(request, reply):
     )
 
 
+def clamp_collision_reply(limit, reply):
+    """Keep the stricter speed along one cleared trajectory when SAFE/CAUTION scales change."""
+    if limit == ZERO or reply == ZERO:
+        return ZERO
+    if safe_collision_reply(limit, reply):
+        return reply
+    if safe_collision_reply(reply, limit):
+        return limit
+    return ZERO
+
+
 def compatible_motion(current, candidate, linear_tol=0.06, angular_tol=0.15):
     """Allow smooth controller twist updates in the same direction without mid-RTT zeroing."""
     if current == ZERO or candidate == ZERO:
@@ -201,12 +212,21 @@ def compatible_motion(current, candidate, linear_tol=0.06, angular_tol=0.15):
     tols = (linear_tol, linear_tol, angular_tol)
     zero_band = (0.02, 0.02, 0.05)
     same_side = all(
-        ((abs(curr) <= zb and abs(cand) <= zb) or cand * curr >= -1e-6)
+        (abs(curr) <= zb or abs(cand) <= zb or cand * curr >= -1e-6)
         and abs(cand) <= abs(curr) + tol
+        and abs(cand - curr) <= tol + zb
         for curr, cand, tol, zb in zip(current, candidate, tols, zero_band)
     )
     shared = any(curr * cand > 1e-9 for curr, cand in zip(current, candidate))
     return same_side and shared
+
+
+def valid_odom_covariance(pose_cov, twist_cov):
+    """Allow accumulated odom-frame pose variance while rejecting invalid twist uncertainty."""
+    return (
+        all(isfinite(pose_cov[i]) and pose_cov[i] >= 0. for i in (0, 7, 35))
+        and all(isfinite(twist_cov[i]) and 0. <= twist_cov[i] < 1000. for i in (0, 7, 35))
+    )
 
 
 class GroundMemory:

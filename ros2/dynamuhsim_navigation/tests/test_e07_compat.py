@@ -156,3 +156,17 @@ def test_deadband_shaping_and_collision_monitor_gate(monkeypatch):
         assert node.created[0].sent[-1] == (0.0, 0.0, 0.0)
     finally:
         sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+def test_shared_control_owner_config_loads_canonical_params(monkeypatch):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        cfg = mod.load_control_owner_config()
+        assert cfg["max_vx"] == 0.88
+        assert cfg["max_vy"] == 0.88
+        assert cfg["max_wz"] == 4.40
+        assert cfg["min_vy_active"] == 0.35
+        assert cfg["min_wz_active"] == 1.20
+        assert cfg["traversability.caution_scale"] == 0.85
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)

@@ -3,11 +3,14 @@
 enum ICM_20948_Status_e { ICM_20948_Stat_Ok=0, ICM_20948_Stat_Err=1, ICM_20948_Stat_NoData=6 };
 constexpr uint8_t ICM_20948_Internal_Acc=1, ICM_20948_Internal_Gyr=2;
 constexpr uint8_t ICM_20948_Sample_Mode_Continuous=0, gpm2=0, dps250=0;
+constexpr uint8_t acc_d23bw9_n34bw4=0, gyr_d11bw6_n17bw8=0;
+struct ICM_20948_dlpcfg_t { uint8_t a=0,g=0; };
 struct ICM_20948_fss_t { uint8_t a=0,g=0; };
 class ICM_20948_I2C {
  public:
   inline static bool ready=true, noMag=false;
   inline static unsigned beginCalls=0;
+  inline static ICM_20948_Status_e filterStatus=ICM_20948_Stat_Ok;
   inline static ICM_20948_Status_e transportStatus=ICM_20948_Stat_Ok,burstStatus=ICM_20948_Stat_Ok;
   ICM_20948_Status_e status=ICM_20948_Stat_Ok;
   struct { uint8_t magStat1=0,magStat2=0; } agmt;
@@ -32,6 +35,7 @@ class ICM_20948_I2C {
   ICM_20948_Status_e i2cMasterEnable(bool) { return ICM_20948_Stat_Ok; }
   ICM_20948_Status_e setSampleMode(uint8_t,uint8_t) { return ICM_20948_Stat_Ok; }
   ICM_20948_Status_e setFullScale(uint8_t,ICM_20948_fss_t) { return ICM_20948_Stat_Ok; }
+  ICM_20948_Status_e setDLPFcfg(uint8_t,ICM_20948_dlpcfg_t) { return status=filterStatus; }
   ICM_20948_Status_e enableDLPF(uint8_t,bool) { return ICM_20948_Stat_Ok; }
   void getAGMT() { status=burstStatus; }
   float accX() { return 0; } float accY() { return 0; } float accZ() { return 1000; }

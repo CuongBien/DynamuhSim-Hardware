@@ -65,6 +65,15 @@ def test_heartbeat_never_repeats_old_nonzero(policy):
     assert a.output()==ZERO and a.lease is None
 
 
+def test_zero_command_returns_to_idle_heartbeat_lease(policy):
+    a,clock=policy;token=a.claim('manual')
+    a.submit(token,1,(.05,0,0))
+    a.submit(token,2,ZERO)
+    clock.value+=.15;a.heartbeat(token,3)
+    clock.value+=.15;a.heartbeat(token,4)
+    assert a.output()==ZERO and a.lease==token and a.state=='MANUAL'
+
+
 def test_publisher_conflict_and_zero_unlock(policy):
     a,_=policy;token=a.claim('manual');a.submit(token,1,(.05,0,0))
     a.connectivity(True,conflict=True)

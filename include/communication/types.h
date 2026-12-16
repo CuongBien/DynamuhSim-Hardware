@@ -8,6 +8,19 @@ struct AcceptedCommand {
   Core::Motion motion = Core::Motion::STOP;
   uint64_t seq = 0;
 };
+struct ImuStartupDiagnostics {
+  uint32_t attempt = 0;
+  uint32_t firstSampleMs = 0;
+  // Per-attempt values. Address entries are ordered 0x68, 0x69; -1 means unavailable.
+  int sda = -1, scl = -1;
+  std::array<int, 2> probeCodes{{-1, -1}};
+  std::array<int, 2> bankCodes{{-1, -1}};
+  std::array<int, 2> pointerCodes{{-1, -1}};
+  std::array<int, 2> receivedBytes{{-1, -1}};
+  std::array<int, 2> identities{{-1, -1}};
+  int beginCode = -1, settleCode = -1;
+  const char *firstFailure = nullptr;
+};
 struct ImuReading {
   bool connected = false, valid = false, hasSample = false, magValid = false;
   bool initialized = false, readError = false;
@@ -15,6 +28,9 @@ struct ImuReading {
   const char *readStatus = "INITIALIZING";
   uint32_t lastUpdate = 0, lastMag = 0;
   std::array<float, 9> axes{};
+  ImuStartupDiagnostics startup{};
+  const char *lastReadFailureStage = nullptr;
+  int lastReadFailureCode = -1;
 };
 struct RobotSnapshot {
   ImuReading imu{};

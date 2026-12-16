@@ -17,7 +17,7 @@ def velocity(values, limits):
 
 class Arbiter:
     def __init__(self, enabled=False, limits=(.10, .10, .30), timeout=.20, clock=time.monotonic):
-        if not .05 <= timeout <= .25 or len(limits) != 3 or any(not math.isfinite(x) or x <= 0 for x in limits):
+        if not .05 <= timeout <= 1.0 or len(limits) != 3 or any(not math.isfinite(x) or x <= 0 for x in limits):
             raise ValueError('Invalid safety limits')
         self.lock = RLock()
         self.enabled, self.limits, self.timeout, self.clock = enabled, limits, timeout, clock
@@ -82,7 +82,8 @@ class Arbiter:
                 self._owner(token, seq)
                 if self.source != 'manual':
                     raise PermissionError('Autonomous owner rejects manual input')
-                self.command, self.input_at = value, self.clock()
+                self.command = value
+                self.input_at = None if value == ZERO else self.clock()
                 self.deadline = self.clock() + self.timeout
             except (ValueError, PermissionError):
                 self.stop('Rejected command')
