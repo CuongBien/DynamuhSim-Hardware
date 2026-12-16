@@ -1,0 +1,74 @@
+dynamic_perception_node:
+  ros__parameters:
+    scan_topic: "/scan"
+    odom_frame: "odom"
+    base_frame: "base_footprint"
+    laser_frame_override: ""
+    tracked_objects_topic: "/perception/tracked_objects"
+    markers_topic: "/perception/markers"
+    deskewed_scan_topic: "/perception/deskewed_scan"
+
+    min_publish_hits: 3
+    use_free_space_filter: true
+    max_tf_wait_s: 0.28
+    marker_velocity_horizon_s: 1.0
+    marker_min_arrow_speed_mps: 0.12
+
+    scan:
+      min_range_m: 0.15
+      max_range_m: 8.0
+      filter_self_hits: true
+      robot_half_length_m: 0.145
+      robot_half_width_m: 0.125
+      enable_deskew: true
+      # C1 with inverted=false reverses the angular bins before publishing.
+      reverse_beam_time: true
+
+    detector:
+      base_cluster_dist_m: 0.10
+      adaptive_range_coeff: 2.0
+      cluster_merge_dist_m: 0.16
+      person_merge_dist_m: 0.40
+      person_merge_max_part_diam_m: 0.26
+      min_cluster_points: 5
+      max_cluster_points: 250
+      min_object_diameter_m: 0.08
+      max_object_diameter_m: 0.80
+      filter_flat_walls: true
+      wall_min_length_m: 0.44
+      wall_max_thickness_m: 0.06
+      wall_max_rms_m: 0.015
+      detect_occlusion: true
+      occlusion_jump_m: 0.28
+      occlusion_beam_gap: 14
+      min_object_radius_m: 0.12
+      max_object_radius_m: 0.55
+      radius_padding_m: 0.04
+      meas_pos_std_base_m: 0.08
+      meas_pos_std_range_coeff: 0.015
+
+    tracker:
+      process_noise_accel_mps2: 2.0
+      init_pos_std_m: 0.15
+      init_vel_std_mps: 1.2
+      chi2_gate: 18.42
+      max_association_dist_m: 0.70
+      max_radius_diff_m: 0.45
+      confirm_hits: 3
+      max_missed_tentative: 1
+      max_missed_static: 3
+      max_missed_confirmed: 8
+      min_age_for_classification: 3
+      displacement_window_frames: 10
+      dynamic_speed_enter_mps: 0.14
+      dynamic_speed_exit_mps: 0.07
+      velocity_chi2_threshold: 2.5
+      min_dynamic_displacement_m: 0.10
+      static_position_tolerance_m: 0.06
+      max_unverified_motion_s: 0.55
+      dynamic_confirm_frames: 2
+      static_confirm_frames: 6
+      static_recover_frames: 6
+      radius_ema_alpha: 0.35
+      default_dt_s: 0.10
+      max_dt_s: 0.50
