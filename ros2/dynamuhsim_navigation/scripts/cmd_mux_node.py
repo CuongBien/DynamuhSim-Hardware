@@ -19,6 +19,7 @@ class CommandMuxNode(Node):
         self.declare_parameter("teleop_topic", "/cmd_vel")
         self.declare_parameter("teleop_alt_topic", "/cmd_vel_teleop")
         self.declare_parameter("nav_topic", "/cmd_vel_smoothed")
+        self.declare_parameter("accept_manual_topics", True)
         self.declare_parameter("out_topic", "/cmd_vel_mux")
         self.declare_parameter("rate_hz", 20.0)
         self.declare_parameter("web_timeout_s", 0.35)
@@ -52,9 +53,11 @@ class CommandMuxNode(Node):
             (str(self.get_parameter("teleop_alt_topic").value), "teleop"),
             (str(self.get_parameter("nav_topic").value), "nav2"),
         )
+        accept_manual_topics = self.get_parameter("accept_manual_topics").value
         for topic, source in topics:
             # BEST_EFFORT subscription receives from both RELIABLE and BEST_EFFORT publishers.
-            self.create_subscription(Twist, topic, lambda m, s=source: self._on_cmd(s, m), qos)
+            if source == "nav2" or accept_manual_topics:
+                self.create_subscription(Twist, topic, lambda m, s=source: self._on_cmd(s, m), qos)
 
         rate = max(5.0, float(self.get_parameter("rate_hz").value))
         self.create_timer(1.0 / rate, self._tick)

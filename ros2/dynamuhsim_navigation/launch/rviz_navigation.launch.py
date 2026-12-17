@@ -75,6 +75,7 @@ def _nav_nodes_setup(context, *args, **kwargs):
         condition=UnlessCondition(LaunchConfiguration("external_command_owner")),
         parameters=[*params, {
             "in_topic": collision_output,
+            "nav_collision_checked": True,
             "out_topic": LaunchConfiguration("motor_cmd_topic"),
             "enable_output": True,
             "auto_authorize_nav": True,

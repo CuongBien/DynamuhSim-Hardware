@@ -87,16 +87,17 @@ public:
         "/traversability/edge_evidence", 2);
     }
     cloud_sub_.reset();
+    auto sub_qos = rclcpp::QoS(rclcpp::KeepLast(5)).reliable();
     if (use_depth_image_) {
       depth_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
-        depth_info_topic_, rclcpp::SensorDataQoS(),
+        depth_info_topic_, sub_qos,
         std::bind(&RgbdObstacleCloudNode::onCameraInfo, this, std::placeholders::_1));
       depth_img_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
-        depth_image_topic_, rclcpp::SensorDataQoS(),
+        depth_image_topic_, sub_qos,
         std::bind(&RgbdObstacleCloudNode::onDepthImage, this, std::placeholders::_1));
     } else {
       cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-        input_topic_, rclcpp::SensorDataQoS(),
+        input_topic_, sub_qos,
         std::bind(&RgbdObstacleCloudNode::onCloud, this, std::placeholders::_1));
     }
 

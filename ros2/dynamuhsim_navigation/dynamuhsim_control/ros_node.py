@@ -70,11 +70,13 @@ class CommandOwner(Node):
         self.declare_parameter('command_timeout_s', 0.20)
         self.declare_parameter('publish_rate_hz', 20.0)
         self.declare_parameter('enable_traversability_supervisor', False)
+        self.declare_parameter('nav_collision_checked', False)
 
         enabled = bool(self.get_parameter('enable_output').value) if enable_output is None else enable_output
         limits = limits or tuple(float(self.get_parameter(n).value) for n in ('max_vx', 'max_vy', 'max_wz'))
         self.auto_authorize_nav = bool(self.get_parameter('auto_authorize_nav').value)
         self.allow_strafe = bool(self.get_parameter('allow_strafe').value)
+        self.nav_collision_checked = bool(self.get_parameter('nav_collision_checked').value)
         self.min_vx_active = float(self.get_parameter('min_vx_active').value)
         self.min_vy_active = float(self.get_parameter('min_vy_active').value)
         self.min_wz_active = float(self.get_parameter('min_wz_active').value)
@@ -163,6 +165,9 @@ class CommandOwner(Node):
         if self.waiting_zero:
             self.policy.autonomous(ZERO)
             return
+        if self.nav_collision_checked and not self.allow_strafe and msg.linear.y != 0.0:
+            self.policy.stop('Collision-checked command includes disabled strafe')
+            return
         vy = msg.linear.y if self.allow_strafe else 0.0
         cmd = (msg.linear.x, vy, msg.angular.z)
         if cmd == ZERO:
@@ -171,6 +176,9 @@ class CommandOwner(Node):
             return
         self._nav_raw_at = time.monotonic()
         self._ensure_auto_lease()
+        if self.nav_collision_checked and all(map(math.isfinite, cmd)):
+            scale = min(1.0 / max(1.0, abs(axis) / limit) for axis, limit in zip(cmd, self.policy.limits))
+            cmd = tuple(axis * scale for axis in cmd)
         self.policy.autonomous(cmd)
 
     def on_diag(self, msg):
@@ -277,7 +285,14 @@ class CommandOwner(Node):
                 if self.policy.input_at is not None:
                     self.policy.input_at = max(self.policy.input_at, now)
             value = self.policy.output()
-            shaped = self._shape_command(value) if ready else ZERO
+            shaped = ZERO
+            if ready:
+                if self.nav_collision_checked and self.policy.source == 'autonomous':
+                    # An upstream monitor already approved this velocity. Boosting here
+                    # could drive farther into the collision zone than it evaluated.
+                    shaped = value
+                else:
+                    shaped = self._shape_command(value)
             gen = self.policy.generation
         if self.supervisor is not None:
             waiting = self.supervisor.submit(shaped, gen, ready and not conflict)

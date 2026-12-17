@@ -83,49 +83,49 @@ def _nav2_bringup_setup(context, *args, **kwargs):
 
     wheel_ekf = LaunchConfiguration("odom_source").perform(context) in ("wheel_ekf", "adaptive")
     mask = LaunchConfiguration("keepout_mask", default="").perform(context)
-    cleanup = []
-    if use_depth or wheel_ekf or mask:
-        with open(params_path, "r", encoding="utf-8") as handle:
-            base_cfg = yaml.safe_load(handle) or {}
-        overlays = []
-        if use_depth:
-            overlays.append("depth_voxel_costmap.yaml")
-        if use_traversability:
-            overlays.append("traversability_costmap.yaml")
-        for filename in overlays:
-            overlay_path = os.path.join(nav_share, "config", filename)
-            with open(overlay_path, "r", encoding="utf-8") as handle:
-                base_cfg = _deep_merge(base_cfg, yaml.safe_load(handle) or {})
-        if wheel_ekf:
-            for node_name in ("controller_server", "bt_navigator", "velocity_smoother"):
-                params = base_cfg.setdefault(node_name, {}).setdefault("ros__parameters", {})
-                params["odom_topic"] = "/odometry/filtered"
-        if supervisor:
-            monitor = base_cfg.setdefault("collision_monitor", {}).setdefault("ros__parameters", {})
-            monitor.update(
-                enable_stamped_cmd_vel=True,
-                cmd_vel_in_topic="/traversability/velocity_limit",
-                cmd_vel_out_topic="/traversability/collision_checked",
-            )
-        if mask:
-            add_keepout_filters(base_cfg)
-        runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
-        directory = Path(runtime_config.name)
-        if mask and use_traversability:
-            mask = write_neutral_keepout_mask(mask, directory)
-        params_path = str(directory / "nav2.yaml")
-        Path(params_path).write_text(yaml.safe_dump(base_cfg, sort_keys=False), encoding="utf-8")
+    with open(params_path, "r", encoding="utf-8") as handle:
+        base_cfg = yaml.safe_load(handle) or {}
+    overlays = []
+    if use_depth:
+        overlays.append("depth_voxel_costmap.yaml")
+    if use_traversability:
+        overlays.append("traversability_costmap.yaml")
+    for filename in overlays:
+        overlay_path = os.path.join(nav_share, "config", filename)
+        with open(overlay_path, "r", encoding="utf-8") as handle:
+            base_cfg = _deep_merge(base_cfg, yaml.safe_load(handle) or {})
+    if wheel_ekf:
+        for node_name in ("controller_server", "bt_navigator", "velocity_smoother"):
+            params = base_cfg.setdefault(node_name, {}).setdefault("ros__parameters", {})
+            params["odom_topic"] = "/odometry/filtered"
+    monitor = base_cfg.setdefault("collision_monitor", {}).setdefault("ros__parameters", {})
+    if supervisor:
+        monitor.update(
+            enable_stamped_cmd_vel=True,
+            cmd_vel_in_topic="/traversability/velocity_limit",
+            cmd_vel_out_topic="/traversability/collision_checked",
+        )
+    else:
+        monitor.update(
+            enable_stamped_cmd_vel=False,
+            cmd_vel_in_topic="/cmd_vel_smoothed",
+            cmd_vel_out_topic="/cmd_vel_nav_checked",
+        )
+    if mask:
+        add_keepout_filters(base_cfg)
+    runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
+    directory = Path(runtime_config.name)
+    if mask and use_traversability:
+        mask = write_neutral_keepout_mask(mask, directory)
+    params_path = str(directory / "nav2.yaml")
+    Path(params_path).write_text(yaml.safe_dump(base_cfg, sort_keys=False), encoding="utf-8")
 
-        def remove_runtime_config(_context):
-            runtime_config.cleanup()
-            return []
-
-        cleanup.append(RegisterEventHandler(OnShutdown(
-            on_shutdown=[OpaqueFunction(function=remove_runtime_config)],
-        )))
+    def remove_runtime_config(_context):
+        runtime_config.cleanup()
+        return []
 
     return [
-        *cleanup,
+        RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=remove_runtime_config)])),
         *(_keepout_servers(mask) if mask else []),
         GroupAction(
             actions=[
@@ -292,8 +292,15 @@ def generate_launch_description():
         parameters=[{
             "website_topic": "/cmd_vel_web",
             "teleop_topic": "/cmd_vel",
+            "accept_manual_topics": ParameterValue(
+                PythonExpression(["'", LaunchConfiguration("external_command_owner"), "'.lower() != 'true'"]),
+                value_type=bool,
+            ),
             "teleop_alt_topic": "/cmd_vel_teleop",
-            "nav_topic": "/cmd_vel_smoothed",
+            "nav_topic": PythonExpression([
+                "'/cmd_vel_smoothed' if '", use_supervisor,
+                "'.lower() == 'true' else '/cmd_vel_nav_checked'",
+            ]),
             "out_topic": "/cmd_vel_mux",
         }],
         output="screen",
@@ -312,6 +319,9 @@ def generate_launch_description():
             "enable_output": LaunchConfiguration("enable_motor_output"),
             "auto_authorize_nav": ParameterValue(LaunchConfiguration("auto_authorize_nav"), value_type=bool),
             "enable_traversability_supervisor": ParameterValue(use_supervisor, value_type=bool),
+            "nav_collision_checked": ParameterValue(
+                PythonExpression(["'", use_supervisor, "'.lower() != 'true'"]), value_type=bool,
+            ),
             "traversability.strict": ParameterValue(LaunchConfiguration("traversability_strict"), value_type=bool),
             "traversability.odom_topic": PythonExpression([
                 "'/odometry/filtered' if ", use_wheel_ekf, " else '/odom'",

@@ -170,3 +170,33 @@ def test_shared_control_owner_config_loads_canonical_params(monkeypatch):
         assert cfg["traversability.caution_scale"] == 0.85
     finally:
         sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+def test_collision_checked_nav_command_is_never_boosted_or_deadbanded(monkeypatch):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True, limits=(0.22, 0.15, 1.5))
+        node.nav_collision_checked = True
+        node.auto_authorize_nav = True
+        node.min_vx_active = 0.25
+        node.vx_deadband = 0.04
+        node.discover()
+        node.on_diag(_diag("verified_pid_closed_loop"))
+        node.tick()
+
+        cmd = NS(linear=NS(x=0.038, y=0., z=0.), angular=NS(x=0., y=0., z=-0.07))
+        node.on_nav(cmd)
+        node.tick()
+        assert node.created[0].sent[-1] == (0.038, 0., -0.07)
+
+        cmd.linear.x, cmd.angular.z = 0.44, -0.30
+        node.on_nav(cmd)
+        node.tick()
+        assert node.created[0].sent[-1] == (0.22, 0., -0.15)
+
+        cmd.linear.x, cmd.angular.z = 0., 0.
+        node.on_nav(cmd)
+        node.tick()
+        assert node.created[0].sent[-1] == (0., 0., 0.)
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
