@@ -7,6 +7,8 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(std_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/HumanDetection.msg"
+  "msg/HumanDetectionArray.msg"
   "msg/TrackedObject.msg"
   "msg/TrackedObjectArray.msg"
   DEPENDENCIES geometry_msgs std_msgs

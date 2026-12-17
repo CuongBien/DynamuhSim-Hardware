@@ -41,6 +41,11 @@ def generate_launch_description():
     odom_frame_arg = DeclareLaunchArgument("odom_frame", default_value="odom")
     base_frame_arg = DeclareLaunchArgument("base_frame", default_value="base_footprint")
     sim_time_arg = DeclareLaunchArgument("use_sim_time", default_value="false")
+    use_human_arg = DeclareLaunchArgument("use_human_detector", default_value="true")
+    engine_arg = DeclareLaunchArgument(
+        "yolo_engine_path",
+        default_value=os.path.expanduser("~/.dynamuhsim/models/yolo26n_fp16.engine"),
+    )
     rviz_arg = DeclareLaunchArgument("rviz", default_value="false")
 
     perception_node = Node(
@@ -54,6 +59,24 @@ def generate_launch_description():
                 "scan_topic": LaunchConfiguration("scan_topic"),
                 "odom_frame": LaunchConfiguration("odom_frame"),
                 "base_frame": LaunchConfiguration("base_frame"),
+                "use_sim_time": ParameterValue(
+                    LaunchConfiguration("use_sim_time"), value_type=bool
+                ),
+            },
+        ],
+    )
+
+    human_detector_node = Node(
+        package="dynamuhsim_perception",
+        executable="human_detector_node",
+        name="human_detector_node",
+        condition=IfCondition(LaunchConfiguration("use_human_detector")),
+        output="screen",
+        parameters=[
+            LaunchConfiguration("params_file"),
+            {
+                "odom_frame": LaunchConfiguration("odom_frame"),
+                "engine_path": LaunchConfiguration("yolo_engine_path"),
                 "use_sim_time": ParameterValue(
                     LaunchConfiguration("use_sim_time"), value_type=bool
                 ),
@@ -81,7 +104,10 @@ def generate_launch_description():
         odom_frame_arg,
         base_frame_arg,
         sim_time_arg,
+        use_human_arg,
+        engine_arg,
         rviz_arg,
         perception_node,
+        human_detector_node,
         rviz_node,
     ])

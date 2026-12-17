@@ -72,3 +72,37 @@ dynamic_perception_node:
       radius_ema_alpha: 0.35
       default_dt_s: 0.10
       max_dt_s: 0.50
+
+human_detector_node:
+  ros__parameters:
+    color_topic: "/camera/camera/color/image_raw"
+    depth_topic: "/camera/camera/aligned_depth_to_color/image_raw"
+    camera_info_topic: "/camera/camera/color/camera_info"
+    odom_frame: "odom"
+    detections_topic: "/perception/human_detections"
+    markers_topic: "/perception/human_markers"
+    debug_image_topic: "/perception/human_debug_image"
+    engine_path: "~/.dynamuhsim/models/yolo26n_fp16.engine"
+    class_label: "person"
+    target_class_id: 0
+    conf_threshold: 0.45
+    nms_iou_threshold: 0.45
+    tf_timeout_s: 0.06
+    always_publish_debug_image: false
+    use_reliable_camera_qos: true
+    auto_enable_align_depth: true
+    camera_param_node: "/camera/camera"
+
+    depth:
+      roi_width_ratio: 0.45
+      roi_y_start_ratio: 0.18
+      roi_y_end_ratio: 0.68
+      sample_stride_px: 2
+      depth_scale_16u_to_m: 0.001
+      min_depth_m: 0.25
+      max_depth_m: 8.0
+      foreground_quantile: 0.20
+      foreground_band_m: 0.45
+      mad_sigma_scale: 2.5
+      min_band_half_width_m: 0.15
+      min_valid_samples: 12

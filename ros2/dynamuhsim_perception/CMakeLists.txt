@@ -8,6 +8,8 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(dynamuhsim_perception_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(message_filters REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -16,7 +18,11 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(visualization_msgs REQUIRED)
 
+find_library(NVINFER_LIB nvinfer REQUIRED)
+find_library(CUDART_LIB cudart HINTS /usr/local/cuda/lib64 REQUIRED)
+
 add_library(${PROJECT_NAME}_core STATIC
+  src/human_localizer.cpp
   src/scan_processor.cpp
   src/object_detector.cpp
   src/object_tracker.cpp
@@ -25,7 +31,9 @@ target_compile_features(${PROJECT_NAME}_core PUBLIC cxx_std_17)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
+  ${OpenCV_INCLUDE_DIRS}
 )
+target_link_libraries(${PROJECT_NAME}_core ${OpenCV_LIBS})
 
 add_executable(dynamic_perception_node
   src/dynamic_perception_node.cpp
@@ -44,10 +52,38 @@ ament_target_dependencies(dynamic_perception_node
   visualization_msgs
 )
 
+add_executable(human_detector_node
+  src/human_detector_node.cpp
+  src/yolo_trt_engine.cpp
+)
+target_compile_features(human_detector_node PRIVATE cxx_std_17)
+target_include_directories(human_detector_node PRIVATE /usr/local/cuda/include)
+target_link_libraries(human_detector_node
+  ${PROJECT_NAME}_core
+  ${NVINFER_LIB}
+  ${CUDART_LIB}
+)
+ament_target_dependencies(human_detector_node
+  dynamuhsim_perception_msgs
+  geometry_msgs
+  message_filters
+  rclcpp
+  sensor_msgs
+  std_msgs
+  tf2
+  tf2_geometry_msgs
+  tf2_ros
+  visualization_msgs
+)
+
 install(TARGETS ${PROJECT_NAME}_core
   ARCHIVE DESTINATION lib
 )
-install(TARGETS dynamic_perception_node
+install(TARGETS dynamic_perception_node human_detector_node
+  DESTINATION lib/${PROJECT_NAME}
+)
+install(PROGRAMS
+  scripts/build_yolo_trt_engine.sh
   DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY include/
@@ -60,6 +96,7 @@ install(DIRECTORY config launch rviz
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_dynamuhsim_perception
+    test/test_human_localizer.cpp
     test/test_scan_processor.cpp
     test/test_object_detector.cpp
     test/test_object_tracker.cpp

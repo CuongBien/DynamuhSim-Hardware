@@ -3,7 +3,7 @@
 <package format="3">
   <name>dynamuhsim_perception</name>
   <version>0.1.0</version>
-  <description>E09.1-E09.2 C++ LiDAR dynamic object detection and Kalman multi-object tracking.</description>
+  <description>E09.1-E09.3 C++ LiDAR dynamic object tracking and TensorRT RGB-D human detection.</description>
   <maintainer email="wina_robot@dynamuhsim.local">wina_robot</maintainer>
   <license>Apache-2.0</license>
 
@@ -11,6 +11,7 @@
 
   <depend>dynamuhsim_perception_msgs</depend>
   <depend>geometry_msgs</depend>
+  <depend>message_filters</depend>
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
