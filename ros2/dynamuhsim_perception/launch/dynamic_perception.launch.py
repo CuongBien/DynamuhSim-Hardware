@@ -42,6 +42,7 @@ def generate_launch_description():
     base_frame_arg = DeclareLaunchArgument("base_frame", default_value="base_footprint")
     sim_time_arg = DeclareLaunchArgument("use_sim_time", default_value="false")
     use_human_arg = DeclareLaunchArgument("use_human_detector", default_value="true")
+    use_fusion_arg = DeclareLaunchArgument("use_fusion", default_value="true")
     engine_arg = DeclareLaunchArgument(
         "yolo_engine_path",
         default_value=os.path.expanduser("~/.dynamuhsim/models/yolo26n_fp16.engine"),
@@ -96,6 +97,23 @@ def generate_launch_description():
         output="screen",
     )
 
+    sensor_fusion_node = Node(
+        package="dynamuhsim_perception",
+        executable="sensor_fusion_node",
+        name="sensor_fusion_node",
+        condition=IfCondition(LaunchConfiguration("use_fusion")),
+        output="screen",
+        parameters=[
+            LaunchConfiguration("params_file"),
+            {
+                "odom_frame": LaunchConfiguration("odom_frame"),
+                "use_sim_time": ParameterValue(
+                    LaunchConfiguration("use_sim_time"), value_type=bool
+                ),
+            },
+        ],
+    )
+
     return LaunchDescription([
         display_env,
         xauth_env,
@@ -105,9 +123,11 @@ def generate_launch_description():
         base_frame_arg,
         sim_time_arg,
         use_human_arg,
+        use_fusion_arg,
         engine_arg,
         rviz_arg,
         perception_node,
         human_detector_node,
+        sensor_fusion_node,
         rviz_node,
     ])

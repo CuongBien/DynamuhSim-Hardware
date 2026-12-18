@@ -106,3 +106,60 @@ human_detector_node:
       mad_sigma_scale: 2.5
       min_band_half_width_m: 0.15
       min_valid_samples: 12
+
+sensor_fusion_node:
+  ros__parameters:
+    tracked_objects_topic: "/perception/tracked_objects"
+    human_detections_topic: "/perception/human_detections"
+    fused_objects_topic: "/perception/fused_objects"
+    fused_markers_topic: "/perception/fused_markers"
+    odom_frame: "odom"
+
+    reorder_delay_s: 0.035
+    camera_horizontal_fov_rad: 1.15
+    tf_timeout_s: 0.02
+    marker_velocity_horizon_s: 1.0
+    marker_min_arrow_speed_mps: 0.12
+    publish_tentative: false
+
+    fusion:
+      process_noise_accel_mps2: 2.0
+      init_pos_std_m: 0.18
+      init_vel_std_mps: 1.2
+      max_dt_s: 1.50
+      max_out_of_order_s: 0.20
+      lidar_pos_std_floor_m: 0.05
+      camera_lateral_std_base_m: 0.03
+      camera_lateral_std_per_m: 0.015
+      camera_depth_std_base_m: 0.03
+      camera_depth_std_quad_coeff: 0.012
+      camera_min_depth_m: 0.25
+      camera_max_depth_m: 8.0
+      lidar_chi2_gate: 18.42
+      lidar_max_assoc_dist_m: 0.80
+      camera_chi2_gate: 18.42
+      camera_max_assoc_dist_m: 0.85
+      person_match_bonus: 1.5
+      enable_many_to_one: true
+      person_merge_radius_m: 0.58
+      max_person_span_m: 0.75
+      min_person_radius_m: 0.22
+      max_person_radius_m: 0.42
+      default_person_radius_m: 0.28
+      semantic_ema_alpha: 0.35
+      semantic_confirm_threshold: 0.45
+      semantic_demote_threshold: 0.25
+      camera_fov_decay_grace_s: 1.20
+      camera_fov_decay_rate_per_s: 0.28
+      camera_out_fov_decay_rate_per_s: 0.02
+      confirm_hits: 3
+      camera_confirm_hits: 2
+      source_active_timeout_s: 0.45
+      coasted_after_s: 0.25
+      max_missed_tentative_s: 0.40
+      max_missed_static_s: 0.65
+      max_missed_confirmed_s: 1.20
+      dynamic_speed_enter_mps: 0.14
+      dynamic_speed_exit_mps: 0.07
+      min_dynamic_displacement_m: 0.12
+      static_position_tolerance_m: 0.07
