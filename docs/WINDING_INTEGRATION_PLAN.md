@@ -56,7 +56,7 @@ controller_server (MPPI DiffDrive, 20 Hz) + SocialPredictionCritic + WindingCrit
 | `ros2/dynamuhsim_navigation/dynamuhsim_control/nav2_profile.py` (mới) | Dựng params Nav2 lúc chạy: overlay depth, traversability, omni, social; `critics` và topic local costmap theo `social_mode` |
 | `ros2/dynamuhsim_navigation/launch/navigation.launch.py` | Arg `drive_model` (`diff`, mặc định / `omni`), `social_mode` (`off`, mặc định / `social` / `winding_paper` / `winding`), `social_log_dir`. Khác `off` thì include `social.launch.py` |
 | `ros2/dynamuhsim_navigation/config/` | `nav2_mecanum.yaml` về DiffDrive; mới `nav2_omni.yaml`, `nav2_social.yaml` |
-| `start_winding_nav.sh` (mới) | Terminal 1 như README E09 + `social_mode` |
+| `start_winding_nav.sh` (mới) | Terminal 1 như README E09 + `social_mode`; `RVIZ=true` mở `rviz/winding_demo.rviz` |
 | `stop_robot.sh` | Dừng thêm các node của `dynamuhsim_social` |
 
 Với `social_mode:=off` và `drive_model:=diff` (mặc định), params Nav2 sinh ra giống hệt trước đây; có test khóa điều
@@ -123,6 +123,53 @@ colcon test --packages-select dynamuhsim_social_critic dynamuhsim_social && colc
 người.
 
 ---
+
+## 5b. Demo "micro-cue": xem critic đoán người sắp đi đâu
+
+`WindingCritic` phát thêm ba đầu ra (chỉ để quan sát, **không đổi chi phí**; tắt bằng
+`FollowPath.WindingCritic.publish_intent: false`):
+
+| Topic | Kiểu | Nội dung |
+|---|---|---|
+| `/social/intent_decision` | `std_msgs/String`, 5 Hz | `id=1 person->LEFT robot_pass=RIGHT sigma=+1 kappa=0.51 S=+0.51 (motion=… yaw=… commit=…)` |
+| `/social/intent_grid` | `nav_msgs/OccupancyGrid` (odom, 6x6 m, 5 cm) | thân người 100; vùng người sắp đi tới 40 + 60·κ; quỹ đạo CVM 50 |
+| `/social/intent_markers` | `MarkerArray` | mũi tên ý định của người (cam = sang trái, xanh dương = sang phải), mũi tên xanh lá = phía robot vượt, chữ `PASS RIGHT/LEFT` trên robot |
+
+"Trái/phải" tính theo hướng đi của robot. `sigma=+1`: người sang trái, robot vượt phải.
+
+```bash
+RVIZ=true ./start_winding_nav.sh winding          # mở rviz/winding_demo.rviz
+ros2 topic echo /social/intent_decision --field data
+```
+
+Cách đọc: robot phải **đang chạy** (đã có goal) thì tín hiệu chuyển động mới có (`min_rel_speed 0.15`).
+Bắt đầu với người cách khoảng 3 m (`active_radius 4.0`).
+
+**Độ nhạy với cú nhích 5 cm** (đo ngày 18/12 trên laptop):
+
+- gtest `test_intent_grid`: CVM người nhích 5 cm/s, robot 0.28 m/s, cách 2.5 m.
+  - Robot chọn đúng phía ngược lại, kappa > 0.5, và rollout DiffDrive rẽ về phía đó rẻ hơn.
+  - Chỉ xoay thân 10° (yaw từ leg tracker) cũng chọn đúng phía.
+  - Nhiễu ngược 2 cm/s không làm đổi phía.
+- Mô phỏng tracker + CVM thật, 40–60 lượt mỗi ô, nhích 5 cm trong 1 s:
+
+  | Nhiễu ngang E09 | Trễ nhận ra (trung vị / p90) | `|S|` khi người đứng yên, p95 | `S` sau khi nhích, p5 / p50 |
+  |---|---|---|---|
+  | 1 cm | 0.40 / 0.62 s | – | – |
+  | 2 cm | 0.40 / 0.80 s | 0.54 | 0.30 / 0.72 |
+  | 4 cm | – | 1.11 | −0.05 / 0.73 |
+
+  Từ 2 cm nhiễu trở lên, nhiễu và cú nhích 5 cm **chồng lên nhau**: critic có thể chọn trước một phía do nhiễu.
+  Trễ trên đổi phía (0.45) giúp cú nhích thật thường vẫn lật lại được, nhưng κ thấp.
+- Smoke end-to-end: `controller_server` thật, `social.launch.py`, E09 giả (nhiễu 1 cm), odom giả 0.28 m/s,
+  gửi `FollowPath`. Nhích trái kết thúc ở `robot_pass=RIGHT`, nhích phải ở `robot_pass=LEFT`. Nhưng trước cú nhích
+  đã có lúc chọn phía theo nhiễu, và κ chỉ khoảng 0.15–0.5.
+
+**Gợi ý để demo rõ ràng:**
+
+1. Đo nhiễu ngang thật của E09: người đứng yên cách 3 m, xem `/social/tracks`.
+2. Cú nhích nên kèm xoay thân rõ (leg tracker cho yaw), hoặc nhích 10–15 cm.
+3. Cho robot chạy trước rồi người mới ra hiệu.
 
 ## 6. Việc tiếp theo trên robot
 

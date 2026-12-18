@@ -1,5 +1,6 @@
 // Ported from AI4Robotics@62cee62:ros/social_mppi_critic/include/social_mppi_critic/winding_cost.hpp
-// Changes: package/namespace social_mppi_critic -> dynamuhsim_social_critic, messages -> dynamuhsim_perception_msgs.
+// Changes: package/namespace social_mppi_critic -> dynamuhsim_social_critic, messages -> dynamuhsim_perception_msgs;
+//          WindingIntent mang thêm vị trí người (hx, hy) cho bản đồ ý định / marker demo (không đổi chi phí).
 // Chi phí topo theo số vòng cuốn (winding number) cho MPPI: thuần C++, không phụ thuộc ROS, để unit test.
 //
 // Theo Mavrogiannis et al., "Winding Through: Crowd Navigation via Topological Invariance", RA-L 2023:
@@ -109,6 +110,7 @@ struct WindingIntent
   float score{0.0f};     // S trước trễ
   float motion{0.0f}, yaw{0.0f}, commit{0.0f};
   float lambda_past{0.0f};
+  float hx{0.0f}, hy{0.0f};  // vị trí người hiện tại (frame toàn cục), cho bản đồ ý định / marker
 };
 
 class WindingCostModel
@@ -194,6 +196,8 @@ public:
 
       WindingIntent in;
       in.id = h.id;
+      in.hx = h0x;
+      in.hy = h0y;
       {
         const float vx = hvx - rvx, vy = hvy - rvy;
         const float vr = std::hypot(vx, vy);

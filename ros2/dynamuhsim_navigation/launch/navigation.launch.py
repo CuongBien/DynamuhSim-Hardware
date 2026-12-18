@@ -200,6 +200,11 @@ def generate_launch_description():
         description="Explicitly authorize the local Nav2 command lease in a supervised run.",
     )
     rviz_arg = DeclareLaunchArgument("rviz", default_value="true")
+    rviz_config_arg = DeclareLaunchArgument(
+        "rviz_config",
+        default_value=rviz_config,
+        description="RViz config; rviz/winding_demo.rviz thêm intent grid + phía vượt của WindingCritic",
+    )
     drive_model_arg = DeclareLaunchArgument(
         "drive_model", default_value="diff", choices=list(DRIVE_MODELS),
         description="diff: MPPI DiffDrive (mặc định, đã chạy ổn 17/12). omni: gộp config/nav2_omni.yaml.",
@@ -334,7 +339,7 @@ def generate_launch_description():
         executable="rviz2",
         name="rviz2",
         condition=IfCondition(LaunchConfiguration("rviz")),
-        arguments=["-d", rviz_config],
+        arguments=["-d", LaunchConfiguration("rviz_config")],
         output="screen",
     )
 
@@ -356,6 +361,7 @@ def generate_launch_description():
         use_visual_odom_arg,
         allow_strafe_arg,
         rviz_arg,
+        rviz_config_arg,
         drive_model_arg,
         social_mode_arg,
         social_log_dir_arg,

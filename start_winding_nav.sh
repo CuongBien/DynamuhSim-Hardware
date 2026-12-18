@@ -2,6 +2,8 @@
 # Nav2 nội bộ + Winding Through trên map hành lang (cấu hình như README E09 mục 3.1, MPPI DiffDrive).
 # Terminal 2 vẫn phải chạy E09 perception (nguồn /perception/human_detections):
 #   ros2 launch dynamuhsim_perception dynamic_perception.launch.py rviz:=true
+# Xem ý định người + phía vượt (WindingCritic): RVIZ=true ./start_winding_nav.sh ... (mở rviz/winding_demo.rviz)
+#   hoặc: ros2 topic echo /social/intent_decision
 # Dùng:
 #   ./start_winding_nav.sh [social_mode] [launch args...]
 #   social_mode: off (R0) | social (R2) | winding_paper (R3) | winding (R4, mặc định)
@@ -40,6 +42,7 @@ exec ros2 launch dynamuhsim_navigation navigation.launch.py \
   auto_authorize_nav:=true \
   drive_model:=diff \
   "social_mode:=$SOCIAL_MODE" \
-  rviz:=false \
+  "rviz:=${RVIZ:-false}" \
+  "rviz_config:=$(ros2 pkg prefix --share dynamuhsim_navigation)/rviz/winding_demo.rviz" \
   "${EXTRA_ARGS[@]}" \
   "$@"
