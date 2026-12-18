@@ -98,22 +98,24 @@ controller_server:
       batch_size: 400
       ax_max: 2.5
       ax_min: -2.5
-      ay_max: 1.5
-      ay_min: -1.5
+      ay_max: 0.0
+      ay_min: 0.0
       az_max: 4.0
       vx_std: 0.22
-      vy_std: 0.12
+      vy_std: 0.0
       wz_std: 0.45
       vx_max: 0.28
       vx_min: -0.18
-      vy_max: 0.2
+      # Mac dinh DiffDrive (da chay on dinh tren hanh lang 17/12/2026). Omni bat bang
+      # navigation.launch.py drive_model:=omni (overlay config/nav2_omni.yaml: MPPI + velocity_smoother).
+      vy_max: 0.0
       wz_max: 1.0
       iteration_count: 2
       prune_distance: 1.5
       transform_tolerance: 0.2
       temperature: 0.3
       gamma: 0.015
-      motion_model: "Omni"
+      motion_model: "DiffDrive"
       visualize: true
       regenerate_noises: true
       TrajectoryVisualizer:
@@ -327,11 +329,10 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: false
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    # Truc y mo cho MPPI Omni (vy_max 0.2); phai khop controller_server.FollowPath.vy_max/ay_max.
-    max_velocity: [0.28, 0.20, 1.0]
-    min_velocity: [-0.18, -0.20, -1.0]
-    max_accel: [1.5, 1.5, 2.0]
-    max_decel: [-1.5, -1.5, -2.0]
+    max_velocity: [0.28, 0.0, 1.0]
+    min_velocity: [-0.18, 0.0, -1.0]
+    max_accel: [1.5, 0.0, 2.0]
+    max_decel: [-1.5, 0.0, -2.0]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]

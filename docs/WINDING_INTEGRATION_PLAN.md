@@ -1,274 +1,163 @@
-# Phương án tích hợp Winding Through vào DynamuhSim-Hardware (nhánh `feat/winding`)
+# Tích hợp Winding Through vào DynamuhSim-Hardware (nhánh `feat/winding`, MPPI DiffDrive)
 
-Ngày lập: 18/12/2026.
+Cập nhật 18/12/2026. Mọi phần tích hợp nằm **trong repo này**. `AI4Robotics` (nhánh `feat/winding-through`,
+commit `62cee62`) chỉ là nguồn thuật toán đã port sang; robot không build hay source workspace AI4Robotics.
 
-**Phạm vi:** mọi phần tích hợp nằm **trong repo này** (`DynamuhSim-Hardware`). `AI4Robotics` (nhánh
-`feat/winding-through`, commit `62cee62`) chỉ là **nguồn thuật toán để port sang**. Robot không build, không
-source workspace AI4Robotics và không cần nhánh đó khi chạy.
-
-- Nguồn thuật toán: `AI4Robotics/ros/social_mppi_critic` (`WindingCritic`, `SocialPredictionCritic`),
-  `AI4Robotics/ros/social_nav` (tracker, leg tracker, predictor, scan filter), `AI4Robotics/ros/socialpred`
-  (chỉ lấy phần CVM), tài liệu `AI4Robotics/docs/HUONG_WINDING_THROUGH.md`.
 - Bài báo: C. Mavrogiannis et al., "Winding Through: Crowd Navigation via Topological Invariance",
   IEEE RA-L 8(1), 2023 (arXiv 2109.05084).
 - Cảm nhận E09 và kết quả hành lang: [E09_AND_CORRIDOR_README.md](E09_AND_CORRIDOR_README.md).
 
-Tài liệu này thay thế bản nháp `AI4Robotics/docs/PHUONG_AN_E09_WINDING.md`. Bản nháp đặt code tích hợp trong
-AI4Robotics và dùng hai workspace song song.
+**Trạng thái:** đã code và kiểm tra trên laptop (mục 5). **Chưa chạy trên robot.**
 
 ---
 
-## 0. H0: mở trục y cho `velocity_smoother` (ĐÃ SỬA, chưa thử trên robot)
+## 1. Quyết định: chạy theo DiffDrive
 
-Commit `41a5a3e` đã chuyển MPPI sang `Omni` (`vy_max 0.2`, `vy_std 0.12`, `ay ±1.5`), nhưng `velocity_smoother` vẫn
-để `vy = 0`. Smoother đứng sau MPPI nên cắt hết lệnh đi ngang.
+Bật Omni (commit `41a5a3e` + mở trục y ở `velocity_smoother`) nhưng robot vẫn chạy như xe vi sai. Nhóm chọn tích hợp
+Winding với MPPI **DiffDrive**:
 
-Đã sửa trong `ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml`:
-
-```yaml
-velocity_smoother:
-  max_velocity: [0.28, 0.20, 1.0]
-  min_velocity: [-0.18, -0.20, -1.0]
-  max_accel:    [1.5, 1.5, 2.0]
-  max_decel:    [-1.5, -1.5, -2.0]
-```
-
-Kiểm tra trên laptop: YAML hợp lệ, `max_velocity` khớp `FollowPath.vx_max/vy_max`, `pytest ros2/dynamuhsim_navigation/tests`
-cho 63 passed, 2 skipped. **Chưa chạy trên robot.**
-
-Phạm vi ảnh hưởng: chỉ các launch nạp `nav2_mecanum.yaml`, gồm `navigation.launch.py` (Nav2 nội bộ, E09,
-`start_web_nav.sh`), `first_navigation.launch.py` và `costmap_check.launch.py`. `rviz_navigation.launch.py` có
-overlay smoother riêng. Quét map, teleop, lưu map và E09 Perception không bị ảnh hưởng.
-
-**Cần làm trên robot trước khi đi tiếp:**
-
-1. **Đo dead-zone đi ngang.** Ở `navigation.launch.py`, lệnh Nav2 đã qua collision monitor nên `CommandOwner`
-   **không bù dead-zone** (`nav_collision_checked=true`). Bánh mecanum có thể cần `vy` khoảng 0.35 m/s mới trượt
-   ngang được (`min_vy_active` trong `control_owner.yaml`). Cho robot chạy `vy` = 0.10 / 0.15 / 0.20 bằng Nav2 hoặc
-   `/cmd_vel_teleop`, ghi lại `/odometry/filtered` và quan sát bằng mắt. **Dừng ở đây nếu 0.20 không đi ngang được.**
-   Bù dead-zone cho Nav2 là một quyết định riêng, không gộp vào Winding.
-2. **Chạy lại goal #1–#3** trong README E09 (map `school_corridor_v2` + keepout) để có mốc R0 mới. Các lượt chạy
-   ổn định trước đây thực chất là DiffDrive.
+- `config/nav2_mecanum.yaml` trở lại bản DiffDrive đã chạy ổn trên hành lang ngày 17/12 (`vy_max 0`,
+  `velocity_smoother` trục y = 0).
+- Omni chuyển thành overlay `config/nav2_omni.yaml`, chỉ bật khi truyền `drive_model:=omni`. Overlay này sửa MPPI và
+  `velocity_smoother` cùng lúc.
+- Với DiffDrive, `WindingCritic` vẫn hoạt động: critic chấm quỹ đạo `(x, y)` của từng rollout. Robot tạo phía vượt
+  bằng cách xoay rồi tiến, thay vì đi ngang.
 
 ---
 
-## 1. Kiến trúc trong repo này
+## 2. Kiến trúc
 
 ```
-D435i ──> E09.3 human_detector_node ──> /perception/human_detections (odom) ─────────────┐
-RPLIDAR C1 ─> /scan ─> E09.1 dynamic_perception_node ─> /perception/deskewed_scan ─┐       │
-                                                                                 v       v
-                                     [dynamuhsim_social] leg_pose_tracker ─> human_tracker (10 Hz)
-                                                         (vị trí + yaw thân)      │ /social/tracks
-                                                                                  v
-                                     [dynamuhsim_social] cvm_predictor (5 Hz) ─> /social/predictions
- /scan, /camera/obstacles_cloud ─> [dynamuhsim_social] human_scan_filter, human_cloud_filter ─> local_costmap
-                                                                                  │
- [dynamuhsim_social_critic] SocialPredictionCritic + WindingCritic ─> MPPI Omni (controller_server, 20 Hz)
-   -> velocity_smoother -> collision_monitor (/scan THÔ + RGB-D THÔ) -> cmd_mux -> CommandOwner
+D435i ─> E09.3 human_detector_node ─> /perception/human_detections (odom) ─┐
+RPLIDAR C1 ─> /scan ─> leg_pose_tracker ─> /social/leg_tracks (vị trí + yaw) ─┤
+                                                                            v
+                                     human_tracker (10 Hz) ─> /social/tracks ─> cvm_predictor (5 Hz)
+                                                                            └─> /social/predictions
+/scan ─────────────────> human_scan_filter  ─> /scan_static                     ┐ chỉ LOCAL costmap
+/camera/obstacles_cloud ─> human_cloud_filter ─> /camera/obstacles_cloud_static ┘
+controller_server (MPPI DiffDrive, 20 Hz) + SocialPredictionCritic + WindingCritic
+  -> velocity_smoother -> collision_monitor (/scan + RGB-D THÔ) -> cmd_mux -> CommandOwner
 ```
 
-Nguyên tắc:
-
-1. **Một workspace (`dynamuhsim_ros2_ws`).** Plugin critic được build cùng repo robot nên `controller_server` tìm
-   thấy plugin mà không cần source thêm gì.
-2. **Một detector, một tracker.** Dùng YOLO26n TensorRT của E09.3 và **không port** `person_detector`
-   (YOLO11n-seg Python). `human_tracker` đọc thẳng `/perception/human_detections`, nên không cần node cầu nối.
-3. **Lớp an toàn cứng giữ dữ liệu thô.** `collision_monitor` vẫn đọc `/scan` và `/camera/obstacles_cloud` thô; chỉ
-   local costmap dùng dữ liệu đã xóa người.
-4. **Bật bằng launch arg, mặc định tắt.** `navigation.launch.py social_mode:=off` (mặc định) cho ra stack y hệt
-   hiện tại, nên SLAM, teleop, E09 và web không đổi.
-5. **Port tối thiểu, ghi nguồn.** Mỗi tệp port ghi ở đầu tệp: nguồn `AI4Robotics@62cee62:<đường dẫn>` và các chỗ đã
-   đổi. Không port SocialVAE, MoFlow, Transmotion, conformal, ghost sim.
+- **Một detector:** dùng YOLO26n TensorRT của E09.3. `person_detector` (YOLO Python) của AI4Robotics không được port.
+- **Leg tracker đọc `/scan` thô.** `/perception/deskewed_scan` của E09.1 là **PointCloud2**, không phải LaserScan,
+  nên không dùng được; bản nháp cũ ghi sai điểm này.
+- **Lớp an toàn cứng giữ dữ liệu thô:** global costmap và `collision_monitor` không đổi topic.
 
 ---
 
-## 2. Các gói và tệp mới
+## 3. Những gì đã thêm và sửa
 
-### 2.1 Message: thêm vào `ros2/dynamuhsim_perception_msgs`
-
-Không tạo gói `social_nav_msgs` riêng, để tránh trùng tên nếu sau này có ai source AI4Robotics. Thêm vào gói
-message E09 sẵn có:
-
-| Message mới | Nguồn | Ghi chú |
-|---|---|---|
-| `HumanTrack.msg`, `HumanTrackArray.msg` | `social_nav_msgs` | giữ đủ trường `has_yaw`, `yaw`, `yaw_std`, `source`, `time_since_camera` |
-| `PredictedMode.msg`, `HumanPrediction.msg`, `HumanPredictionArray.msg` | `social_nav_msgs` | giữ `conformal_radius` (luôn phát 0) để critic không phải sửa logic |
-
-Gói này hiện không có dependency nặng, nên thêm message không ảnh hưởng E09.
-
-### 2.2 `ros2/dynamuhsim_social_critic` (C++, ament_cmake): plugin MPPI
-
-- Port `social_cost.hpp`, `winding_cost.hpp` (toán thuần, không sửa), `social_prediction_critic.{hpp,cpp}`,
-  `winding_critic.{hpp,cpp}`, `social_critic.xml`.
-- Đổi namespace message `social_nav_msgs` thành `dynamuhsim_perception_msgs`. Plugin vẫn giữ tên
-  `mppi::critics::WindingCritic` / `SocialPredictionCritic`.
-- Port nguyên 2 gtest (`test_social_cost.cpp`, `test_winding_cost.cpp`). `colcon test` phải qua trước khi bật trên robot.
-- Đối chiếu phiên bản `nav2_mppi_controller` trên Jetson với máy đã test ở AI4Robotics. Plugin critic phụ thuộc ABI
-  của MPPI nên phải build trên Jetson.
-
-### 2.3 `ros2/dynamuhsim_social` (Python, ament_python): chuỗi người
-
-| Tệp port | Thay đổi so với nguồn |
+| Vị trí | Nội dung |
 |---|---|
-| `tracking.py`, `geom.py`, `ros_utils.py` | giữ nguyên |
-| `human_tracker.py` | đầu vào camera đổi thành `/perception/human_detections` (`dynamuhsim_perception_msgs/HumanDetectionArray`): dùng `position_odom` khi `has_odom_pose`; lọc `valid_depth_samples >= 12`, `depth_m` trong [0.4, 6.0], `z` trong [0.2, 2.0]; bù tâm thân `torso_center_offset 0.12 m` dọc tia camera->người (có cờ bật/tắt, port hàm cần dùng từ `depth_utils.py`) |
-| `leg_pose.py`, `leg_pose_tracker.py` | `scan_topic` mặc định `/perception/deskewed_scan`; `lidar_profile: rplidar_c1`; `lidar_height` theo URDF |
-| `trajectory_predictor.py` thành `cvm_predictor.py` | chỉ CVM: port `socialpred/{base,cvm,geometry}.py` (numpy thuần) và `map_filter.py`; bỏ backend học sâu và conformal |
-| `human_scan_filter.py` | giữ nguyên |
-| `human_cloud_filter.py` (MỚI) | xóa điểm `/camera/obstacles_cloud` trong bán kính 0.35 m quanh mỗi track (theo cột đứng), xuất `/camera/obstacles_cloud_static` |
-| `config/social.yaml` | gộp `common.yaml` + `huong_cvm.yaml`, đặt `base_frame: base_footprint`, `target_frame: odom` |
-| `launch/social.launch.py` | chạy 5 node trên, arg `use_leg_tracker` (mặc định true), `log_dir` |
-| `test/` | port `test_tracking_geom.py`, `test_leg_pose.py`, `test_map_filter.py`; thêm test chuyển đổi message E09 |
+| `ros2/dynamuhsim_perception_msgs/msg/` | Thêm `HumanTrack(Array)`, `PredictedMode`, `HumanPrediction(Array)` (port từ `social_nav_msgs`) |
+| `ros2/dynamuhsim_social_critic/` (mới, C++) | `SocialPredictionCritic`, `WindingCritic` + 2 gtest, port từ `social_mppi_critic`; chỉ đổi namespace và message |
+| `ros2/dynamuhsim_social/` (mới, Python) | `human_tracker` đọc thẳng detection E09 (`e09_input.py`: lọc + bù tâm thân 0.12 m); `leg_pose_tracker`, `human_scan_filter`, `map_filter`, `tracking` port nguyên; `cvm_predictor` (CVM thuần numpy, lọc dự báo xuyên tường theo `/map`); `human_cloud_filter` (mới); `config/social.yaml`; `launch/social.launch.py`; test |
+| `ros2/dynamuhsim_navigation/dynamuhsim_control/nav2_profile.py` (mới) | Dựng params Nav2 lúc chạy: overlay depth, traversability, omni, social; `critics` và topic local costmap theo `social_mode` |
+| `ros2/dynamuhsim_navigation/launch/navigation.launch.py` | Arg `drive_model` (`diff`, mặc định / `omni`), `social_mode` (`off`, mặc định / `social` / `winding_paper` / `winding`), `social_log_dir`. Khác `off` thì include `social.launch.py` |
+| `ros2/dynamuhsim_navigation/config/` | `nav2_mecanum.yaml` về DiffDrive; mới `nav2_omni.yaml`, `nav2_social.yaml` |
+| `start_winding_nav.sh` (mới) | Terminal 1 như README E09 + `social_mode` |
+| `stop_robot.sh` | Dừng thêm các node của `dynamuhsim_social` |
 
-Bỏ qua khi port: `person_detector.py`, `pose_depth.py`, `ghost_humans.py`, `leg_sim.py`, `prediction_to_cloud.py`. Có
-thể port `ghost_humans.py` ở giai đoạn 2 nếu muốn chạy kịch bản người ảo trên robot thật.
+Với `social_mode:=off` và `drive_model:=diff` (mặc định), params Nav2 sinh ra giống hệt trước đây; có test khóa điều
+này. Vì vậy SLAM, teleop, Nav2 nội bộ, E09 và web không đổi hành vi.
 
-### 2.4 Thay đổi trong `ros2/dynamuhsim_navigation`
+Tham số critic trong `nav2_social.yaml` đã co theo robot (khung 0.255 x 0.22 m, horizon 1.75 s, `vx_max 0.28`):
 
-| Mã | Tệp | Nội dung |
-|---|---|---|
-| H1 | `launch/navigation.launch.py` | arg `social_mode:=off\|social\|winding_paper\|winding` (mặc định `off`). Khác `off` thì gộp `config/nav2_social.yaml` **sau** `depth_voxel_costmap.yaml` và `traversability_costmap.yaml`, chỉnh `WindingCritic.enabled`/`side_weight` theo mode, và include `dynamuhsim_social/launch/social.launch.py` |
-| H2 | `config/nav2_social.yaml` | overlay xã hội riêng cho robot (mục 3) |
-| H3 | `tests/test_social_overlay.py` | test: `social_mode:=off` cho config y hệt hiện tại; mode khác thì `critics` có đủ 10 critic, topic local costmap đổi sang bản `_static`, `collision_monitor` và global costmap giữ topic thô, motion model và giới hạn vận tốc không đổi |
-| H4 | `start_winding_nav.sh` (mới) | gói lệnh ở mục 5 |
-
-`slam.launch.py`, `control_owner.yaml`, `ros_node.py`, firmware và các `start_web_*.sh` **không sửa**.
+- `SocialPredictionCritic.collision_distance: 0.45`
+- `WindingCritic.lambda_ref: 0.10` (AI4Robotics dùng 0.25 cho horizon 2.8 s, `vx 0.5`)
+- `stride: 4`
 
 ---
 
-## 3. Overlay `config/nav2_social.yaml`
+## 4. Cách chạy
 
-Overlay chung của AI4Robotics (`vx 0.5`, `vy 0.4`, `time_steps 56`, `batch 1000`, `robot_radius 0.175`) **không dùng**.
-Overlay của robot chỉ thêm critic và đổi topic:
-
-```yaml
-controller_server:
-  ros__parameters:
-    FollowPath:
-      critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic",
-                "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic",
-                "SocialPredictionCritic", "WindingCritic"]   # list bị THAY khi gộp: phải đủ 10
-      SocialPredictionCritic:
-        topic: /social/predictions
-        use_conformal: false
-        collision_distance: 0.45     # 0.168 (bán kính bao footprint 0.255x0.22) + 0.25 người + ~0.03
-        # các tham số khác lấy theo AI4Robotics nav2_social_overlay.yaml
-      WindingCritic:
-        topic: /social/predictions
-        track_topic: /social/tracks
-        lambda_ref: 0.10             # xem ghi chú
-        stride: 4                    # 35 bước -> 9 điểm góc
-        active_radius: 4.0
-        min_clearance: 0.45
-        cost_weight: 1.0
-        side_weight: 4.0             # social_mode:=winding_paper đặt 0 (đúng bài báo)
-local_costmap:
-  local_costmap:
-    ros__parameters:
-      obstacle_layer:
-        scan:        {topic: /scan_static}                     # local obstacle_layer chỉ có nguồn scan
-      voxel_layer:
-        depth_mark:  {topic: /camera/obstacles_cloud_static}   # depth của local nằm ở voxel_layer
-# global_costmap (obstacle_layer: scan + depth_mark + depth_clear) KHÔNG đổi: giữ dữ liệu thô.
-```
-
-Không đặt `motion_model`, `vx_max`, `vy_max`, `time_steps`, `batch_size`, `footprint`, `inflation`. Các giá trị này giữ
-theo `nav2_mecanum.yaml`.
-
-**Ghi chú `lambda_ref`:** AI4Robotics chỉnh tham số cho horizon 2.8 s với `vx 0.5`/`vy 0.4`, tức robot tiến 1.4 m và
-ngang 1.12 m trong một horizon. Robot này có horizon 1.75 s với `vx 0.28`/`vy 0.20`, tức tiến 0.49 m và ngang 0.35 m,
-khoảng 31–35 %. Co tuyến tính thì `0.25 x 0.31 ≈ 0.08`. Bắt đầu với 0.10, rồi hiệu chỉnh bằng log DEBUG
-(`winding id=`) trên một lượt đối đầu: nếu chênh lệch `lambda` giữa các rollout nhỏ hơn 0.02 vòng thì critic gần như
-không phân biệt được rollout. Trước khi lên robot, chạy `AI4Robotics/scripts/sim_winding_mppi.py` với giới hạn của
-robot (chỉ để chọn tham số, không phải code tích hợp).
-
----
-
-## 4. Thứ tự làm và tiêu chí xong
-
-| Bước | Việc | Xong khi |
-|---|---|---|
-| 1 | H0 (đã sửa), đo dead-zone `vy`, R0 mới | robot đi ngang được với `vy` ≤ 0.20; goal #1–#3 thành công |
-| 2 | 2.1 message + 2.2 critic | `colcon build/test` qua trên Jetson; `social_mode:=off` không đổi hành vi |
-| 3 | 2.3 chuỗi người (robot đứng yên, `social_mode:=off`, chạy `social.launch.py` riêng) | trong RViz (`Fixed Frame: odom`), người đứng yên vẫn đứng yên khi robot xoay tại chỗ; mỗi người một id; có `has_yaw` khi người quay mặt về robot |
-| 4 | H1–H3: bật overlay + critic | log `Critic loaded : mppi::critics::WindingCritic`; `controller_server` giữ 20 Hz; `score()` của Winding dưới 1 ms (400 x 35 bước) trên Orin Nano |
-| 5 | Thí nghiệm R0–R4 (mục 6) | mỗi ô ít nhất 5 lượt hợp lệ |
-| 6 (tùy chọn) | dùng tracker E09.1/2 làm nguồn LiDAR; ưu tiên đi bên phải (`side_prior`); reset cam kết khi odom nhảy | chỉ làm khi R4 tốt hơn R2 ở chỉ số lắc mà không làm `min_dist` xấu đi |
-
----
-
-## 5. Lệnh chạy mục tiêu (sau bước 4)
-
-Terminal 1 (gói trong `start_winding_nav.sh`):
+**Terminal 1:** robot + Nav2 + chuỗi người.
 
 ```bash
-bash ~/DynamuhSim-Hardware/stop_robot.sh
-source /opt/ros/jazzy/setup.bash
-source ~/dynamuhsim_uros_agent_ws/install/local_setup.bash
-source ~/dynamuhsim_agent_ws/install/local_setup.bash
-source ~/sllidar_ros2_ws/install/local_setup.bash
-source ~/dynamuhsim_ros2_ws/install/local_setup.bash
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-ros2 launch dynamuhsim_navigation navigation.launch.py \
-  map:=$HOME/maps/school_corridor_v2.yaml keepout_mask:=$HOME/maps/school_corridor_v2_keepout.yaml \
-  odom_source:=wheel_ekf use_agent:=true use_lidar:=true use_camera:=true \
-  use_depth_costmap:=true use_traversability_costmap:=true use_traversability_safety:=false \
-  enable_motor_output:=true auto_authorize_nav:=true \
-  social_mode:=winding rviz:=false
+cd ~/DynamuhSim-Hardware && ./start_winding_nav.sh winding social_log_dir:=$HOME/runs/R4_head_on_01
 ```
 
-Terminal 2: E09 perception như README (`dynamic_perception.launch.py`). Bắt buộc phải chạy, vì đây là nguồn
-`/perception/human_detections` và `/perception/deskewed_scan`.
+**Terminal 2:** E09 perception (bắt buộc, là nguồn `/perception/human_detections`).
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/dynamuhsim_ros2_ws/install/local_setup.bash
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch dynamuhsim_perception dynamic_perception.launch.py rviz:=true
+```
+
+**Build trên Jetson** (lần đầu; `dynamuhsim_social_critic` phải build trên chính Jetson vì plugin phụ thuộc ABI của
+`nav2_mppi_controller`):
+
+```bash
+cd ~/dynamuhsim_ros2_ws
+colcon build --packages-select dynamuhsim_perception_msgs dynamuhsim_social_critic dynamuhsim_social dynamuhsim_navigation
+colcon test --packages-select dynamuhsim_social_critic dynamuhsim_social && colcon test-result --verbose
+```
+
+**Debug:**
+
+- RViz (`Fixed Frame: odom`): `/social/track_markers`, `/social/prediction_markers`, `/social/leg_markers`.
+- Log ý định của Winding: chạy `ros2 service call /controller_server/set_logger_levels ...` ở mức DEBUG, rồi tìm dòng
+  `winding id=`.
 
 ---
 
-## 6. Thí nghiệm trên hành lang `school_corridor_v2`
+## 5. Đã kiểm tra trên laptop (ROS 2 Jazzy, `nav2_mppi_controller` 1.3.14)
 
-| Mã | `social_mode` | Nội dung |
-|---|---|---|
-| R0 | `off` | Omni thật (sau H0), không có critic xã hội |
-| R2 | `social` | lọc người khỏi costmap + `SocialPredictionCritic` |
-| R3 | `winding_paper` | R2 + `WindingCritic` chỉ `J_prog` (`side_weight: 0`) |
-| R4 | `winding` | R2 + `WindingCritic` đầy đủ (ý định + yaw + cam kết) |
+- `colcon build` qua: `dynamuhsim_perception_msgs`, `dynamuhsim_social_critic`, `dynamuhsim_social`.
+- `colcon test dynamuhsim_social_critic`: 17 gtest qua.
+- `pytest dynamuhsim_social`: 30 test qua.
+- `pytest dynamuhsim_navigation/tests`: 72 test qua, 2 bỏ qua. Bộ này gồm `test_nav2_profile.py` mới.
+- `dynamuhsim_navigation` **không build được trên laptop** vì máy thiếu `pcl_ros` (thiếu sẵn từ trước). Thay vào đó
+  đã gọi thẳng `_nav2_bringup_setup` của launch với `LaunchContext` thật:
+  - `off`: không thêm critic, local costmap đọc `/scan`.
+  - `winding`: thêm 2 critic, local costmap đọc `/scan_static`, include `social.launch.py` với `use_cloud_filter=true`.
+- **Smoke chuỗi người:** `social.launch.py` nhận detection E09 giả (người đi +x 1 m/s). Kết quả: `/social/tracks` có
+  vận tốc 1.00 m/s ở frame `odom`; `/social/predictions` phát CVM 12 bước x 0.4 s, mỗi bước 0.4 m.
+- **Nạp plugin vào Nav2 thật:** `controller_server` (params sinh với `social_mode:=winding`) configure thành công và log
+  `Critic loaded : mppi::critics::SocialPredictionCritic` và `... ::WindingCritic` với `lambda_ref=0.10`.
 
-Kịch bản:
-
-- (b) 1 người đi đối đầu
-- (c) người đi đối đầu rồi nhích sang một bên
-- (d) "điệu nhảy" đối đầu
-- (e) 2 người đi cạnh nhau
-
-Ghi bag `/scan /perception/* /social/* /odometry/filtered /cmd_vel_smoothed /cmd_vel_nav_checked /dynamuhsim/cmd_vel /dynamuhsim/diagnostics`.
-
-Chỉ số:
-
-- `min_dist`
-- % thời gian trong vùng thân mật
-- thời gian tới đích
-- thời gian khựng
-- số lần `vy` đổi dấu (|vy| > 0.1) khi người phía trước cách dưới 3 m
-- số lần `wz` đổi dấu (|wz| > 0.15)
-- tần số thực của `controller_server`
-
-Có thể port `AI4Robotics/scripts/nav_metrics.py` vào `ros2/dynamuhsim_navigation/scripts/`. Loại khỏi thống kê mọi
-lượt có `imu_status` lỗi, odom nhảy, hoặc encoder lệch (README E09 mục 2.1).
+**Chưa kiểm tra:** chạy trên robot thật, tần số MPPI trên Orin Nano, `leg_pose_tracker` với scan C1 thật, hiệu quả tránh
+người.
 
 ---
+
+## 6. Việc tiếp theo trên robot
+
+1. Build trên Jetson (mục 4). Chạy `./start_winding_nav.sh off` cùng goal #1–#3 của README E09 để xác nhận R0 không
+   đổi so với ngày 17/12.
+2. Robot đứng yên, `social_mode:=winding`, có người đi trước camera:
+   - `/social/tracks` có id ổn định; người đứng yên vẫn đứng yên khi robot xoay tại chỗ.
+   - Có `has_yaw` khi người quay mặt về robot.
+   - `controller_server` vẫn giữ 20 Hz.
+3. Thí nghiệm trên đoạn hành lang thẳng của `school_corridor_v2`, mỗi ô ít nhất 5 lượt, ghi `social_log_dir` và bag
+   `/scan /perception/* /social/* /odometry/filtered /cmd_vel_smoothed /cmd_vel_nav_checked /dynamuhsim/cmd_vel`.
+
+   | Mã | `social_mode` |
+   |---|---|
+   | R0 | `off` |
+   | R2 | `social` |
+   | R3 | `winding_paper` |
+   | R4 | `winding` |
+
+   Kịch bản: 1 người đối đầu; người đối đầu rồi nhích sang bên; "điệu nhảy" đối đầu; 2 người đi cạnh nhau.
+
+   Chỉ số:
+   - `min_dist`
+   - % thời gian trong vùng thân mật
+   - thời gian tới đích
+   - thời gian khựng
+   - số lần `wz` đổi dấu (|wz| > 0.15) khi người phía trước cách dưới 3 m. Với DiffDrive, robot "lắc" bằng cách xoay
+     qua lại.
+4. Hiệu chỉnh `lambda_ref` theo log `winding id=`. Nếu robot ép sát mép keepout, giảm `progress_weight` trước.
 
 ## 7. Rủi ro
 
-- **Đi ngang không thực thi được** vì dead-zone (mục 0). Rủi ro này chặn toàn bộ lợi ích của Winding.
-- **Robot chậm hơn người** (0.28 so với khoảng 1.2 m/s). Lợi ích kỳ vọng là chọn phía sớm và không lắc, không phải
-  né nhanh. Nếu R3/R4 không khác R2, thử `time_steps: 56` cho **mọi** cấu hình (kể cả R0) và đo lại tần số trên Orin.
-- **Người đổi phía đột ngột ở gần:** Winding không giúp được (kịch bản `switch` trong mô phỏng AI4Robotics). Chỉ dựa
-  vào `collision_monitor` trên dữ liệu thô.
-- **Bánh mecanum trượt khi đi ngang:** odom sai trục y, kéo theo track người trôi và cam kết `lambda_past` sai. Nếu
-  thấy người đứng yên mà track trôi khi robot đi ngang, cân nhắc `use_visual_odom:=true`.
-- **Keepout và hành lang hẹp:** thưởng `J_prog` có thể đẩy robot sát mép keepout (giống lỗi goal #4). Giảm
-  `progress_weight` trước khi giảm `side_weight`.
-- **Camera chỉ nhìn phía trước:** người ở bên hông chỉ được thấy qua `leg_pose_tracker`.
-- **Port lệch với nguồn:** sửa thuật toán ở AI4Robotics sẽ không tự sang repo này. Ghi commit nguồn trong mỗi tệp
-  port; khi đồng bộ thì so sánh theo commit đó.
-- **Chế độ web** (`start_web_nav.sh`) giữ `social_mode` mặc định là `off`. Khi muốn bật thì chỉ cần truyền thêm arg,
-  nhưng phải kiểm tra web bridge với lệnh có `vy` trước.
+- **Robot chậm hơn người** (0.28 so với khoảng 1.2 m/s). Lợi ích kỳ vọng là chọn phía sớm và không lắc, không phải né
+  nhanh. Người đổi phía đột ngột ở gần thì chỉ còn `collision_monitor` trên dữ liệu thô.
+- **DiffDrive phải xoay trước khi né.** Phía vượt cần được chọn sớm (`active_radius 4.0`).
+- **Odom hỏng** (encoder RL, IMU rớt I2C; README E09 mục 2.1) làm track và cam kết `lambda_past` sai. Loại các lượt đó
+  khỏi thống kê.
+- **Port lệch với nguồn.** Mỗi tệp port ghi `AI4Robotics@62cee62:<đường dẫn>` ở đầu tệp; khi đồng bộ, so theo commit đó.

@@ -1,0 +1,8 @@
+<library path="dynamuhsim_social_critic">
+  <class type="mppi::critics::SocialPredictionCritic" base_class_type="mppi::critics::CriticFunction">
+    <description>Time-indexed social cost from learned multimodal human trajectory predictions with conformal radii.</description>
+  </class>
+  <class type="mppi::critics::WindingCritic" base_class_type="mppi::critics::CriticFunction">
+    <description>Topological winding-number passing cost (Mavrogiannis et al., RA-L 2023) with intent-based passing side from predictions and LiDAR body yaw.</description>
+  </class>
+</library>

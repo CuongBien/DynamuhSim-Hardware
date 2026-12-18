@@ -1,0 +1,74 @@
+# Tham số chuỗi người cho Winding Through / SocialPredictionCritic trên DynamuhSim.
+# Gốc: AI4Robotics@62cee62 ros/social_nav/config/{common.yaml, huong_cvm.yaml}, chỉnh theo robot:
+#   base_footprint, detection từ E09.3, RPLIDAR C1 cao ~0.25 m, khung 0.255 x 0.22 m.
+# Nhịp: E09.3 (~15-30 Hz) -> tracker 10 Hz -> CVM 5 Hz (lưới 0.4 s) -> critic trong MPPI 20 Hz.
+/**:
+  ros__parameters:
+    target_frame: odom
+    base_frame: base_footprint
+
+/social/human_tracker:
+  ros__parameters:
+    publish_rate: 10.0
+    use_lidar: true
+    lidar_input: leg_tracks      # leg_tracks (cần leg_pose_tracker) | clusters (tâm cụm scan thô)
+    yaw_max_age: 0.3
+    yaw_gate: 0.5
+    lidar_max_range: 6.0
+    lidar_cluster_gap: 0.15
+    lidar_max_cluster_width: 0.8
+    sigma_acc: 1.0
+    meas_base: 0.05
+    meas_quad: 0.02
+    lidar_sigma: 0.06
+    gate_chi2: 9.21
+    lidar_gate: 0.4
+    confirm_hits: 3
+    tentative_timeout: 0.4
+    max_coast: 0.6
+    max_lidar_only: 3.0
+    init_vel_sigma: 1.0
+    # Lọc detection E09.3 (e09_input.py)
+    min_valid_samples: 12
+    min_range: 0.4
+    max_range: 6.0
+    min_height: 0.2
+    max_height: 2.0
+    min_confidence: 0.0
+    torso_offset: 0.12           # bù bề mặt trước -> tâm thân; 0.0 = tắt
+
+/social/leg_pose_tracker:
+  ros__parameters:
+    lidar_profile: rplidar_c1
+    lidar_height: 0.25           # đo lại theo giá gắn thật nếu đổi
+    footprint_length: 0.255
+    footprint_width: 0.22
+    self_filter_margin: 0.05
+    publish_unconfirmed: false
+
+/social/trajectory_predictor:
+  ros__parameters:
+    rate_hz: 5.0
+    dt: 0.4
+    obs_len: 8
+    pred_len: 12                 # 4.8 s, phủ đủ horizon MPPI 1.75 s
+    cvm_fit_len: 3
+    max_gap: 0.5
+    min_cvm_span: 0.4
+    max_track_age: 0.3
+    map_filter_enabled: true     # cắt dự báo đi xuyên tường của /map
+    map_topic: /map
+    map_occupied_threshold: 65
+    map_filter_step_m: 0.05
+    map_filter_weight_scale: 0.2
+    map_filter_keep_all_hit: true
+
+/social/human_scan_filter:
+  ros__parameters:
+    radius: 0.35
+    max_track_age: 0.3
+
+/social/human_cloud_filter:
+  ros__parameters:
+    radius: 0.35
+    max_track_age: 0.3

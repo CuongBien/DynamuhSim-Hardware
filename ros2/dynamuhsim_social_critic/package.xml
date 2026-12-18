@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>dynamuhsim_social_critic</name>
+  <version>0.1.0</version>
+  <description>Nav2 MPPI critics for DynamuhSim: SocialPredictionCritic (time-indexed social cost) and WindingCritic (Winding Through, Mavrogiannis et al. RA-L 2023). Ported from AI4Robotics@62cee62 ros/social_mppi_critic.</description>
+  <maintainer email="wina_robot@dynamuhsim.local">wina_robot</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>pluginlib</depend>
+  <depend>nav2_mppi_controller</depend>
+  <depend>nav2_costmap_2d</depend>
+  <depend>dynamuhsim_perception_msgs</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+    <nav2_mppi_controller plugin="${prefix}/social_critic.xml"/>
+  </export>
+</package>

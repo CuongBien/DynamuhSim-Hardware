@@ -16,6 +16,8 @@
   <exec_depend>dynamuhsim_bringup</exec_depend>
   <exec_depend>dynamuhsim_description</exec_depend>
   <exec_depend>dynamuhsim_lidar</exec_depend>
+  <exec_depend>dynamuhsim_social</exec_depend>
+  <exec_depend>dynamuhsim_social_critic</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

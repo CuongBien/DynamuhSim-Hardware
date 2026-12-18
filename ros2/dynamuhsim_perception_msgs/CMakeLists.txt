@@ -11,6 +11,11 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/HumanDetectionArray.msg"
   "msg/TrackedObject.msg"
   "msg/TrackedObjectArray.msg"
+  "msg/HumanTrack.msg"
+  "msg/HumanTrackArray.msg"
+  "msg/PredictedMode.msg"
+  "msg/HumanPrediction.msg"
+  "msg/HumanPredictionArray.msg"
   DEPENDENCIES geometry_msgs std_msgs
 )
 

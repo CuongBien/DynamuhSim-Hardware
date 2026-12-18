@@ -19,17 +19,8 @@ from launch_ros.parameter_descriptions import ParameterValue
 from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
+from dynamuhsim_control.nav2_profile import DRIVE_MODELS, SOCIAL_MODES, build_nav2_config
 from dynamuhsim_control.ros_node import load_control_owner_config
-
-
-def _deep_merge(base: dict, overlay: dict) -> dict:
-    merged = dict(base)
-    for key, val in overlay.items():
-        if isinstance(val, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _deep_merge(merged[key], val)
-        else:
-            merged[key] = val
-    return merged
 
 
 def _validate_keepout(context):
@@ -82,35 +73,16 @@ def _nav2_bringup_setup(context, *args, **kwargs):
     )
 
     wheel_ekf = LaunchConfiguration("odom_source").perform(context) in ("wheel_ekf", "adaptive")
+    drive_model = LaunchConfiguration("drive_model", default="diff").perform(context)
+    social_mode = LaunchConfiguration("social_mode", default="off").perform(context)
     mask = LaunchConfiguration("keepout_mask", default="").perform(context)
     with open(params_path, "r", encoding="utf-8") as handle:
         base_cfg = yaml.safe_load(handle) or {}
-    overlays = []
-    if use_depth:
-        overlays.append("depth_voxel_costmap.yaml")
-    if use_traversability:
-        overlays.append("traversability_costmap.yaml")
-    for filename in overlays:
-        overlay_path = os.path.join(nav_share, "config", filename)
-        with open(overlay_path, "r", encoding="utf-8") as handle:
-            base_cfg = _deep_merge(base_cfg, yaml.safe_load(handle) or {})
-    if wheel_ekf:
-        for node_name in ("controller_server", "bt_navigator", "velocity_smoother"):
-            params = base_cfg.setdefault(node_name, {}).setdefault("ros__parameters", {})
-            params["odom_topic"] = "/odometry/filtered"
-    monitor = base_cfg.setdefault("collision_monitor", {}).setdefault("ros__parameters", {})
-    if supervisor:
-        monitor.update(
-            enable_stamped_cmd_vel=True,
-            cmd_vel_in_topic="/traversability/velocity_limit",
-            cmd_vel_out_topic="/traversability/collision_checked",
-        )
-    else:
-        monitor.update(
-            enable_stamped_cmd_vel=False,
-            cmd_vel_in_topic="/cmd_vel_smoothed",
-            cmd_vel_out_topic="/cmd_vel_nav_checked",
-        )
+    base_cfg = build_nav2_config(
+        base_cfg, os.path.join(nav_share, "config"),
+        use_depth=use_depth, use_traversability=use_traversability, wheel_ekf=wheel_ekf,
+        supervisor=supervisor, drive_model=drive_model, social_mode=social_mode,
+    )
     if mask:
         add_keepout_filters(base_cfg)
     runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
@@ -124,9 +96,22 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         runtime_config.cleanup()
         return []
 
+    social = []
+    if social_mode != "off":
+        # Chuỗi người (tracker, leg tracker, CVM, lọc người khỏi costmap). Cần E09.3 human_detector_node đang chạy.
+        social_share = get_package_share_directory("dynamuhsim_social")
+        social.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social.launch.py")),
+            launch_arguments={
+                "use_cloud_filter": "true" if use_depth else "false",
+                "log_dir": LaunchConfiguration("social_log_dir", default="").perform(context),
+            }.items(),
+        ))
+
     return [
         RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=remove_runtime_config)])),
         *(_keepout_servers(mask) if mask else []),
+        *social,
         GroupAction(
             actions=[
                 IncludeLaunchDescription(
@@ -215,6 +200,18 @@ def generate_launch_description():
         description="Explicitly authorize the local Nav2 command lease in a supervised run.",
     )
     rviz_arg = DeclareLaunchArgument("rviz", default_value="true")
+    drive_model_arg = DeclareLaunchArgument(
+        "drive_model", default_value="diff", choices=list(DRIVE_MODELS),
+        description="diff: MPPI DiffDrive (mặc định, đã chạy ổn 17/12). omni: gộp config/nav2_omni.yaml.",
+    )
+    social_mode_arg = DeclareLaunchArgument(
+        "social_mode", default_value="off", choices=list(SOCIAL_MODES),
+        description="off | social (SocialPredictionCritic) | winding_paper (+ WindingCritic J_prog) | "
+                    "winding (+ WindingCritic đầy đủ). Khác off cần E09 dynamic_perception.launch.py đang chạy.",
+    )
+    social_log_dir_arg = DeclareLaunchArgument(
+        "social_log_dir", default_value="", description="Thư mục ghi CSV của chuỗi người cho một lượt thử.",
+    )
 
     use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' in ('wheel_ekf', 'adaptive')"])
     adaptive_mode = PythonExpression([
@@ -359,6 +356,9 @@ def generate_launch_description():
         use_visual_odom_arg,
         allow_strafe_arg,
         rviz_arg,
+        drive_model_arg,
+        social_mode_arg,
+        social_log_dir_arg,
         owner_arg,
         motor_arg,
         auto_nav_arg,
