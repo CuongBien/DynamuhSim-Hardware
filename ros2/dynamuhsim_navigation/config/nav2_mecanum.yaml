@@ -98,23 +98,22 @@ controller_server:
       batch_size: 400
       ax_max: 2.5
       ax_min: -2.5
-      ay_max: 0.0
-      ay_min: 0.0
+      ay_max: 1.5
+      ay_min: -1.5
       az_max: 4.0
       vx_std: 0.22
-      vy_std: 0.0
+      vy_std: 0.12
       wz_std: 0.45
       vx_max: 0.28
       vx_min: -0.18
-      # Tam de vy_max=0.0 khi dang lap 3 banh trai + 1 banh phai; doi thanh 0.20 khi du 2L+2R.
-      vy_max: 0.0
+      vy_max: 0.2
       wz_max: 1.0
       iteration_count: 2
       prune_distance: 1.5
       transform_tolerance: 0.2
       temperature: 0.3
       gamma: 0.015
-      motion_model: "DiffDrive"
+      motion_model: "Omni"
       visualize: true
       regenerate_noises: true
       TrajectoryVisualizer:
