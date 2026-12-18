@@ -1,0 +1,119 @@
+name: Release DynamuhSim OTA Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag/version (e.g. v0.9.4)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  test-ota:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run OTA updater pytest suite
+        run: |
+          python3 -m pip install --no-cache-dir pytest
+          python3 -m pytest -q deploy/tests
+
+  build-firmware:
+    needs: test-ota
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build ESP32-S3 micro-ROS firmware
+        run: |
+          python3 -m pip install --no-cache-dir platformio
+          pio run -e esp32s3_microros
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32s3-microros-firmware
+          path: |
+            .pio/build/esp32s3_microros/firmware.bin
+            .pio/build/esp32s3_microros/bootloader.bin
+            .pio/build/esp32s3_microros/partitions.bin
+
+  build-and-release:
+    needs: build-firmware
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download ESP32-S3 firmware binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: esp32s3-microros-firmware
+          path: .pio/build/esp32s3_microros
+      - name: Install ROS 2 Jazzy build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg2 lsb-release software-properties-common
+          sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+            -o /usr/share/keyrings/ros-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
+            | sudo tee /etc/apt/sources.list.d/ros2.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y \
+            ros-jazzy-ros-base \
+            ros-jazzy-nav2-bringup \
+            ros-jazzy-slam-toolbox \
+            ros-jazzy-robot-localization \
+            ros-jazzy-sensor-msgs \
+            ros-jazzy-geometry-msgs \
+            ros-jazzy-tf2-ros \
+            ros-jazzy-tf2-geometry-msgs \
+            ros-jazzy-message-filters \
+            ros-jazzy-visualization-msgs \
+            ros-jazzy-xacro \
+            python3-colcon-common-extensions \
+            python3-rosdep
+      - name: Build atomic ROS 2 + firmware OTA bundle
+        env:
+          VERSION: ${{ needs.build-firmware.outputs.version }}
+        run: |
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${VERSION}"
+          bash deploy/scripts/build_release.sh \
+            --version "$VERSION" \
+            --skip-firmware-build \
+            --base-url "$BASE_URL"
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-firmware.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            dist/dynamuhsim-"$VERSION"-arm64.tar.gz \
+            dist/dynamuhsim-"$VERSION"-arm64.tar.gz.sha256 \
+            dist/release-manifest.json \
+            --title "DynamuhSim OTA $VERSION" \
+            --notes "Automated ARM64 Jetson ROS 2 + ESP32-S3 micro-ROS OTA release for $VERSION" \
+            --verify-tag || \
+          gh release upload "$VERSION" \
+            dist/dynamuhsim-"$VERSION"-arm64.tar.gz \
+            dist/dynamuhsim-"$VERSION"-arm64.tar.gz.sha256 \
+            dist/release-manifest.json \
+            --clobber

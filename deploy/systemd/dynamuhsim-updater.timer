@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic check for DynamuhSim OTA releases
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+Persistent=true
+Unit=dynamuhsim-updater.service
+
+[Install]
+WantedBy=timers.target

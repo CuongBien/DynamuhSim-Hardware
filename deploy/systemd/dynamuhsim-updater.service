@@ -1,0 +1,12 @@
+[Unit]
+Description=DynamuhSim Jetson & Firmware Atomic OTA Updater
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wina_robot
+Group=dialout
+WorkingDirectory=/opt/dynamuhsim
+Environment=DYNAMUHSIM_OTA_ROOT=/opt/dynamuhsim
+ExecStart=/usr/bin/python3 /opt/dynamuhsim/bin/updater.py --root /opt/dynamuhsim update

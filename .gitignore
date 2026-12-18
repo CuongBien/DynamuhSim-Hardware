@@ -20,3 +20,6 @@ include/config/network_secrets.h
 *.log
 /core
 /core.*
+
+# OTA release build artifacts.
+dist/
