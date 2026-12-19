@@ -9,9 +9,9 @@ def add_social_critic(params, weight):
     mppi = server["FollowPath"]
     if (
         mppi["plugin"] != "nav2_mppi_controller::MPPIController"
-        or mppi.get("motion_model") != "Omni"
+        or mppi.get("motion_model") not in ("Omni", "DiffDrive")
     ):
-        raise ValueError("Expected E09 FollowPath with MPPI Omni")
+        raise ValueError("Expected E09 FollowPath with MPPI Omni or DiffDrive")
     critics = mppi["critics"]
     if not isinstance(critics, list) or not {
         "CostCritic",

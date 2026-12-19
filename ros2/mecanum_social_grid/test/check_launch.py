@@ -123,5 +123,18 @@ class LaunchTests(unittest.TestCase):
             add_social_critic(cfg, 6.0)
 
 
+class DrivetrainConsistencyTests(unittest.TestCase):
+    def test_mppi_model_matches_smoother(self):
+        # Omni with a zero smoother Y axis stalls: MPPI plans strafing that never runs.
+        for opts in [{}, {"social_mode": "mppi"}]:
+            _, cfg = runtime(**opts)
+            mppi = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+            smoother = cfg["velocity_smoother"]["ros__parameters"]
+            lateral = [smoother[k][1] for k in ("max_velocity", "min_velocity", "max_accel", "max_decel")]
+            self.assertEqual(mppi["motion_model"], "DiffDrive")
+            self.assertEqual(mppi["vy_max"], 0.0)
+            self.assertEqual(lateral, [0.0, 0.0, 0.0, 0.0])
+
+
 if __name__ == "__main__":
     unittest.main()

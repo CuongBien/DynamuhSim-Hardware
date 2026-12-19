@@ -28,9 +28,26 @@ phát vận tốc.
 | [navigation.launch.py](../ros2/dynamuhsim_navigation/launch/navigation.launch.py) | Thêm `social_mode` (`off`/`shadow`/`mppi`), `social_weight`, `social_detector`. Khi social bật: mặc định mở camera và bật align depth cho YOLO. |
 | [social.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/social.py) | Chỉ thêm critic vào YAML runtime khi `social_mode:=mppi`. YAML gốc không đổi. |
 | [setup_social.sh](../setup_social.sh) | Tạo venv CPU, build workspace, chạy test và self-test. |
+| [nav2_mecanum.yaml](../ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml) | MPPI `Omni` → **`DiffDrive`**, `vy_max 0.2` → `0.0`, khớp với velocity smoother đang khóa Y. |
+| [ros_node.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/ros_node.py) | CommandOwner nâng tốc lệnh chậm theo vector (vx, vy), không nhân `vy` theo hệ số của `vx`. |
 
-Không đổi: giới hạn vận tốc/gia tốc, velocity smoother (vẫn khóa `vy = 0`),
-Collision Monitor, CommandOwner, firmware.
+Không đổi: giới hạn vận tốc/gia tốc trục X và xoay, velocity smoother, Collision
+Monitor, firmware.
+
+### Vì sao đổi MPPI sang DiffDrive
+
+Nhánh gốc E09 dùng MPPI `Omni` (`vy_max 0.2`) nhưng velocity smoother kẹp Y về 0.
+MPPI Jazzy lấy vận tốc đo từ odom làm trạng thái đầu, nên mỗi chu kỳ chỉ tăng `vy`
+được 0,075 m/s, rồi smoother lại xóa. Quỹ đạo có đi ngang không bao giờ được thực
+thi. Mô phỏng vòng kín với `controller_server` và `velocity_smoother` thật của Nav2
+1.3.14:
+
+| Cấu hình | Ngang 0,8 m | Chéo (0,6; 0,6) | Thẳng 1 m |
+|---|---|---|---|
+| E09 gốc: Omni + smoother Y = 0 | **ABORTED** sau 17,4 s | **ABORTED** sau 15,8 s | Đạt, 3,0 s |
+| Nhánh này: DiffDrive + smoother Y = 0 | Đạt, 4,65 s | Đạt, 3,15 s | Đạt, 3,0 s |
+
+Muốn đi ngang, dùng nhánh `feat/e09-mecanum-strafe-rgbd-tutr` (Omni + smoother Y mở).
 
 ## 1. Cài đặt trên Jetson
 
@@ -167,9 +184,8 @@ ros2 topic echo /social/tracks --once
 
 ## 5. Giới hạn trước khi chạy thật
 
-- Velocity smoother E09 vẫn đặt thành phần Y của `max_velocity`, `min_velocity`,
-  `max_accel`, `max_decel` bằng 0, nên **vy do MPPI đề xuất bị đưa về 0**. Robot
-  chỉ né bằng vx/ωz. Mở khóa ngang chỉ sau khi đo gia tốc và phanh ngang thật.
+- Nhánh này khóa đi ngang ở cả MPPI và smoother. Robot chỉ né người bằng vx/ωz.
+  Đi ngang có ở nhánh `feat/e09-mecanum-strafe-rgbd-tutr`.
 - MPPI horizon 1,75 s; critic chỉ chấm phần ≤ 1,2 s kể từ stamp ảnh. Phần còn lại
   do các critic sẵn có chấm.
 - YOLO với camera thấp (21 cm) có thể không nhận được người bị cắt thân trên. Đo

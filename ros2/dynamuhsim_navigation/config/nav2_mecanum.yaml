@@ -106,14 +106,16 @@ controller_server:
       wz_std: 0.45
       vx_max: 0.28
       vx_min: -0.18
-      vy_max: 0.2
+      vy_max: 0.0  # lateral locked: must match velocity_smoother Y = 0
       wz_max: 1.0
       iteration_count: 2
       prune_distance: 1.5
       transform_tolerance: 0.2
       temperature: 0.3
       gamma: 0.015
-      motion_model: "Omni"
+      # Omni with a zero smoother Y axis stalls: MPPI plans strafing the base never
+      # receives. Use feat/e09-mecanum-strafe-rgbd-tutr to drive laterally.
+      motion_model: "DiffDrive"
       visualize: true
       regenerate_noises: true
       TrajectoryVisualizer:
