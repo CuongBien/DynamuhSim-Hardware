@@ -5,9 +5,36 @@
 #include "config/settings.h"
 
 namespace Drivers {
+namespace {
+constexpr int expectedId = 0xEA;
+
+struct IdentityRead {
+  int pointerCode;
+  int received;
+  int id;
+};
+
+// Use only before SparkFun takes ownership of the register bank.
+IdentityRead readIdentity(uint8_t address) {
+  Wire.beginTransmission(address);
+  if (Wire.write(uint8_t(0x00)) != 1) {
+    Wire.endTransmission(true);  // Release Wire's lock without queuing a repeated START.
+    return {1, -1, -1};
+  }
+  // ESP32 defers the write and repeated START until requestFrom().
+  const int pointer = Wire.endTransmission(false);
+  if (pointer != 0) return {pointer, -1, -1};
+  const int received = int(Wire.requestFrom(address, size_t(1), true));
+  const int id = received == 1 && Wire.available() == 1 ? Wire.read() : -1;
+  while (Wire.available()) Wire.read();
+  return {pointer, received, id};
+}
+}  // namespace
+
 bool ImuDriver::beginBus() {
   ++startup.attempt;
   startup.probeCodes.fill(-1);
+  startup.directIds.fill(-1);
   startup.bankCodes.fill(-1);
   startup.pointerCodes.fill(-1);
   startup.receivedBytes.fill(-1);
@@ -63,21 +90,9 @@ bool ImuDriver::busFailure(const char *status) {
   return false;
 }
 void ImuDriver::begin() {
-  busReady = beginBus(); // Explicit SDA16/SCL17 before scan or SparkFun begin.
+  busReady = beginBus();
   if (!busReady) { lastProbe = millis(); return; }
   delay(100); // Sensor power-up settling; motor task is already running at STOP.
-  unsigned found = 0;
-  for (uint8_t address = 0x08; address <= 0x77; ++address) {
-    Wire.beginTransmission(address);
-    const uint8_t status = Wire.endTransmission();
-    if (status == 0) { ++found; Serial.printf("[IMU][INFO] I2C scan ACK 0x%02X\n", address); }
-    else if (status >= 4) {
-      Serial.printf("[IMU][ERROR] I2C scan aborted at 0x%02X, bus_error=%u\n", address, status);
-      break;
-    }
-  }
-  Serial.printf("[IMU][INFO] I2C scan complete: %u devices, SDA=%u SCL=%u, %lu Hz\n",
-                found, Config::SDA_PIN, Config::SCL_PIN, static_cast<unsigned long>(Config::I2C_HZ));
   probeImu();
 }
 Communication::ImuReading ImuDriver::snapshot() const {
@@ -148,31 +163,39 @@ void ImuDriver::probeImu() {
       else if (busStatus != 2) probeFailure = "PROBE_ERR";
       if (logErrors) Serial.printf("[IMU][WARN] I2C address=0x%02X probe_error=%u (SDA=%u SCL=%u)\n",
                     address, busStatus, Config::SDA_PIN, Config::SCL_PIN);
-      continue;
+    } else if (logErrors) {
+      Serial.printf("[IMU][INFO] I2C ACK at 0x%02X\n", address);
     }
-    if (logErrors) Serial.printf("[IMU][INFO] I2C ACK at 0x%02X\n", address);
+  }
+  // Wire maps both ESP_FAIL and ESP_ERR_NOT_FOUND to 2 for an empty probe.
+  // Only on a double miss with idle lines, try a register transaction once
+  // per address. Never configure a non-ACKing candidate on that evidence alone.
+  const bool tryDirect = startup.probeCodes[0] == 2 && startup.probeCodes[1] == 2 &&
+                         startup.sda == 1 && startup.scl == 1;
+  for (uint8_t address : {0x68, 0x69}) {
+    const size_t index = address - 0x68;
+    if (startup.probeCodes[index] != 0) {
+      if (!tryDirect) continue;
+      const auto direct = readIdentity(address);
+      startup.directIds[index] = direct.id < 0 ? -2 : direct.id;
+      if (direct.id != expectedId) continue;
+    }
     // Confirm a real WHO_AM_I before allowing library initialization/reset.
     // Raw bank access ends here; begin invalidates the library's bank cache.
     Wire.beginTransmission(address);
-    Wire.write(uint8_t(0x7F)); Wire.write(uint8_t(0));
+    const bool queued = Wire.write(uint8_t(0x7F)) == 1 && Wire.write(uint8_t(0)) == 1;
     const auto bankStatus = Wire.endTransmission(true);
-    startup.bankCodes[index] = bankStatus;
-    if (bankStatus != 0) { identityFailure = "BANK0_TX_ERR"; continue; }
-    Wire.beginTransmission(address); Wire.write(uint8_t(0));
-    // On ESP32, this queues a repeated start; requestFrom executes both phases.
-    const auto pointerStatus = Wire.endTransmission(false);
-    startup.pointerCodes[index] = pointerStatus;
-    if (pointerStatus != 0) { identityFailure = "WHOAMI_TX_ERR"; continue; }
-    const size_t received = Wire.requestFrom(address, size_t(1), true);
-    startup.receivedBytes[index] = static_cast<int>(received);
-    const int identity = Wire.available() ? Wire.read() : -1;
-    while (Wire.available()) Wire.read();
-    if (received != 1 || identity < 0) { identityFailure = "WHOAMI_RX_ERR"; continue; }
-    startup.identities[index] = identity;
-    if (identity != 0xEA) {
+    startup.bankCodes[index] = queued ? bankStatus : 1;
+    if (startup.bankCodes[index] != 0) { identityFailure = "BANK0_TX_ERR"; continue; }
+    const auto result = readIdentity(address);
+    startup.pointerCodes[index] = result.pointerCode;
+    startup.receivedBytes[index] = result.received;
+    if (result.pointerCode != 0) { identityFailure = "WHOAMI_TX_ERR"; continue; }
+    if (result.id < 0) { identityFailure = "WHOAMI_RX_ERR"; continue; }
+    startup.identities[index] = result.id;
+    if (result.id != expectedId) {
       identityFailure = "WHOAMI_BAD_ID";
-      if (logErrors) Serial.printf("[IMU][WARN] addr=0x%02X WHO_AM_I unavailable/invalid tx=%u bytes=%u id=%d\n",
-                                  address, pointerStatus, unsigned(received), identity);
+      if (logErrors) Serial.printf("[IMU][WARN] addr=0x%02X invalid WHO_AM_I=%d\n", address, result.id);
       continue;
     }
     imuAddress = address;
@@ -205,7 +228,7 @@ void ImuDriver::update() {
     settling = false;
     const uint8_t identity = imu.getWhoAmI();
     const auto identityStatus = imu.status;
-    const bool identified = identityStatus == ICM_20948_Stat_Ok && identity == 0xEA;
+    const bool identified = identityStatus == ICM_20948_Stat_Ok && identity == expectedId;
     identityKnown = identified;
     magAvailable = identified && startupStatus == ICM_20948_Stat_Ok;
     imuInitialized = identified && (magAvailable || startSixAxis()) && configureFilter();

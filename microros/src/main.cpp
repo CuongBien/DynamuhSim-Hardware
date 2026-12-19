@@ -411,10 +411,11 @@ bool publishDiagnostics() {
         boot.identities[0],boot.identities[1],boot.beginCode,boot.settleCode,
         boot.firstFailure?boot.firstFailure:"none");
   value(16,"%lld",sample.hasSample?static_cast<long long>(boot.firstSampleMs):-1LL);
-  value(17,"bank=%d/%d ptr=%d/%d rx=%d/%d read=%s code=%d",
+  value(17,"bank=%d/%d ptr=%d/%d rx=%d/%d read=%s code=%d direct=%d/%d",
         boot.bankCodes[0],boot.bankCodes[1],boot.pointerCodes[0],boot.pointerCodes[1],
         boot.receivedBytes[0],boot.receivedBytes[1],
-        sample.lastReadFailureStage?sample.lastReadFailureStage:"none",sample.lastReadFailureCode);
+        sample.lastReadFailureStage?sample.lastReadFailureStage:"none",sample.lastReadFailureCode,
+        boot.directIds[0],boot.directIds[1]);
   diagStatus.level=(calibrated && encCalibrated && sample.initialized && sample.valid)?0:1;
   std::snprintf(diagText,sizeof(diagText),"%s",reason);diagStatus.message.size=std::strlen(diagText);
   diagMessage.header.stamp={};

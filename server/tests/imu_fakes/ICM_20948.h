@@ -10,6 +10,8 @@ class ICM_20948_I2C {
  public:
   inline static bool ready=true, noMag=false;
   inline static unsigned beginCalls=0;
+  inline static bool lastAd0=false;
+  inline static uint8_t settledId=0xEA;
   inline static ICM_20948_Status_e filterStatus=ICM_20948_Stat_Ok;
   inline static ICM_20948_Status_e transportStatus=ICM_20948_Stat_Ok,burstStatus=ICM_20948_Stat_Ok;
   ICM_20948_Status_e status=ICM_20948_Stat_Ok;
@@ -24,10 +26,10 @@ class ICM_20948_I2C {
     void *user=nullptr;
   } _serif;
   ICM_20948_Status_e begin(TwoWire &,bool ad0) {
-    if (!ad0) return status=ICM_20948_Stat_Err;
+    lastAd0=ad0;
     ++beginCalls; return status=noMag?ICM_20948_Stat_Err:ICM_20948_Stat_Ok;
   }
-  uint8_t getWhoAmI() { status=ICM_20948_Stat_Ok; return 0xEA; }
+  uint8_t getWhoAmI() { status=ICM_20948_Stat_Ok; return settledId; }
   ICM_20948_Status_e checkID() { return status=ICM_20948_Stat_Ok; }
   ICM_20948_Status_e setBank(uint8_t) { return ICM_20948_Stat_Ok; }
   ICM_20948_Status_e sleep(bool) { return ICM_20948_Stat_Ok; }

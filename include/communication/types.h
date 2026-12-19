@@ -14,6 +14,8 @@ struct ImuStartupDiagnostics {
   // Per-attempt values. Address entries are ordered 0x68, 0x69; -1 means unavailable.
   int sda = -1, scl = -1;
   std::array<int, 2> probeCodes{{-1, -1}};
+  // Register 0 read before bank selection: -1 skipped, -2 no complete byte.
+  std::array<int, 2> directIds{{-1, -1}};
   std::array<int, 2> bankCodes{{-1, -1}};
   std::array<int, 2> pointerCodes{{-1, -1}};
   std::array<int, 2> receivedBytes{{-1, -1}};

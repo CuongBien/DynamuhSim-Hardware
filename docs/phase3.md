@@ -57,7 +57,7 @@ IMU chạy riêng trong Arduino loop. Telemetry dùng số đo thật; mất/đ�
 
 Không có Git history truy cập được trong workspace (`git log -- src/main.cpp` báo không phải Git repository), nên không xác minh được commit từng chạy. Đối chiếu mã trước khi tách: `Wire.begin(SDA16,SCL17)` trước SparkFun `begin(Wire, address==0x69)`, bus 100 kHz và hai địa chỉ 0x68/0x69 được giữ nguyên. Pin motor 4–15 không trùng SDA16/SCL17; có static_assert chống trùng chân hoạt động. Không đổi GPIO hoặc điện áp.
 
-`ImuDriver::begin()` khởi tạo bus, chờ ổn định 100 ms, scan ACK 0x08–0x77 một lần. Sau đó dò 0x68 rồi 0x69, SparkFun begin và đọc WHO_AM_I (mong đợi 0xEA); không áp dụng fallback/reset cho thiết bị có ID không đúng. Lỗi startup được in tên trạng thái. Nếu từ kế thất bại nhưng sáu trục còn hoạt động, giữ dữ liệu sáu trục thật và từ trường null. Mất IMU không chặn mạng/motor STOP.
+`ImuDriver::begin()` khởi tạo bus, chờ ổn định 100 ms và chỉ dò 0x68, 0x69. Driver [kiểm tra ID](microros_jetson.md#kiểm-tra-bản-sửa-e09-khi-thấy-probe22) trước khi gọi SparkFun và sau khi chờ ổn định. Nếu từ kế thất bại nhưng sáu trục còn hoạt động, giữ dữ liệu sáu trục thật và từ trường null. Mất IMU không chặn mạng/motor STOP.
 
 Retry IMU mỗi 2 s, log lỗi dò/bus giới hạn 10 s; lỗi đọc được ghi ở thời điểm mất trạng thái. Nếu không thấy ACK, kiểm tra nguồn breakout/mass/dây/pull-up/CS/AD0 theo [sơ đồ gốc](../DynamuhSim_Tang1_SoDoNoiChan.md), ngắt nguồn trước khi thay dây. Không tự kéo I²C lên 5 V hoặc đổi mức logic. Nếu có ACK nhưng WHO_AM_I sai, xác minh model; nếu ID đúng nhưng begin lỗi, dùng trạng thái SparkFun để phân biệt khởi tạo/từ kế. **Chưa xác định nguyên nhân IMU mất kết nối hoặc xác nhận sửa xong trên phần cứng**, vì chưa có log scan/WHO_AM_I từ robot.
 

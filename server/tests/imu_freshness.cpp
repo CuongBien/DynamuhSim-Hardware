@@ -77,6 +77,8 @@ void startupStages() {
   assert(initialProbe.startup.attempt == 1);
   assert(initialProbe.startup.sda == 1 && initialProbe.startup.scl == 1);
   assert(initialProbe.startup.probeCodes[0] == 2 && initialProbe.startup.probeCodes[1] == 2);
+  assert(initialProbe.startup.directIds[0] == -2 && initialProbe.startup.directIds[1] == -2);
+  assert(Wire.directReads[0] == 1 && Wire.directReads[1] == 1);
   assert(initialProbe.startup.identities[0] == -1 && initialProbe.startup.identities[1] == -1);
   assert(initialProbe.startup.bankCodes[0] == -1 && initialProbe.startup.bankCodes[1] == -1);
   assert(!driver.snapshot().valid && driver.snapshot().sampleSeq == 0);
@@ -88,6 +90,7 @@ void startupStages() {
   assert(driver.snapshot().readError && driver.snapshot().sampleSeq == 0);
   assert(driver.snapshot().startup.attempt == 2);
   assert(driver.snapshot().startup.probeCodes[0] == -1 && driver.snapshot().startup.probeCodes[1] == -1);
+  assert(driver.snapshot().startup.directIds[0] == -1 && driver.snapshot().startup.directIds[1] == -1);
   assert(!std::strcmp(driver.snapshot().startup.firstFailure, "PROBE_NACK_ADDR"));
 
   Wire.canBegin = true;
@@ -160,10 +163,120 @@ void startupStages() {
   ICM_20948_I2C::beginCalls = 0;
   clockMs = 0;
 }
+void addressOnlyProbeFails() {
+  for (unsigned target : {0U, 1U}) {
+    Wire = {};
+    ICM_20948_I2C::beginCalls = 0;
+    clockMs = 0;
+    Drivers::ImuDriver driver;
+    Wire.probeCodes = {2, 2};
+    Wire.directIds[target] = 0xEA;
+    driver.begin();
+    assert(driver.snapshot().connected && !driver.snapshot().initialized);
+    assert(Wire.unexpectedAddresses == 0);
+    assert(Wire.bankWrites[target] == 1 && Wire.bankWrites[1-target] == 0);
+    assert(ICM_20948_I2C::beginCalls == 1 && ICM_20948_I2C::lastAd0 == bool(target));
+    clockMs += 250;
+    driver.update();
+    assert(driver.snapshot().initialized && !driver.snapshot().valid);
+    driver.update();
+    const auto sample = driver.snapshot();
+    assert(sample.valid && sample.sampleSeq == 1);
+    assert(sample.startup.probeCodes[0] == 2 && sample.startup.probeCodes[1] == 2);
+    assert(sample.startup.directIds[target] == 0xEA);
+    assert(sample.startup.identities[target] == 0xEA);
+  }
+  Wire = {};
+  ICM_20948_I2C::beginCalls = 0;
+  clockMs = 0;
+}
+void longDisconnectThenReconnect() {
+  Drivers::ImuDriver driver;
+  Wire.probeCodes = {2, 2};
+  driver.begin();
+  for (unsigned attempt = 1; attempt <= 15693; ++attempt) {
+    const auto sample = driver.snapshot();
+    assert(sample.startup.attempt == attempt);
+    assert(!sample.connected && !sample.valid && !sample.hasSample && sample.sampleSeq == 0);
+    assert(!std::strcmp(sample.readStatus, "PROBE_NACK_ADDR"));
+    assert(Wire.directReads[0] == attempt && Wire.directReads[1] == attempt);
+    assert(Wire.bankWrites[0] == 0 && Wire.bankWrites[1] == 0);
+    clockMs += Config::IMU_RETRY_MS - 1;
+    driver.update();
+    assert(driver.snapshot().startup.attempt == attempt);
+    if (attempt == 15693) Wire.directIds[1] = 0xEA;
+    ++clockMs;
+    driver.update();
+  }
+  assert(ICM_20948_I2C::beginCalls == 1);
+  clockMs += 250;
+  driver.update();
+  driver.update();
+  assert(driver.snapshot().valid && driver.snapshot().sampleSeq == 1);
+  Wire = {};
+  ICM_20948_I2C::beginCalls = 0;
+  clockMs = 0;
+}
+void rejectUnsafeRecovery() {
+  Drivers::ImuDriver driver;
+  Wire.probeCodes = {2, 2};
+  Wire.directIds = {0x10, 0xEA};
+  heldLowPin = Config::SCL_PIN;
+  driver.begin();
+  heldLowPin = -1;
+  auto retry = [&]() {
+    assert(!driver.snapshot().initialized && driver.snapshot().sampleSeq == 0);
+    assert(ICM_20948_I2C::beginCalls == 0);
+    clockMs += Config::IMU_RETRY_MS;
+    driver.update();
+  };
+  for (uint8_t code : {4, 5}) {
+    Wire.probeCodes[0] = code;
+    retry();
+  }
+  assert(Wire.directReads[0] == 0 && Wire.directReads[1] == 0);
+  Wire.probeCodes[0] = 2;
+  Wire.identityByteAvailable = false;  // requestFrom returns 1 without a readable byte.
+  retry();
+  assert(driver.snapshot().startup.directIds[1] == -2);
+  assert(Wire.bankWrites[0] == 0 && Wire.bankWrites[1] == 0);
+
+  Wire.identityByteAvailable = true;
+  Wire.identities[1] = 0x00;  // Candidate must also pass the bank 0 check.
+  retry();
+  assert(Wire.bankWrites[0] == 0 && Wire.bankWrites[1] == 1);
+  assert(!std::strcmp(driver.snapshot().readStatus, "WHOAMI_BAD_ID"));
+  Wire.identities[1] = 0xEA;
+  retry();
+  ICM_20948_I2C::settledId = 0x00;
+  clockMs += 250;
+  driver.update();
+  assert(!std::strcmp(driver.snapshot().readStatus, "SETTLE_NO_ID"));
+  assert(!driver.snapshot().valid && driver.snapshot().sampleSeq == 0);
+
+  // A later normal ACK must preserve prior failure history, not stale fallback data.
+  ICM_20948_I2C::settledId = 0xEA;
+  Wire.probeCodes = {2, 0};
+  clockMs += Config::IMU_RETRY_MS;
+  driver.update();
+  clockMs += 250;
+  driver.update();
+  driver.update();
+  const auto sample = driver.snapshot();
+  assert(sample.valid && sample.sampleSeq == 1);
+  assert(sample.startup.directIds[0] == -1 && sample.startup.directIds[1] == -1);
+  assert(!std::strcmp(sample.startup.firstFailure, "PROBE_NACK_ADDR"));
+  Wire = {};
+  ICM_20948_I2C::beginCalls = 0;
+  clockMs = 0;
+}
 int main() {
   retryAfterFailedWireEnd();
   retryAfterPartialWireBegin();
   startupStages();
+  addressOnlyProbeFails();
+  longDisconnectThenReconnect();
+  rejectUnsafeRecovery();
   Drivers::ImuDriver driver;
   ICM_20948_I2C::noMag=true; // Failed full begin can recover real six-axis mode.
   driver.begin(); clockMs+=250; driver.update();
@@ -210,5 +323,5 @@ int main() {
   clockMs+=20;driver.update();assert(ICM_20948_I2C::beginCalls==3); // Immediate no-sample recovery.
   clockMs+=250;driver.update();ICM_20948_I2C::ready=true;clockMs+=20;driver.update();
   assert(driver.snapshot().valid && driver.snapshot().sampleSeq==4);
-  std::cout<<"PASS: fresh/stale, unchanged timestamps/count, I2C and no-sample recovery/backoff, real units, mag unavailable\n";
+  std::cout<<"PASS: probe recovery, identity checks, fresh/stale, I2C and no-sample backoff, real units, mag unavailable\n";
 }

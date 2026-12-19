@@ -37,8 +37,8 @@ trên thiết bị. Không hạ/nâng framework của bản web để xử lý t
 - `microros/src/main.cpp`: task motor, task IMU, ROS state machine, publisher/subscriber.
 - `microros/src/control.cpp`, `include/microros/control.h`: policy/mixer open-loop có test.
 - `include/microros/config.h`: toàn bộ thông số hiệu chuẩn, giới hạn và tên joint.
-- `microros/src/imu_silent.cpp`: tái sử dụng nguyên IMU driver, tắt riêng log chữ của
-  translation unit này. Driver bản web không sửa.
+- `microros/src/imu_silent.cpp` dùng chung driver IMU với bản web và tắt log
+  văn bản để bảo vệ đường truyền micro-ROS.
 - `microros/colcon.meta`: ba publisher, một subscription, history nhỏ, MTU custom 2048
   để DiagnosticArray best-effort không vượt gói mặc định nhỏ.
 - `microros/build.py`: helper staging cho đường dẫn project có dấu cách.
@@ -54,8 +54,10 @@ main micro-ROS cũng không lọt vào build web mặc định.
 
 ### Bắt buộc đo trước khi cho MOVE
 
-Mặc định `CALIBRATION.confirmed=false`, kích thước/hệ số/giới hạn vận tốc bằng 0:
-mọi MOVE bị chặn, diagnostics báo `UNCALIBRATED`.
+**Nhánh E09 đã bật truyền động và hiệu chuẩn.** Giữ nguồn công suất động cơ
+ngắt và dừng mọi nguồn lệnh khi nạp, kiểm tra IMU hoặc đổi dây. Xem đúng
+[`CALIBRATION`, `ENCODER` và `PID`](../include/microros/config.h) của bản đang nạp.
+Ví dụ về trạng thái `UNCALIBRATED` chỉ áp dụng khi chưa có hiệu chuẩn hợp lệ.
 
 Trong `include/microros/config.h`, chỉ sửa sau khi xác minh:
 
@@ -64,11 +66,10 @@ Trong `include/microros/config.h`, chỉ sửa sau khi xác minh:
 - wheelRadPerSecAtFullPwm: vận tốc góc trục ra đo được ở duty 255, rad/s,
   theo FL/FR/RL/RR. Không lấy GA25 “280RPM” làm giá trị hiệu chuẩn mặc định.
 - maxVx/maxVy: m/s; maxWz: rad/s, giới hạn đã chọn cho robot thật.
-- maxPwm: giới hạn duty; mặc định 64/255 là giới hạn phần mềm, không phải RPM.
+- maxPwm là giới hạn duty. Cấu hình E09 đặt 255.
 - confirmed=true chỉ sau khi có đủ số đo; JOINT_NAMES để khớp URDF sau này.
 
-Chưa có encoder/PID nên đây là phép ánh xạ open-loop xấp xỉ, không bảo đảm đạt đúng
-vận tốc vật lý. Không gán m/s trực tiếp thành PWM. Mixer dùng động học bánh X,
+E09 dùng encoder và PID từng bánh. Không gán m/s trực tiếp thành PWM. Mixer dùng động học bánh X,
 chuẩn hóa đồng thời bốn đầu ra, invert vẫn chỉ ở MotorDriver. Mapping và invert
 FL/RL=true, FR/RR=false lấy từ cấu hình hiện tại, không sao chép hoặc đổi dấu lần hai.
 
@@ -195,12 +196,11 @@ Node `/dynamuhsim/dynamuhsim_base`:
 | `/dynamuhsim/joint_states` | sensor_msgs/msg/JointState | Có publisher nhưng chưa publish khi encoder unavailable |
 | `/dynamuhsim/diagnostics` | diagnostic_msgs/msg/DiagnosticArray | Best effort khoảng 1 Hz, buffer cố định |
 
-Encoder chưa được khởi tạo, không có position/velocity/RPM giả. Diagnostics luôn
-báo unavailable. Từ kế, odometry, PID và orientation không tích hợp ở lượt này.
-Imu dùng frame_id=imu_link, gyro °/s đổi sang rad/s một lần, accel m/s²;
-orientation_covariance[0]=-1, covariance còn lại 0 nghĩa unknown, không phải số đo
-chính xác. Stamp lấy epoch Agent trừ tuổi mẫu trên ESP32; không dùng millis làm
-Unix time. Khi chưa sync: không publish IMU; diagnostics báo UNSYNCED, stamp zero.
+Encoder và IMU có trạng thái riêng. Encoder báo `ready` vẫn có thể đi cùng
+`imu_initialized=false`. IMU dùng `frame_id=imu_link`, gyro °/s đổi sang rad/s
+một lần và accel tính bằng m/s². `orientation_covariance[0]=-1` báo không có
+ước lượng hướng. Stamp lấy epoch Agent trừ tuổi mẫu trên ESP32. Khi chưa
+đồng bộ, ESP32 dừng phát mẫu IMU và báo `UNSYNCED_IMU_NOT_PUBLISHED`.
 Polling cảm biến 20 ms; publish tối đa 20 Hz, lấy mẫu mới nhất chưa công bố để
 chừa băng thông cho diagnostics ở UART 115200 (Imu khoảng 320+ byte mỗi mẫu).
 Diagnostics mất cùng Agent: Jetson phải xem việc topic ngừng cập nhật là mất
@@ -223,6 +223,45 @@ Giữ đúng một publisher điều khiển (hoặc một mux đã kiểm tra t
 chạy song song Nav2/teleop thử nghiệm vào cùng topic khi chưa phân quyền nguồn lệnh.
 
 ## PBL6: xử lý IMU mất phản hồi sau khi cấp nguồn
+
+### Kiểm tra bản sửa E09 khi thấy `probe=2/2`
+
+Hai commit `41a5a3e` (dynamic perception) và `b3d3158` (depth STGCNN) dùng cùng
+driver IMU, firmware micro-ROS và EKF. [Nhật ký E09](E09_AND_CORRIDOR_README.md)
+đã ghi nhận lỗi I²C. Đổi nhánh trên Jetson hoặc chạy `setup_social.sh` không
+thay firmware trên ESP32. Nếu bản tin đầy đủ chỉ tới `imu_first_sample_ms`,
+hãy kiểm tra lại image trên board. Cả hai commit trên đều có `imu_i2c_detail`.
+
+Trên ESP32, giao dịch dò địa chỉ rỗng và giao dịch đọc thanh ghi đi qua hai
+đường khác nhau. [Espressif](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/i2c.html#i2c-master-probe)
+mô tả giới hạn của phép dò này. Bản sửa chỉ dò hai địa chỉ của ICM-20948.
+Khi cả hai trả mã Wire 2 và SDA/SCL đã ở mức cao trước lúc mở bus, driver thử
+đọc thanh ghi 0x00 mỗi địa chỉ tối đa một lần. Chỉ khi đọc được 0xEA mới
+chọn bank 0 rồi kiểm tra lại [WHO_AM_I theo TDK](https://product.tdk.com/system/files/dam/doc/product/sensor/mortion-inertial/imu/data_sheet/ds-000189-icm-20948-v1.5.pdf#page=36)
+trước khi gọi SparkFun. Vẫn cần ID đúng sau 250 ms, cấu hình thành công và
+mẫu mới hợp lệ. Nếu thiết bị im lặng, driver tiếp tục báo lỗi, thử lại sau 2 giây.
+
+1. Dừng launch và Agent, ngắt nguồn công suất động cơ. Trên máy nối USB với
+   ESP32-S3, [build và nạp đúng bản micro-ROS](#build-trên-máy-phát-triển)
+   sau khi kiểm tra cổng. Giữ nguyên thông số hiệu chuẩn đã xác nhận của xe.
+2. Khởi động lại Agent, giữ Auto tắt. Từ terminal đã source ROS 2 cùng domain,
+   xem ít nhất hai bản tin liên tiếp rồi kiểm tra mẫu thực tế.
+
+```bash
+timeout -s INT 6s ros2 topic echo /dynamuhsim/diagnostics --qos-reliability best_effort
+ros2 topic echo /dynamuhsim/imu/data_raw --qos-reliability best_effort --once --timeout 5
+```
+
+Trong `imu_i2c_detail`, `direct` cho biết kết quả đọc bổ sung tại 0x68/0x69.
+Giá trị -1 nghĩa là bỏ qua, -2 là không có một byte hoàn chỉnh, 0–255 là
+byte nhận được. `direct=-2/234` và `id=-1/234` cho thấy đường đọc bổ sung
+đã xác nhận ID tại 0x69. Khi dò bình thường thành công, `direct=-1/-1` là
+bình thường. Nếu không thấy `direct=`, kiểm tra phiên bản đã nạp.
+
+Nếu `direct=-2/-2` lặp lại, [kiểm tra nguồn và dây tại module](#xử-lý-theo-kết-quả-trên-robot).
+Chỉ xác nhận dữ liệu khi `imu_initialized=true`, `imu_sample_seq` tăng và
+`/dynamuhsim/imu/data_raw` có mẫu mới. Trạng thái `SAFE` của bộ kiểm tra
+mặt sàn không đánh giá IMU.
 
 ### Dấu hiệu và kết quả đã ghi
 
@@ -314,10 +353,13 @@ bảng trên. Tiếp tục khóa Manual đến khi đạt đủ các điều ki�
 
 ## Quy trình thử điều khiển có kiểm soát
 
-1. Giữ calibration mặc định: kiểm tra node, diagnostics và IMU trước; MOVE bị chặn.
+1. Ngắt nguồn công suất động cơ, khóa điều khiển và kiểm tra node, diagnostics,
+   IMU trước. Cấu hình mặc định của E09 đã có hiệu chuẩn.
 2. Chỉ sau đo/điền đủ calibration, xác minh bánh X, nguồn/GND/logic phù hợp, kê bánh
    khỏi sàn và có công tắc ngắt nguồn mới thử motion. Không tự giả định an toàn điện.
-3. Khi Agent vừa nối/reconnect, gửi zero để mở chốt local. Đây không phải lệnh MOVE:
+3. Khi Agent vừa kết nối, CommandOwner đang bật sẽ gửi zero để mở chốt local.
+   Nếu đang chạy Nav2 hoặc bridge web, không chạy các lệnh phát trực tiếp bên
+   dưới. Chúng chỉ dành cho thử nghiệm riêng trên bàn với duy nhất một nguồn lệnh.
 
 ```bash
 ros2 topic pub --once /dynamuhsim/cmd_vel geometry_msgs/msg/Twist \

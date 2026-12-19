@@ -37,6 +37,9 @@ E09 độc lập với đường depth này. Không cần chạy `dynamic_percep
 Khi chuyển giữa các nhánh dùng cùng tên package `mecanum_social_grid`, dừng
 phiên cũ, chạy lại setup và mở terminal mới trước khi tiếp tục.
 
+Nếu ESP32 báo `PROBE_NACK_ADDR`, xem [cách kiểm tra và nạp bản sửa IMU](microros_jetson.md#kiểm-tra-bản-sửa-e09-khi-thấy-probe22).
+`setup_social.sh` chỉ cài các gói trên Jetson. Firmware trên ESP32 giữ nguyên.
+
 Dùng các driver và phụ thuộc E09 đã cài. Nếu thiếu công cụ build hoặc PCL
 trong môi trường Jazzy Ubuntu 24.04, bổ sung các gói tương ứng.
 

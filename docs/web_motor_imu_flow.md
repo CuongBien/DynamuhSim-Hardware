@@ -132,7 +132,7 @@ Yêu cầu dừng dưới 500 ms được thiết kế bằng lease tối đa 40
 
 Nguồn: `src/drivers/imu_driver.cpp`, `include/config/settings.h`, `src/main.cpp`; dependency SparkFun ICM-20948 **1.3.2** theo `platformio.ini`.
 
-1. Khởi tạo `Wire.begin(16,17)`, đặt **100 kHz**, timeout **20 ms**. Scan địa chỉ 0x08–0x77 lúc boot, dừng scan nếu gặp lỗi bus từ mã 4 trở lên.
+1. Khởi tạo `Wire.begin(16,17,100000)`, timeout **20 ms**. Chỉ dò hai địa chỉ IMU. Nếu cả hai trả mã 2 và hai đường bus ban đầu ở mức cao, [thử đọc trực tiếp thanh ghi 0x00](microros_jetson.md#kiểm-tra-bản-sửa-e09-khi-thấy-probe22) và yêu cầu giá trị 0xEA trước khi chọn bank.
 2. Probe 0x68 trước rồi 0x69. ACK chưa đủ: ghi bank select register 0x7F=0, đọc WHO_AM_I register 0x00 bằng repeated-start; yêu cầu giao dịch thành công, nhận một byte và ID=0xEA.
 3. Gọi `imu.begin(Wire, address == 0x69)`: tham số thứ hai là bit AD0, không truyền nguyên địa chỉ.
 4. Chờ settle 250 ms bằng millis. Đọc ID qua thư viện; nếu begin/ID hợp lệ thì dùng cấu hình mặc định. Nếu begin lỗi nhưng ID hợp lệ, thử cấu hình accel/gyro sáu trục có kiểm tra kết quả, không reset lần hai, để từ kế lỗi không nhất thiết chặn accel/gyro.
