@@ -19,6 +19,7 @@
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>mecanum_social_grid</exec_depend>
   <depend>nav_msgs</depend>
   <exec_depend>nav2_behaviors</exec_depend>
   <exec_depend>nav2_bringup</exec_depend>

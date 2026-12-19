@@ -20,6 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
+from dynamuhsim_control.social import add_social_critic
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -113,6 +114,21 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         )
     if mask:
         add_keepout_filters(base_cfg)
+    social_actions = []
+    mode = LaunchConfiguration("social_mode", default="off").perform(context)
+    if mode in ("shadow", "mppi"):
+        if mode == "mppi":
+            add_social_critic(base_cfg, LaunchConfiguration("social_weight", default="6.0").perform(context))
+        social_share = get_package_share_directory("mecanum_social_grid")
+        social_actions.append(GroupAction(scoped=True, actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social_depth.launch.py")),
+                launch_arguments={
+                    "social_mode": mode,
+                    "use_sim_time": "false",
+                }.items(),
+            )
+        ]))
     runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
     directory = Path(runtime_config.name)
     if mask and use_traversability:
@@ -126,6 +142,7 @@ def _nav2_bringup_setup(context, *args, **kwargs):
 
     return [
         RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=remove_runtime_config)])),
+        *social_actions,
         *(_keepout_servers(mask) if mask else []),
         GroupAction(
             actions=[
@@ -179,7 +196,14 @@ def generate_launch_description():
     use_lidar_arg = DeclareLaunchArgument(
         "use_lidar", default_value="true", description="Start the C1 driver; false uses an existing /scan publisher.",
     )
-    use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
+    use_camera_arg = DeclareLaunchArgument(
+        "use_camera",
+        default_value=PythonExpression([
+            "'true' if '", LaunchConfiguration("social_mode"), "' != 'off' else 'false'",
+        ]),
+        description="Start the D435i for social depth by default. Set false for an existing driver. "
+                    "Depth costmap, traversability and visual odometry still require the driver.",
+    )
     use_depth_costmap_arg = DeclareLaunchArgument(
         "use_depth_costmap",
         default_value="false",
@@ -346,6 +370,14 @@ def generate_launch_description():
         xauth_env,
         map_arg,
         params_arg,
+        DeclareLaunchArgument(
+            "social_mode", default_value="off", choices=["off", "shadow", "mppi"],
+            description="D435i raw depth + Social-STGCNN. Only mppi adds SocialGridCritic.",
+        ),
+        DeclareLaunchArgument(
+            "social_weight", default_value="6.0",
+            description="Non-negative MPPI social cost weight. Zero disables its contribution.",
+        ),
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
         odom_source_arg,
