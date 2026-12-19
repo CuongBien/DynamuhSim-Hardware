@@ -29,10 +29,11 @@ lidar:
   yaw: 3.141592653589793  # verified for both YDLIDAR X3 and RPLIDAR C1 (cable forward / 0 deg backward)
 
 camera:
-  # Measured E07.1B placement: 7.5 cm forward of wheel center, 17 cm from floor, level forward.
+  # E07.1B placement: 7.5 cm forward of wheel center, level forward.
+  # Height re-measured for E09 social navigation: 21 cm from floor (was 17 cm).
   x: 0.075
   y: 0.000
-  z_from_floor: 0.170
+  z_from_floor: 0.210
   roll: 0.0
   pitch: 0.0
   yaw: 0.0

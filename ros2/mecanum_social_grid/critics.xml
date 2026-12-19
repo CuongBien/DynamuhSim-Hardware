@@ -1,0 +1,5 @@
+<library path="social_grid_critic">
+  <class type="mppi::critics::SocialGridCritic" base_class_type="mppi::critics::CriticFunction">
+    <description>Sample future social costs at the timestamp of each rollout pose.</description>
+  </class>
+</library>
