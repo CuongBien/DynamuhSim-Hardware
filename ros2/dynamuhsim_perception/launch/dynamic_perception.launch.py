@@ -3,7 +3,7 @@
 
 import os
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable
 from launch.conditions import IfCondition
@@ -41,7 +41,12 @@ def generate_launch_description():
     odom_frame_arg = DeclareLaunchArgument("odom_frame", default_value="odom")
     base_frame_arg = DeclareLaunchArgument("base_frame", default_value="base_footprint")
     sim_time_arg = DeclareLaunchArgument("use_sim_time", default_value="false")
-    use_human_arg = DeclareLaunchArgument("use_human_detector", default_value="true")
+    has_yolo = os.path.isfile(os.path.join(
+        get_package_prefix("dynamuhsim_perception"), "lib", "dynamuhsim_perception", "human_detector_node"
+    ))
+    use_human_arg = DeclareLaunchArgument(
+        "use_human_detector", default_value="true" if has_yolo else "false"
+    )
     engine_arg = DeclareLaunchArgument(
         "yolo_engine_path",
         default_value=os.path.expanduser("~/.dynamuhsim/models/yolo26n_fp16.engine"),

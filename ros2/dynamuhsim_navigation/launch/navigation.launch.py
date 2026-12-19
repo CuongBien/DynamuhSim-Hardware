@@ -20,6 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
+from dynamuhsim_control.social import add_social_critic
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -113,6 +114,22 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         )
     if mask:
         add_keepout_filters(base_cfg)
+    social_actions = []
+    mode = LaunchConfiguration("social_mode", default="off").perform(context)
+    if mode in ("shadow", "mppi"):
+        if mode == "mppi":
+            add_social_critic(base_cfg, LaunchConfiguration("social_weight", default="6.0").perform(context))
+        social_share = get_package_share_directory("mecanum_social_grid")
+        social_actions.append(GroupAction(scoped=True, actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social_lidar.launch.py")),
+                launch_arguments={
+                    "social_mode": mode,
+                    "start_social_tracker": LaunchConfiguration("start_social_tracker", default="true"),
+                    "use_sim_time": "false",
+                }.items(),
+            )
+        ]))
     runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
     directory = Path(runtime_config.name)
     if mask and use_traversability:
@@ -126,6 +143,7 @@ def _nav2_bringup_setup(context, *args, **kwargs):
 
     return [
         RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=remove_runtime_config)])),
+        *social_actions,
         *(_keepout_servers(mask) if mask else []),
         GroupAction(
             actions=[
@@ -346,6 +364,18 @@ def generate_launch_description():
         xauth_env,
         map_arg,
         params_arg,
+        DeclareLaunchArgument(
+            "social_mode", default_value="off", choices=["off", "shadow", "mppi"],
+            description="E09 LiDAR + Social-STGCNN. Only mppi adds SocialGridCritic.",
+        ),
+        DeclareLaunchArgument(
+            "social_weight", default_value="6.0",
+            description="Non-negative MPPI social cost weight. Zero disables its contribution.",
+        ),
+        DeclareLaunchArgument(
+            "start_social_tracker", default_value="true", choices=["true", "false"],
+            description="Set false if an E09 tracker already publishes /perception/tracked_objects.",
+        ),
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
         odom_source_arg,
