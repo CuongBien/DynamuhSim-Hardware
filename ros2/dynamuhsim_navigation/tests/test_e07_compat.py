@@ -1,4 +1,5 @@
 """Unit checks for E07 firmware diagnostics, deadband shaping, and Collision Monitor gating."""
+import pytest
 import importlib
 import sys
 import time
@@ -154,6 +155,40 @@ def test_deadband_shaping_and_collision_monitor_gate(monkeypatch):
         node.on_nav(NS(linear=NS(x=0.026, y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
         node.tick()
         assert node.created[0].sent[-1] == (0.0, 0.0, 0.0)
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+def test_mecanum_boost_keeps_translation_direction(monkeypatch):
+    """Website path (not collision-checked): canonical control_owner.yaml shaping."""
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True, limits=(0.88, 0.88, 4.40))
+        node.min_vx_active, node.min_vy_active, node.min_wz_active = 0.08, 0.35, 1.20
+        node.vx_deadband, node.vy_deadband, node.wz_deadband = 0.02, 0.02, 0.05
+        node.preserve_curvature = True
+        node.auto_authorize_nav = True
+        node.discover()
+        node.on_diag(_diag("verified_pid_closed_loop"))
+        node.tick()
+
+        def shaped(vx, vy, wz):
+            node.on_nav(NS(linear=NS(x=vx, y=vy, z=0.0), angular=NS(x=0.0, y=0.0, z=wz)))
+            node.tick()
+            return tuple(round(v, 4) for v in node.created[0].sent[-1])
+
+        # Mostly lateral MPPI output: scale the vector until vy reaches its minimum.
+        # The differential-drive rule used to give vy = 0.2 * 0.08 / 0.021 = 0.762.
+        assert shaped(0.021, 0.20, 0.0) == pytest.approx((0.021 * 1.75, 0.35, 0.0), abs=1e-4)
+        vx, vy, _ = shaped(0.03, 0.15, 0.10)
+        assert abs(vy / vx - 5.0) < 1e-3 and vy == 0.35
+        # A component already above its minimum drives the wheels: no boost.
+        assert shaped(0.20, 0.10, 0.0) == (0.2, 0.1, 0.0)
+        assert shaped(0.05, 0.40, 0.0) == (0.05, 0.4, 0.0)
+        # Pure axes keep the established behaviour.
+        assert shaped(0.0, 0.05, 0.0) == (0.0, 0.35, 0.0)
+        assert shaped(0.05, 0.0, 0.2) == (0.08, 0.0, 0.32)
+        assert shaped(0.05, 0.05, 0.0) == (0.08, 0.08, 0.0)
     finally:
         sys.modules.pop("dynamuhsim_control.ros_node", None)
 

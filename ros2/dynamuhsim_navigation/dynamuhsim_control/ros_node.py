@@ -198,6 +198,33 @@ class CommandOwner(Node):
                     self.policy.connectivity(False)
                 self.agent, self.waiting_zero, self.diag_at = agent, waiting, time.monotonic()
 
+    def _boost_translation(self, vx, vy, wz):
+        """Lift a too-slow mecanum translation to the motor minimum, keeping its direction.
+
+        (vx, vy) is one translation vector. A boost is needed only when every
+        nonzero component is below its own active minimum, and then the whole
+        command (with wz, preserving curvature) is scaled by the smallest factor
+        that brings one component to its minimum. Scaling vy by the vx factor
+        alone, as for a differential drive, multiplied lateral speed several times.
+        """
+        if vx == 0.0 and vy == 0.0:
+            return vx, vy, wz
+        max_vx, max_vy, max_wz = self.policy.limits
+        scales = []
+        for v, minimum, limit in ((vx, self.min_vx_active, max_vx), (vy, self.min_vy_active, max_vy)):
+            if v == 0.0:
+                continue
+            target = min(limit, minimum)
+            if target <= 0.0 or abs(v) >= target:
+                return vx, vy, wz  # this component already drives the wheels
+            scales.append(target / abs(v))
+        scale = min(scales)
+        return (
+            max(-max_vx, min(max_vx, vx * scale)),
+            max(-max_vy, min(max_vy, vy * scale)),
+            max(-max_wz, min(max_wz, wz * scale)),
+        )
+
     def _shape_command(self, value):
         vx, vy, wz = value
         max_vx, max_vy, max_wz = self.policy.limits
@@ -209,21 +236,13 @@ class CommandOwner(Node):
         vx = 0.0 if abs(vx) < self.vx_deadband else vx
         vy = 0.0 if abs(vy) < self.vy_deadband else vy
         if not self._cm_stop:
-            if vx != 0.0 and self.min_vx_active > 0.0 and abs(vx) < self.min_vx_active:
-                target_vx = min(max_vx, self.min_vx_active)
-                if self.preserve_curvature and abs(vx) > 1e-6:
-                    scale = target_vx / abs(vx)
-                    if self.allow_strafe and vy != 0.0:
-                        vy = max(-max_vy, min(max_vy, vy * scale))
-                    wz = max(-max_wz, min(max_wz, wz * scale))
-                vx = math.copysign(target_vx, vx)
-
-            if vx == 0.0 and vy != 0.0 and self.min_vy_active > 0.0 and abs(vy) < self.min_vy_active:
-                target_vy = min(max_vy, self.min_vy_active)
-                if self.preserve_curvature and abs(vy) > 1e-6:
-                    scale = target_vy / abs(vy)
-                    wz = max(-max_wz, min(max_wz, wz * scale))
-                vy = math.copysign(target_vy, vy)
+            if self.preserve_curvature:
+                vx, vy, wz = self._boost_translation(vx, vy, wz)
+            else:
+                if vx != 0.0 and self.min_vx_active > 0.0 and abs(vx) < self.min_vx_active:
+                    vx = math.copysign(min(max_vx, self.min_vx_active), vx)
+                if vx == 0.0 and vy != 0.0 and self.min_vy_active > 0.0 and abs(vy) < self.min_vy_active:
+                    vy = math.copysign(min(max_vy, self.min_vy_active), vy)
 
             if self.min_wz_active > 0.0 and vx == 0.0 and vy == 0.0:
                 min_wz = min(self.min_wz_active, 0.55) if self.policy.source == 'autonomous' else self.min_wz_active

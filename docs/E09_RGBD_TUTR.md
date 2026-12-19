@@ -208,15 +208,51 @@ Với `start_web_nav.sh` (`external_command_owner:=true`), CommandOwner nằm tr
 bridge Website và dùng cùng `control_owner.yaml`. Cờ `allow_strafe:=false` khóa
 MPPI và smoother, nên bridge Website không nhận `vy` khác 0.
 
-**Lưu ý `min_vy_active: 0.35`.** Khi `vx = 0` (hoặc `|vx| < 0,02` bị deadband) và
-`0,02 ≤ |vy| < 0,35`, CommandOwner nâng `vy` lên **0,35 m/s** để thắng ma sát tĩnh.
-Khi đó tốc độ thực cao hơn `vy_max` 0,2 của MPPI. Nếu robot đi ngang được ở tốc độ
-thấp hơn, giảm `min_vy_active` sau khi đo.
+### Vì sao Omni + smoother Y = 0 làm xe đứng/bò rồi hủy goal
+
+MPPI Jazzy lấy vận tốc **đo từ odom** làm trạng thái đầu và chỉ cho đổi
+`ay_max × model_dt = 1,5 × 0,05 = 0,075 m/s` mỗi chu kỳ. Khi smoother xóa `vy`,
+odom luôn báo `vy = 0`, nên lệnh ngang kế tiếp lại bị giới hạn ≤ 0,075 rồi lại bị
+xóa. Quỹ đạo MPPI tính (có đi ngang) không bao giờ được thực thi.
+
+Mô phỏng vòng kín với `controller_server` MPPI + `velocity_smoother` thật của Nav2
+1.3.14 và đế omni lý tưởng, đường đi trong `odom`:
+
+| YAML | Ngang 0,8 m | Chéo (0,6; 0,6) | Thẳng 1 m |
+|---|---|---|---|
+| E09 cũ (Y = 0) | **ABORTED** sau 17,4 s, đi được 0,58 m | **ABORTED** sau 15,8 s | Đạt, 3,0 s |
+| Nhánh này (Y = ±0,2) | Đạt, 3,2 s | Đạt, 2,3 s | Đạt, 3,0 s |
+| Nhánh này + `allow_strafe:=false` | Đạt, 4,85 s (xoay rồi đi) | Đạt, 3,15 s | Đạt, 3,0 s |
+
+Quy tắc: MPPI `Omni` thì smoother phải mở trục Y; muốn khóa ngang thì khóa **cả**
+MPPI (`vy_max: 0`) lẫn smoother. Launch tự làm việc này qua `allow_strafe`.
+
+### CommandOwner: nâng tốc kiểu mecanum
+
+Với lệnh chưa qua Collision Monitor (bridge Website khi `nav_collision_checked`
+là `false`, và lệnh tay), CommandOwner nâng lệnh quá chậm lên ngưỡng thắng ma sát
+tĩnh (`min_vx_active 0.08`, `min_vy_active 0.35`). Logic cũ viết cho diff-drive: nâng
+`vx` rồi nhân `vy` theo cùng hệ số, ví dụ `(0.021, 0.20)` → `vy = 0.762 m/s`, gấp
+3,8 lần `vy_max` của MPPI. Bản sửa coi (vx, vy) là một vector. Nếu đã có một trục
+đạt ngưỡng thì không nâng. Nếu cả hai trục dưới ngưỡng thì nhân cả lệnh (gồm `wz`)
+với hệ số nhỏ nhất, vừa đủ để một trục chạm ngưỡng, nên hướng đi được giữ nguyên:
+`(0.021, 0.20)` → `(0.037, 0.35)`. Lệnh chỉ đi thẳng, chỉ đi ngang hoặc quay tại chỗ
+cho kết quả như cũ.
+
+**Lưu ý `min_vy_active: 0.35`.** Đi ngang chậm vẫn được nâng lên 0,35 m/s, cao hơn
+`vy_max` 0,2 của MPPI. Lệnh Nav2 đã qua Collision Monitor (`nav_collision_checked:
+true`, mặc định khi dùng owner cục bộ) **không** được nâng tốc. Khi đó, nếu bánh
+thật cần ≥ 0,35 m/s mới trượt ngang được, xe có thể không bắt đầu đi ngang được từ
+trạng thái đứng yên, vì MPPI chỉ tăng 0,075 mỗi chu kỳ tính từ odom. Kiểm tra ở bước 1
+bên dưới: đặt lệnh tay `vy = 0.1` và `0.2` rồi xem bánh có quay và odom có `vy` không.
+Nếu không, tăng `vy_max` của MPPI (smoother tự theo) hoặc chỉnh PID/PWM tối thiểu
+của firmware.
 
 ### Thử trên robot thật
 
 1. Kê bánh khỏi sàn, chạy `bash start_web_nav.sh`, điều khiển tay đi ngang trái/phải
-   ở 0,2 m/s. Kiểm tra cả 4 bánh quay đúng chiều kiểu X.
+   ở 0,1 và 0,2 m/s. Kiểm tra cả 4 bánh quay đúng chiều kiểu X và
+   `ros2 topic echo /wheel/odom --field twist.twist.linear.y` khác 0.
 2. Đặt robot xuống khu vực trống. Đo quãng trượt khi nhả lệnh ở 0,2 m/s. Nếu
    > 5 cm, giảm `ay_max`/`ay_min` của MPPI (smoother tự theo).
 3. Kiểm tra odom ngang: đi ngang 1 m bằng tay, so `/odometry/filtered` với thước.
