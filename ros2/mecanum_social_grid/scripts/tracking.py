@@ -1,0 +1,101 @@
+"""Constant-velocity Kalman filter for association. Histories use observations only."""
+
+from collections import deque
+
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
+from tutr_core import MAX_TRACKS, STEP_NS
+
+
+def assign(a, b, gate):
+    """Maximum cardinality within gate, then minimum sum of XY distances."""
+    if not len(a) or not len(b):
+        return []
+    distances = cdist(a, b)
+    cost = np.where(distances <= gate, distances, gate * (min(distances.shape) + 1))
+    i, j = linear_sum_assignment(cost)
+    return [(int(u), int(v)) for u, v in zip(i, j) if distances[u, v] <= gate]
+
+
+class Track:
+    def __init__(self, t, xy):
+        self.state = np.r_[xy, 0.0, 0.0]
+        self.cov = np.diag([0.05**2, 0.05**2, 1.0, 1.0])
+        self.samples = deque([(t, xy)], maxlen=100)
+
+    def advance(self, t):
+        dt = (t - self.samples[-1][0]) * 1e-9
+        f = np.eye(4)
+        f[:2, 2:] = np.eye(2) * dt
+        g = np.vstack([np.eye(2) * dt**2 / 2, np.eye(2) * dt])
+        return f @ self.state, f @ self.cov @ f.T + 2.0**2 * g @ g.T
+
+    def update(self, t, xy):
+        x, p = self.advance(t)
+        r = np.eye(2) * 0.05**2
+        k = np.linalg.solve(p[:2, :2] + r, p[:2, :]).T
+        self.state = x + k @ (xy - x[:2])
+        a = np.eye(4)
+        a[:, :2] -= k
+        self.cov = a @ p @ a.T + k @ r @ k.T
+        self.samples.append((t, xy))
+
+    def history(self, t):
+        return resample(self.samples, t)
+
+
+def resample(samples, t):
+    query = np.arange(-7, 1) * STEP_NS
+    stamps, xy = zip(*samples)
+    if stamps[0] - t > query[0] or stamps[-1] != t:
+        return None
+    return np.array(
+        [np.interp(query, np.asarray(stamps, np.int64) - t, z) for z in zip(*xy)],
+        dtype="f",
+    ).T
+
+
+class Tracker:
+    def __init__(self):
+        self.tracks = {}
+        self.time = None
+        self.counter = 0
+
+    def step(self, t, center, xy):
+        """Match only observations at the current detection stamp (integer ns)."""
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        if (
+            t <= 0
+            or not np.isfinite(center).all()
+            or not np.isfinite(xy).all()
+            or (self.time is not None and t <= self.time)
+        ):
+            raise ValueError("Bad detection or time reversal")
+        self.time = t
+        order = np.argsort(np.linalg.norm(xy - center, axis=1), kind="stable")
+        xy = xy[order[:MAX_TRACKS]]
+        self.tracks = {
+            k: v for k, v in self.tracks.items() if t - v.samples[-1][0] <= 2 * STEP_NS
+        }
+        ids = list(self.tracks)
+        estimates = [v.advance(t)[0][:2] for v in self.tracks.values()]
+        used = set()
+        for i, j in assign(estimates, xy, 0.36):
+            track = self.tracks[ids[i]]
+            pt, prev = track.samples[-1]
+            if np.linalg.norm(xy[j] - prev) <= 0.09 + 3.0 * (t - pt) * 1e-9:
+                track.update(t, xy[j])
+                used.add(j)
+        for j, p in enumerate(xy):
+            if j not in used:
+                self.counter += 1
+                self.tracks[str(self.counter)] = Track(t, p)
+        histories, warm = {}, {}
+        for k, v in self.tracks.items():
+            h = v.history(t)
+            if h is not None:
+                histories[k] = h
+            elif v.samples[-1][0] == t:
+                warm[k] = v.samples[-1][1]
+        return histories, warm

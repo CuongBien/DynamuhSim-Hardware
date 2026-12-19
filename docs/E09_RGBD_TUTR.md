@@ -1,0 +1,182 @@
+# E09 RGB-D (YOLO26n) + TUTR cho Nav2 MPPI
+
+Nhánh `feat/e09-rgbd-tutr-mppi` tách từ `feat/e09-dynamic-perception` tại `41a5a3e`.
+Đường xử lý:
+
+```text
+D435i (RGB + depth aligned, 640×480 @ 15 FPS)
+  → human_detector_node (YOLO26n TensorRT FP16, E09.3)
+  → /perception/human_detections (HumanDetectionArray, position_odom)
+  → social_tutr: Kalman + Hungarian, lịch sử 8 điểm × 0,1 s
+  → TUTR Full52 (ONNX, CPU) → 12 vị trí tương lai (1,2 s)
+  → /social/grid: 13 lớp 120×120 ô, 5 cm/ô, frame odom
+  → SocialGridCritic trong MPPI Omni → velocity smoother → Collision Monitor → mux → CommandOwner
+```
+
+[Node dự báo](../ros2/mecanum_social_grid/scripts/tutr_node.py) chỉ nhận
+`class_name == "person"`, `class_id == 0`, `has_odom_pose == true`. Tọa độ đã ở
+`odom` nên không áp TF lần hai. E09 không cấp ID cho detection, nên node dùng
+[tracker riêng](../ros2/mecanum_social_grid/scripts/tracking.py). Node **không**
+phát vận tốc.
+
+## Thay đổi so với `feat/e09-dynamic-perception`
+
+| Thành phần | Thay đổi |
+|---|---|
+| [dimensions.yaml](../ros2/dynamuhsim_description/config/dimensions.yaml) | Camera `z_from_floor` 0,170 → **0,210 m**. LiDAR giữ **0,240 m**. |
+| [mecanum_social_grid](../ros2/mecanum_social_grid) | Gói mới: message `TimedGrid`, plugin `SocialGridCritic`, node TUTR, model [tutr.onnx](../ros2/mecanum_social_grid/model/NOTICE-TUTR.md), launch, RViz, test. |
+| [navigation.launch.py](../ros2/dynamuhsim_navigation/launch/navigation.launch.py) | Thêm `social_mode` (`off`/`shadow`/`mppi`), `social_weight`, `social_detector`. Khi social bật: mặc định mở camera và bật align depth cho YOLO. |
+| [social.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/social.py) | Chỉ thêm critic vào YAML runtime khi `social_mode:=mppi`. YAML gốc không đổi. |
+| [setup_social.sh](../setup_social.sh) | Tạo venv CPU, build workspace, chạy test và self-test. |
+
+Không đổi: giới hạn vận tốc/gia tốc, velocity smoother (vẫn khóa `vy = 0`),
+Collision Monitor, CommandOwner, firmware.
+
+## 1. Cài đặt trên Jetson
+
+Dừng phiên navigation cũ. Trong thư mục repo:
+
+```bash
+git fetch origin
+git switch feat/e09-rgbd-tutr-mppi
+git pull --ff-only
+bash setup_social.sh
+```
+
+Script dùng Python 3.12 hệ thống, tạo venv `~/.local/share/dynamuhsim/social-venv`
+và cài [thư viện CPU](../ros2/mecanum_social_grid/model/requirements.txt) (cần mạng
+lần đầu). Sau đó build vào `~/dynamuhsim_ros2_ws` (cùng workspace mà
+[start_web_nav.sh](../start_web_nav.sh) nạp), gồm cả `dynamuhsim_perception` có
+TensorRT/CUDA. Chờ dòng `TUTR self-test OK`.
+
+Nếu thiếu công cụ:
+
+```bash
+sudo apt install python3-venv python3-colcon-common-extensions libpcl-dev \
+  ros-jazzy-pcl-ros ros-jazzy-nav2-bringup ros-jazzy-nav2-mppi-controller
+```
+
+**Engine YOLO26n.** Nếu script in `WARNING: YOLO26n TensorRT engine not found`,
+build engine một lần trên chính Jetson:
+
+```bash
+bash ros2/dynamuhsim_perception/scripts/build_yolo_trt_engine.sh \
+  /duong/dan/yolo26n.onnx ~/.dynamuhsim/models/yolo26n_fp16.engine
+```
+
+**Camera 21 cm.** Sau khi build, kiểm tra TF (đổi tên frame nếu header khác):
+
+```bash
+source ~/dynamuhsim_ros2_ws/install/setup.bash
+ros2 run tf2_ros tf2_echo base_footprint camera_link     # z ≈ 0.210
+ros2 run tf2_ros tf2_echo base_footprint laser_frame     # z ≈ 0.240
+```
+
+## 2. Chạy shadow khi robot đứng yên
+
+Khóa truyền động, không cấp quyền Auto, không gửi goal. `shadow` phát lưới lên
+`/shadow/grid`, MPPI **không** đọc.
+
+**Terminal A** — chọn một cách:
+
+- Chạy cả stack Website (tự mở camera, YOLO và TUTR):
+
+  ```bash
+  bash start_web_nav.sh social_mode:=shadow
+  ```
+
+- Nếu D435i và TF `odom → base_footprint` đã chạy, chỉ mở detector + TUTR:
+
+  ```bash
+  source /opt/ros/jazzy/setup.bash
+  source ~/dynamuhsim_ros2_ws/install/local_setup.bash
+  ros2 launch mecanum_social_grid social_rgbd.launch.py
+  ```
+
+Nếu `dynamic_perception.launch.py` đã chạy `human_detector_node`, thêm
+`social_detector:=false` (với start_web_nav) hoặc `start_detector:=false` (với
+social_rgbd) để không có hai detector. Node TUTR sẽ từ chối dữ liệu khi thấy hai
+publisher trên `/perception/human_detections`.
+
+**Terminal B** — cho một người đi ngang ở 1,5 / 1,6 / 1,7 m, giữ trong khung hình
+ít nhất 0,7 s mỗi lượt. Thử thêm đứng yên, đổi hướng, người bị cắt thân trên.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/dynamuhsim_ros2_ws/install/local_setup.bash
+ros2 run mecanum_social_grid social_check.py --mode shadow --seconds 30
+```
+
+| Kết quả | Cách đọc |
+|---|---|
+| `observed` | `true` khi có đúng một publisher, lưới có chi phí và có dự báo chuyển động. |
+| `frames_with_person` | Số khung YOLO thấy người có tọa độ odom. Thấp khi người bị cắt thân → kiểm tra góc camera. |
+| `moving_frames_by_id` | Số khung có dự báo theo ID. Nhiều ID cho một người = YOLO mất người > 0,2 s hoặc nhảy vị trí. |
+| `age_p95_ms`, `compute_p95_ms` | Tuổi lưới (từ stamp ảnh màu) và thời gian xử lý TUTR. Tuổi phải < 250 ms. |
+| `grid_expirations`, `continuous_after_first_grid` | Mong đợi 0 và `true`. |
+| `camera_height_tf_m` | Cao độ frame quang học màu so với `base_footprint`. Mong đợi ≈ 0,21. |
+| `controller_subscribed` | `false` ở shadow, `true` ở mppi. |
+
+RViz (cần màn hình): ảnh debug YOLO, marker người E09, lịch sử + dự báo TUTR,
+chi phí tại +0,6 s.
+
+```bash
+rviz2 -d "$(ros2 pkg prefix --share mecanum_social_grid)/rviz/social_rgbd.rviz"
+```
+
+## 3. Ghép vào MPPI
+
+Dừng phiên shadow bằng Ctrl+C rồi chạy:
+
+```bash
+bash start_web_nav.sh social_mode:=mppi social_weight:=6.0
+```
+
+Kiểm tra khi robot vẫn đứng yên:
+
+```bash
+ros2 param get /controller_server FollowPath.critics
+ros2 param get /controller_server FollowPath.SocialGridCritic.cost_weight
+ros2 run mecanum_social_grid social_check.py --mode mppi --seconds 30
+```
+
+Tìm `SocialGridCritic`, trọng số 6,0 và `controller_subscribed: true`. Khi chạy
+FollowPath, log `SocialGridCritic active, weighted spread` xuất hiện lần đầu có
+chênh lệch chi phí giữa các rollout. `social_weight:=0.0` là lượt đối chứng
+(vẫn tải AI, không ảnh hưởng điểm). `social_mode:=off` (mặc định) quay về như cũ.
+
+Với `navigation.launch.py` trực tiếp, thêm cùng các cờ. Lưu ý đối số YAML của
+launch này là `nav2_params_file:=...`.
+
+## 4. Khi không có dự báo
+
+```bash
+ros2 topic hz /perception/human_detections          # ~15 Hz
+ros2 topic echo /perception/human_detections --once  # has_odom_pose: true
+ros2 topic info -v /camera/camera/aligned_depth_to_color/image_raw
+ros2 run tf2_ros tf2_echo odom base_footprint
+ros2 topic echo /social/tracks --once
+```
+
+- Không có `/perception/human_detections`: xem log `human_detector_node` (engine
+  thiếu/sai phiên bản TensorRT, chưa có ảnh aligned depth).
+- `has_odom_pose: false`: thiếu TF camera → odom tại thời điểm ảnh.
+- Log `Expected fresh detections`: tuổi detection > 250 ms (tải CPU/GPU, đồng hồ).
+- Lịch sử 8 điểm cần ≥ 0,7 s quan sát liên tục; trước đó lưới giữ vị trí hiện tại.
+  Mất người > 0,2 s thì tạo ID mới. Dịch chuyển < 8 cm trong 0,7 s coi là đứng yên.
+
+## 5. Giới hạn trước khi chạy thật
+
+- Velocity smoother E09 vẫn đặt thành phần Y của `max_velocity`, `min_velocity`,
+  `max_accel`, `max_decel` bằng 0, nên **vy do MPPI đề xuất bị đưa về 0**. Robot
+  chỉ né bằng vx/ωz. Mở khóa ngang chỉ sau khi đo gia tốc và phanh ngang thật.
+- MPPI horizon 1,75 s; critic chỉ chấm phần ≤ 1,2 s kể từ stamp ảnh. Phần còn lại
+  do các critic sẵn có chấm.
+- YOLO với camera thấp (21 cm) có thể không nhận được người bị cắt thân trên. Đo
+  `frames_with_person` ở 1,5–1,7 m trước khi dựa vào chế độ này.
+- Đã kiểm thử trên x86 (Jazzy): C++ grid test, 10 test offline (khớp đầu ra TUTR
+  với repo AI tới 1e-4), 4 test launch, self-test, và chạy ROS graph với detection
+  tổng hợp. **Chưa** đo trên Jetson, chưa chạy YOLO/TensorRT thật hay động cơ thật.
+- Chi phí social không thay thế costmap, Collision Monitor hay dừng khẩn. Kiểm tra
+  quy trình [Website và CommandOwner](website_ros_integration.md) trước khi cấp
+  quyền điều khiển.

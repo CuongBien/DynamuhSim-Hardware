@@ -1,0 +1,62 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: odom
+    Background Color: 24; 32; 43
+    Frame Rate: 25
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Lưới 0.5 m
+      Cell Size: 0.5
+      Enabled: true
+    - Class: rviz_default_plugins/Map
+      Name: Chi phí tại +0.6 s
+      Enabled: true
+      Alpha: 0.45
+      Color Scheme: costmap
+      Topic:
+        Value: /social/slice
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Lịch sử và dự báo TUTR
+      Enabled: true
+      Topic:
+        Value: /social/paths
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Người YOLO26n (E09)
+      Enabled: true
+      Topic:
+        Value: /perception/human_markers
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 5
+    - Class: rviz_default_plugins/Image
+      Name: YOLO26n debug
+      Normalize Range: true
+      Enabled: true
+      Topic:
+        Value: /perception/human_debug_image
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 2
+    - Class: rviz_default_plugins/Path
+      Name: Kế hoạch Nav2
+      Enabled: false
+      Topic:
+        Value: /plan
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 5
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 6
+      Pitch: 1.25
+      Yaw: 3.14
