@@ -20,6 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
+from dynamuhsim_control.motion_config import apply_strafe_policy
 from dynamuhsim_control.social import add_social_critic
 
 
@@ -95,6 +96,9 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         overlay_path = os.path.join(nav_share, "config", filename)
         with open(overlay_path, "r", encoding="utf-8") as handle:
             base_cfg = _deep_merge(base_cfg, yaml.safe_load(handle) or {})
+    apply_strafe_policy(
+        base_cfg, LaunchConfiguration("allow_strafe").perform(context).lower() == "true",
+    )
     if wheel_ekf:
         for node_name in ("controller_server", "bt_navigator", "velocity_smoother"):
             params = base_cfg.setdefault(node_name, {}).setdefault("ros__parameters", {})

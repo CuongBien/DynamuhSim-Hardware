@@ -1,5 +1,28 @@
 # DynamuhSim Navigation (ROS 2 Jazzy)
 
+## RViz nhận goal nhưng robot đứng yên (`Failed to make progress`)
+
+MPPI `Omni` và `velocity_smoother` phải cùng cho phép trục ngang: profile mặc
+định dùng `vy_max=0.20 m/s`, smoother giới hạn `vy` ở `[-0.20, 0.20] m/s`
+với gia tốc/giảm tốc ngang `±1.5 m/s²`. Nếu smoother giữ các giới hạn ngang
+bằng 0, lệnh đi ngang từ MPPI bị triệt tiêu hoàn toàn và Nav2 có thể liên
+tục replanning rồi báo không tiến triển. `allow_strafe:=false` trong
+`navigation.launch.py` chuyển cả MPPI sang `DiffDrive` và khóa trục ngang
+của smoother để controller không lập kế hoạch bằng trục đã bị vô hiệu hóa.
+
+Sau khi sửa cấu hình, khởi động lại launch đang dùng để nạp tham số mới,
+đặt **2D Pose Estimate**, đợi scan khớp bản đồ rồi mới chọn **Nav2 Goal**.
+Giữ nguyên map, keepout và các tùy chọn sensor của phiên đã cấu hình.
+
+Để kiểm tra luồng lệnh mà không tự phát lệnh vận tốc, xem lần lượt
+`/cmd_vel_nav` → `/cmd_vel_smoothed` → `/cmd_vel_nav_checked` →
+`/cmd_vel_mux` → `/dynamuhsim/cmd_vel`. Đây là tuyến mặc định khi
+`use_traversability_safety:=false`. Nếu đã có lệnh ở đầu tuyến nhưng cuối
+tuyến vẫn bằng 0, đối chiếu `/command_mux/diagnostics`,
+`/collision_monitor_state` và `/dynamuhsim/diagnostics`; kiểm tra quyền
+điều khiển, nguồn lệnh trùng và các interlock firmware trước khi thay đổi
+goal hoặc tăng giới hạn motor.
+
 ## E05 — Định vị AMCL trên bản đồ đã lưu
 
 Dừng phiên SLAM mapping và các launch robot cũ. Source ROS 2 Jazzy, các
