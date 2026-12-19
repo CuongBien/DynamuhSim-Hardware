@@ -134,6 +134,13 @@ class DriveTests(unittest.TestCase):
             return [vy, -vy, ay, ay_min], vy
         return [0.0, 0.0, 0.0, 0.0], 0.0
 
+    def test_branch_defaults_are_consistent(self):
+        # The shipped YAML must already match what the launch enforces.
+        self.assertEqual(self.model, "DiffDrive")  # feat/e09-fusion-stgcnn-diff
+        self.assertEqual(lateral(self.yaml), self.expected())
+        self.assertEqual(lateral(self.yaml), ([0.0, 0.0, 0.0, 0.0], 0.0))
+        self.assertEqual(declared_default("allow_strafe"), "false")
+
     def test_launch_switch(self):
         smoother = self.yaml["velocity_smoother"]["ros__parameters"]
         for opts, strafe in [

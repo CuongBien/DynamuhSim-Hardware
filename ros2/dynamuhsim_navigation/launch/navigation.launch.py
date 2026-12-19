@@ -236,8 +236,9 @@ def generate_launch_description():
     )
     allow_strafe_arg = DeclareLaunchArgument(
         "allow_strafe",
-        default_value="true",
-        description="Enabled after E03.1 verified 2L+2R X-pattern strafe; set false to lock out lateral vy.",
+        default_value="false",
+        description="Diff-drive branch: MPPI DiffDrive never commands vy, so CommandOwner locks strafe. "
+                    "true only re-enables teleop strafe through the local CommandOwner.",
     )
     owner_arg = DeclareLaunchArgument("external_command_owner", default_value="false", description="True when native Website bridge owns the sole motor output")
     motor_arg = DeclareLaunchArgument("enable_motor_output", default_value="false", description="Operator-only activation; no implicit autonomous lease")

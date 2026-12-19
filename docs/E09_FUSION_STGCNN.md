@@ -9,6 +9,8 @@ chỉ khác mô hình chuyển động:
 | `feat/e09-fusion-stgcnn-diff` | `DiffDrive` | khóa = 0 ở mọi tầng | `false` |
 | `feat/e09-fusion-stgcnn-mecanum` | `Omni` | 0,2 m/s, ±1,5 m/s² ở MPPI **và** smoother | `true` |
 
+**Nhánh này: `feat/e09-fusion-stgcnn-diff` (MPPI DiffDrive, khóa `vy`).**
+
 Đường xử lý:
 
 ```text
