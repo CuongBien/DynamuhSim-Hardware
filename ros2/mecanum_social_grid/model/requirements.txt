@@ -1,4 +1,5 @@
-# CPU inference, ROS Jazzy (system Python 3.12 in a venv)
+# TensorRT/CUDA come from JetPack via --system-site-packages, never pip tensorrt.
+# ONNX Runtime is retained only for explicit CPU reference/parity tests.
 numpy==2.2.6
 scipy==1.15.3
 opencv-python-headless==4.12.0.88

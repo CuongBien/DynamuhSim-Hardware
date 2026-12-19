@@ -1,6 +1,7 @@
 """Full52 Social-STGCNN inference on depth tracks in odom."""
 
 import hashlib
+import os
 
 import numpy as np
 
@@ -31,27 +32,40 @@ def graph(history):
 
 
 class Predictor:
-    def __init__(self, path):
-        import onnxruntime as ort
-
+    def __init__(self, path, backend=None):
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != DIGEST:
             raise ValueError(f"Full52 ONNX checksum mismatch: {path}")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 1
-        options.inter_op_num_threads = 1
-        self.net = ort.InferenceSession(
-            data, sess_options=options, providers=["CPUExecutionProvider"]
-        )
+        self.backend = backend or os.environ.get("DYNAMUHSIM_SOCIAL_BACKEND", "tensorrt")
+        if self.backend == "tensorrt":
+            from tensorrt_backend import TensorRTEngine
+            self.net = TensorRTEngine(path)
+        elif self.backend == "cpu":
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 1
+            options.inter_op_num_threads = 1
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            # Do not burn a core spinning between CPU ops in explicit test mode.
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+            self.net = ort.InferenceSession(data, sess_options=options, providers=["CPUExecutionProvider"])
+        else:
+            raise ValueError("social backend must be tensorrt or cpu")
 
     def __call__(self, history):
         h = np.asarray(history, np.float32)
         v, lap = graph(h)
-        params = self.net.run(["params"], {"v": v, "a": lap})[0]
+        params = self.net(v, lap) if self.backend == "tensorrt" else self.net.run(["params"], {"v": v, "a": lap})[0]
         if params.shape != (1, 5, 12, len(h)) or not np.isfinite(params).all():
             raise ValueError("Invalid STGCNN output")
         delta = params[0, :2].transpose(2, 1, 0)
         return h[:, -1:] + delta.cumsum(axis=1) / SCALE
+
+    def close(self):
+        if self.backend == "tensorrt":
+            self.net.close()
 
 
 def raster(center, paths):

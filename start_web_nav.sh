@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
 set -eo pipefail
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  cat <<'USAGE'
+Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
+  drive_mode:=mecanum      MPPI Omni, lateral motion enabled (default)
+  drive_mode:=diff_drive   MPPI DiffDrive, lateral motion locked to zero
+  social_mode:=off         Baseline navigation (default)
+  social_mode:=shadow      Show AI predictions without feeding MPPI
+  social_mode:=mppi        Feed AI predictions into MPPI for either drive mode
+  rviz:=true              Open prediction demo view when social is enabled
+Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
+USAGE
+  exit 0
+fi
 unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH
 source /opt/ros/jazzy/setup.bash
 source "$HOME/dynamuhsim_uros_agent_ws/install/local_setup.bash"

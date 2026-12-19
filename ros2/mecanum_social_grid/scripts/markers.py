@@ -1,8 +1,13 @@
-"""RViz diagnostics for the exact paths used in the grid. No controller commands."""
+"""RViz view of the paths actually rasterized, with time labels and model status."""
 
 from geometry_msgs.msg import Point
 from rclpy.duration import Duration
 from visualization_msgs.msg import Marker, MarkerArray
+
+from stgcnn_core import STEP_NS
+
+CURRENT = (0.12, 0.95, 0.64, 1.0)
+FUTURE = (1.0, 0.55, 0.12, 1.0)
 
 
 def markers(header, state, radius):
@@ -12,39 +17,76 @@ def markers(header, state, radius):
         return Point(x=float(xy[0]), y=float(xy[1]), z=height)
 
     def create(key, ns, kind, width, color):
-        # RViz accepts signed int32 IDs.
         marker_id = (int(key) + 2**31) % 2**32 - 2**31
         m = Marker(header=header, id=marker_id, ns=ns, type=kind)
-        m.lifetime = Duration(seconds=0.25).to_msg()
+        m.lifetime = Duration(seconds=0.30).to_msg()
         m.pose.orientation.w = 1.0
         m.scale.x = m.scale.y = m.scale.z = width
         m.color.r, m.color.g, m.color.b, m.color.a = color
         result.markers.append(m)
         return m
 
+    def text(key, ns, xy, height, caption, color, size=0.14):
+        m = create(key, ns, Marker.TEXT_VIEW_FACING, size, color)
+        m.pose.position = point(xy, height)
+        m.text = caption
+        return m
+
+    base = state.get("base_xy", [0, 0])
+    moving = sum(not row["held"] for row in state["tracks"])
+    mode = state.get("mode", "shadow")
+    route = "MPPI input: /social/grid" if mode == "mppi" else "SHADOW - observe only"
+    if state.get("source") == "synthetic":
+        route = "SYNTHETIC INPUT - real ONNX - no Nav2/motors"
+    health = state.get("health", "LIVE")
+    timing = (f"age {state.get('age_ms', 0):.0f} ms | compute {state.get('compute_ms', 0):.1f} ms"
+              if health == "LIVE" else "No fresh prediction")
+    caption = (
+        f"Social-STGCNN | {'TensorRT GPU' if state.get('backend') == 'tensorrt' else 'CPU reference'} | {route}\n"
+        f"{health} | AI moving: {moving} | held: {len(state['tracks']) - moving} | warming: {state.get('warming', 0)}\n"
+        f"8 observations / 0.7 s -> 12 future points / 1.2 s\n"
+        f"{timing}\n"
+        "GRAY: observed | GREEN: now | ORANGE: predicted | discs: occupancy radius"
+    )
+    text(0, "dashboard", [base[0], base[1] + 2.5], 0.4, caption,
+         (1.0, 1.0, 1.0, 1.0) if health == "LIVE" else FUTURE, 0.13)
+
+    for row in state.get("warming_tracks", []):
+        key, xy = row["id"], row["xy"]
+        dot = create(key, "warming", Marker.SPHERE, 0.12, (1.0, 0.85, 0.1, 1.0))
+        dot.pose.position = point(xy, 0.12)
+        text(key, "warming_id", xy, 0.38, f"#{key} collecting 0.7 s history", (1.0, 0.85, 0.1, 1.0))
+
     for row in state["tracks"]:
         key = row["id"]
-        past = create(key, "history", Marker.LINE_STRIP, 0.025, (0.72, 0.78, 0.84, 1.0))
+        past = create(key, "history", Marker.LINE_STRIP, 0.035, (0.72, 0.78, 0.84, 1.0))
         past.points = [point(p, 0.06) for p in row["history"]]
-        label = create(key, "id", Marker.TEXT_VIEW_FACING, 0.14, (1.0, 1.0, 1.0, 1.0))
-        label.pose.position = point(row["xy"], 0.36)
-        label.text = f"#{key} " + ("held" if row["held"] else state["model"])
+        dot = create(key, "current", Marker.SPHERE, 0.14, CURRENT)
+        dot.pose.position = point(row["xy"], 0.12)
+        text(key, "id", row["xy"], 0.45,
+             f"#{key} " + ("STILL - held at current position" if row["held"] else "AI forecast"), CURRENT)
         future = [row["xy"]] * 12 if row["held"] else row["nn"]
         if not row["held"]:
-            line = create(
-                key, "forecast", Marker.LINE_STRIP, 0.045, (0.1, 0.86, 1.0, 1.0)
-            )
+            line = create(key, "forecast", Marker.LINE_STRIP, 0.045, FUTURE)
             line.points = [point(p, 0.12) for p in [row["xy"], *future]]
-        for step, xy in [(0, row["xy"]), (6, future[5]), (12, future[11])]:
+            dots = create(key, "forecast_samples", Marker.SPHERE_LIST, 0.07, FUTURE)
+            dots.points = [point(p, 0.12) for p in future]
+        for step in (0, 3, 6, 9, 12):
             if step and row["held"]:
                 continue
-            zone = create(
-                key,
-                f"mask_{step}",
-                Marker.CYLINDER,
-                2.0 * radius,
-                (0.05, 0.84, 1.0, 0.55 - step * 0.03),
-            )
+            xy = row["xy"] if step == 0 else future[step - 1]
+            color = CURRENT if step == 0 else FUTURE
+            zone = create(key, f"mask_{step}", Marker.CYLINDER, 2.0 * radius,
+                          (*color[:3], 0.30 if step == 0 else 0.16))
             zone.pose.position = point(xy, 0.025 + step * 0.002)
             zone.scale.z = 0.01
+            if step:
+                text(key, f"time_{step}", xy, 0.23,
+                     f"+{step * STEP_NS * 1e-9:.1f}s", FUTURE, 0.11)
+
+    if state.get("source") == "synthetic":
+        robot = create(0, "demo_robot", Marker.CUBE, 0.25, (0.2, 0.65, 1.0, 1.0))
+        robot.scale.y, robot.scale.z = 0.22, 0.12
+        robot.pose.position = point(base, 0.06)
+        text(0, "demo_robot_label", base, 0.3, "Robot reference (stationary)", (0.2, 0.65, 1.0, 1.0))
     return result

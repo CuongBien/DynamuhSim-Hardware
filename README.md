@@ -4,7 +4,42 @@ documented in [Website ROS integration](docs/website_ros_integration.md).
 
 ## D435i Depth + Social-STGCNN trên Jetson Orin Nano
 
+Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định map `corridor_ktx109`:
+
+```bash
+bash start_social_demo.sh                              # camera thật, motor tắt
+bash start_social_demo.sh --navigate drive_mode:=diff_drive  # gửi goal trong RViz
+bash start_social_demo.sh --navigate drive_mode:=mecanum     # đổi kiểu truyền động
+bash start_social_demo.sh --synthetic                  # không cần robot/camera
+```
+
+Chạy `bash setup_social.sh` sau khi cập nhật mã. Dừng phiên robot/Website bridge
+cũ trước khi demo camera thật. `--navigate` bật đầu ra motor và quyền Nav2 cục
+bộ; chọn pose và goal trong RViz. Xem thêm `bash start_social_demo.sh --help`
+và [quy trình demo độc lập](docs/E09_DEPTH_STGCNN.md#demo-độc-lập-không-cần-website).
+
+AI mặc định chạy **TensorRT GPU**, dùng CUDA Graph và buffer tái sử dụng để
+giảm chi phí CPU; setup tự build engine trên Jetson. RViz hiển thị `TensorRT GPU`.
+GPU không sẵn sàng sẽ báo lỗi, không tự chuyển CPU. Xem [cấu hình GPU và đo tải](docs/E09_DEPTH_STGCNN.md#gpu-tensorrt-và-giảm-tải-cpu).
+
 Xem [hướng dẫn cài đặt, kiểm tra và ghép MPPI](docs/E09_DEPTH_STGCNN.md).
 Chạy `bash setup_social.sh` một lần sau khi lấy nhánh. Để đo khi robot đứng
 yên, giữ truyền động tắt và chạy `bash start_web_nav.sh social_mode:=shadow`.
 Mặc định navigation tắt dự báo. Chỉ `social_mode:=mppi` thêm chi phí vào MPPI.
+
+Terminal 1 chọn kiểu truyền động bằng tham số, rồi Ctrl+C và chạy lại để đổi:
+
+```bash
+bash start_web_nav.sh drive_mode:=diff_drive social_mode:=mppi rviz:=true
+bash start_web_nav.sh drive_mode:=mecanum social_mode:=mppi rviz:=true
+```
+
+RViz hiển thị lịch sử (xám), hiện tại (xanh), dự báo (cam), các mốc đến +1,2 s
+và trạng thái AI. Đổi thành `social_mode:=shadow` để chỉ quan sát, hoặc `off`
+để chạy navigation nền. Demo bằng quan sát tổng hợp và ONNX thật, không cần robot:
+
+```bash
+ros2 launch mecanum_social_grid social_demo.launch.py scenario:=crossing
+```
+
+Xem [cách build, source môi trường và kịch bản demo](docs/E09_DEPTH_STGCNN.md#demo-trực-quan-dự-báo).

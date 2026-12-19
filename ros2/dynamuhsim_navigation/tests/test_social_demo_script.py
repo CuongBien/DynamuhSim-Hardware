@@ -1,0 +1,93 @@
+"""Check the standalone demo's launch contract without ROS or motor publishers."""
+
+from pathlib import Path
+import shlex
+import subprocess
+
+import pytest
+
+
+SCRIPT = Path(__file__).resolve().parents[3] / "start_social_demo.sh"
+
+
+def invoke(*args):
+    return subprocess.run(["bash", str(SCRIPT), *args, "--dry-run"],
+                          text=True, capture_output=True, timeout=5)
+
+
+def command(result):
+    assert result.returncode == 0, result.stderr
+    line = next(line for line in result.stdout.splitlines() if line.startswith("Lệnh:"))
+    return shlex.split(line.removeprefix("Lệnh:"))
+
+
+@pytest.mark.parametrize("drive", ["diff_drive", "mecanum"])
+@pytest.mark.parametrize("navigate", [False, True])
+def test_live_camera_uses_local_owner_with_explicit_motor_gate(tmp_path, drive, navigate):
+    map_yaml = tmp_path / "map with spaces.yaml"
+    map_yaml.touch()
+    args = [f"map:={map_yaml}", f"drive_mode:={drive}"]
+    if navigate:
+        args.append("--navigate")
+    cmd = command(invoke(*args))
+    assert cmd[:4] == ["ros2", "launch", "dynamuhsim_navigation", "navigation.launch.py"]
+    assert f"map:={map_yaml}" in cmd
+    assert f"drive_mode:={drive}" in cmd
+    assert "external_command_owner:=false" in cmd
+    for key in ("enable_motor_output", "auto_authorize_nav"):
+        assert f"{key}:={str(navigate).lower()}" in cmd
+    assert f"social_mode:={'mppi' if navigate else 'shadow'}" in cmd
+    assert "rviz:=true" in cmd
+    assert "social_backend:=tensorrt" in cmd
+
+
+def test_synthetic_needs_no_map_and_never_starts_navigation():
+    cmd = command(invoke("--synthetic", "map:=/missing.yaml", "scenario:=turning"))
+    assert cmd == ["ros2", "launch", "mecanum_social_grid", "social_demo.launch.py",
+                   "scenario:=turning", "rviz:=true", "social_backend:=tensorrt"]
+
+
+@pytest.mark.parametrize("arg", ["enable_motor_output:=true", "auto_authorize_nav:=true",
+                                 "external_command_owner:=true", "allow_strafe:=true",
+                                 "nav2_params_file:=/tmp/custom.yaml"])
+def test_reserved_overrides_cannot_bypass_demo_modes(arg):
+    result = invoke(arg)
+    assert result.returncode == 2
+    assert "Lệnh:" not in result.stdout
+
+
+@pytest.mark.parametrize("args", [("--synthetic", "--navigate"), ("drive_mode:=typo",),
+                                  ("social_mode:=typo",), ("rviz:=typo",),
+                                  ("social_backend:=typo",),
+                                  ("--synthetic", "scenario:=typo"), ("--unknown",),
+                                  ("map:=/missing.yaml",)])
+def test_invalid_options_fail_without_starting_anything(args):
+    assert invoke(*args).returncode == 2
+
+
+def test_keepout_must_match_or_be_explicit(tmp_path):
+    map_yaml = tmp_path / "ktx.yaml"
+    map_yaml.touch()
+    unrelated = tmp_path / "corridor_new_keepout.yaml"
+    unrelated.touch()
+    assert "keepout_mask:=" in command(invoke(f"map:={map_yaml}"))
+    matching = tmp_path / "ktx_keepout.yaml"
+    matching.touch()
+    assert f"keepout_mask:={matching}" in command(invoke(f"map:={map_yaml}"))
+    assert f"keepout_mask:={unrelated}" in command(invoke(f"map:={map_yaml}", f"keepout_mask:={unrelated}"))
+    assert "keepout_mask:=" in command(invoke(f"map:={map_yaml}", "keepout_mask:="))
+    assert invoke(f"map:={map_yaml}", "keepout_mask:=/missing.yaml").returncode == 2
+
+
+def test_baseline_and_external_driver_options_are_forwarded(tmp_path):
+    map_yaml = tmp_path / "ktx.yaml"
+    map_yaml.touch()
+    cmd = command(invoke(f"map:={map_yaml}", "--navigate", "social_mode:=off", "use_camera:=false", "rviz:=false"))
+    assert "social_mode:=off" in cmd
+    assert "rviz:=false" in cmd
+    # ROS launch takes the last occurrence, allowing existing external drivers.
+    assert [arg for arg in cmd if arg.startswith("use_camera:=")][-1] == "use_camera:=false"
+
+
+def test_cpu_reference_requires_explicit_selection():
+    assert "social_backend:=cpu" in command(invoke("--synthetic", "social_backend:=cpu"))

@@ -5,6 +5,8 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ws="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_ros2_ws}"
 venv="${DYNAMUHSIM_SOCIAL_VENV:-$HOME/.local/share/dynamuhsim/stgcnn-venv}"
 pkg="$root/ros2/mecanum_social_grid"
+backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
+[[ "$backend" == tensorrt || "$backend" == cpu ]] || { echo 'DYNAMUHSIM_SOCIAL_BACKEND must be tensorrt or cpu.' >&2; exit 1; }
 
 if [[ ! -f /opt/ros/jazzy/setup.bash ]]; then
     echo "Run in the robot's ROS 2 Jazzy environment (/opt/ros/jazzy)." >&2
@@ -12,15 +14,21 @@ if [[ ! -f /opt/ros/jazzy/setup.bash ]]; then
 fi
 export PATH="/usr/bin:/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 source /opt/ros/jazzy/setup.bash
-if [[ ! -x "$venv/bin/python" ]]; then
-    env -u PYTHONPATH /usr/bin/python3 -m venv "$venv" || {
-        echo "Install python3-venv on the Jazzy host and retry." >&2
-        exit 1
-    }
-fi
+# Re-running venv exposes JetPack's TensorRT bindings in existing CPU-only venvs,
+# preserving the installed project dependencies.
+env -u PYTHONPATH /usr/bin/python3 -m venv --system-site-packages "$venv" || {
+    echo "Install python3-venv on the Jazzy host and retry." >&2
+    exit 1
+}
 env -u PYTHONPATH "$venv/bin/python" -m pip --disable-pip-version-check install \
     --only-binary=:all: -r "$pkg/model/requirements.txt"
 export DYNAMUHSIM_SOCIAL_VENV="$venv"
+export DYNAMUHSIM_SOCIAL_BACKEND="$backend"
+if [[ "$backend" == tensorrt ]]; then
+    # Build outside navigation startup: tactic selection must not compete with Nav2.
+    "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn.onnx"
+    "$venv/bin/python" "$pkg/test/check_gpu.py"
+fi
 mkdir -p "$ws"
 cd "$ws"
 # Depth needs neither the TensorRT detector nor the E09 LiDAR tracker.
@@ -33,6 +41,10 @@ colcon build --base-paths "$root/ros2" --symlink-install --executor sequential \
 source install/local_setup.bash
 ctest --test-dir build/mecanum_social_grid --output-on-failure --no-tests=error
 "$venv/bin/python" "$pkg/test/check_forecast.py"
+if [[ "$backend" == tensorrt ]]; then
+    DYNAMUHSIM_TEST_BACKEND=tensorrt "$venv/bin/python" "$pkg/test/check_forecast.py"
+fi
+"$venv/bin/python" "$pkg/test/check_backend.py"
 /usr/bin/python3 "$pkg/test/check_launch.py"
 ros2 run mecanum_social_grid social_stgcnn --self-test
 echo "Ready. Source $ws/install/setup.bash for standalone ROS commands."

@@ -61,7 +61,9 @@ class SocialDepth(Node):
     def __init__(self, predict):
         super().__init__("social_stgcnn")
         self.predict = predict
+        self.mode = self.declare_parameter("social_mode", "shadow").value
         self.dilate = self.declare_parameter("depth_dilate", True).value
+        self.last_center = [0.0, 0.0]
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
         self.last_now = 0
@@ -85,9 +87,25 @@ class SocialDepth(Node):
         self.create_timer(1.0, self.match_image_qos)
         self.match_image_qos()
         self.create_timer(0.01, self.process)
+        self.create_timer(0.05, self.report_waiting)
         self.get_logger().info(
-            f"Depth + Social-STGCNN Full52 CPU: {self.images.topic_name} -> {self.grid.topic_name}"
+            f"Depth + Social-STGCNN Full52 backend={predict.backend}: {self.images.topic_name} -> {self.grid.topic_name}"
         )
+
+    def report_waiting(self):
+        now = self.now_ns()
+        if self.last_output_stamp is not None and 0 <= now - self.last_output_stamp <= MAX_AGE_NS:
+            return
+        if not self.paths.get_subscription_count():
+            return
+        header = Header(stamp=self.get_clock().now().to_msg(), frame_id="odom")
+        state = {
+            "base_xy": self.last_center, "tracks": [], "mode": self.mode,
+            "backend": self.predict.backend,
+            "health": "WAITING for fresh depth + CameraInfo + odom TF" if self.last_output_stamp is None
+                      else "STALE INPUT - no valid social forecast",
+        }
+        self.paths.publish(markers(header, state, RADIUS))
 
     def match_image_qos(self):
         # The D435i may start after this node. Large Z16 images can lose fragments
@@ -112,6 +130,7 @@ class SocialDepth(Node):
             self.get_logger().info(f"Matched depth publisher QoS: {policy.name}")
 
     def reset_stream(self):
+        self.last_output_stamp = None
         self.tracker = Tracker()
         self.pending = deque(maxlen=5)
         self.info = None
@@ -212,6 +231,8 @@ class SocialDepth(Node):
             self.reject("Forecast expired during computation")
             return
         self.grid.publish(grid)
+        self.last_output_stamp = stamp
+        self.last_center = center.tolist()
         compute = (perf_counter() - start) * 1000
         if self.mask.get_subscription_count():
             self.mask.publish(grid_message(header, origin, mask))
@@ -229,6 +250,8 @@ class SocialDepth(Node):
             sensing_ms = (sensed - start) * 1000
             state = {
                 "model": "stgcnn",
+                "backend": self.predict.backend,
+                "mode": self.mode,
                 "source": "depth",
                 "detector": "geometry",
                 "field": "isotropic",
@@ -236,6 +259,7 @@ class SocialDepth(Node):
                 "stamp": stamp * 1e-9,
                 "base_xy": center.tolist(),
                 "tracks": tracks,
+                "warming_tracks": [{"id": key, "xy": xy.tolist()} for key, xy in warm.items()],
                 "heights_m": {msg.header.frame_id: height},
                 "sensors": {
                     "depth": {
@@ -293,8 +317,9 @@ def main():
                     raise RuntimeError("Invalid grid")
                 if i >= 5:
                     samples.append((perf_counter() - start) * 1000)
-            print(f"CPU Full52 + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
+            print(f"{predict.backend} Full52 + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
         print("Social-STGCNN self-test OK")
+        predict.close()
         return
     rclpy.init()
     node = SocialDepth(predict)
@@ -307,6 +332,7 @@ def main():
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
+        predict.close()
 
 
 if __name__ == "__main__":

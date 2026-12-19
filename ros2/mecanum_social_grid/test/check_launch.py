@@ -1,6 +1,7 @@
 """Exercise the installed navigation launch without starting ROS or any node."""
 
 import runpy
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,7 @@ def runtime(**options):
         nav2_params_file=str(YAML),
         odom_source="wheel_ekf",
         use_depth_costmap="false",
+        allow_strafe="true",
     )
     context.launch_configurations.update(options)
     tmp = tempfile.TemporaryDirectory()
@@ -32,6 +34,46 @@ def runtime(**options):
 
 
 class LaunchTests(unittest.TestCase):
+    def test_gpu_default_and_explicit_cpu_reference(self):
+        with patch.dict(os.environ):
+            os.environ.pop("DYNAMUHSIM_SOCIAL_BACKEND", None)
+            default = self.drive_context()
+            explicit = self.drive_context(social_backend="cpu")
+        self.assertEqual(default["social_backend"], "tensorrt")
+        self.assertEqual(explicit["social_backend"], "cpu")
+
+    def drive_context(self, **options):
+        context = LaunchContext()
+        context.launch_configurations.update(options)
+        for action in LAUNCH["generate_launch_description"]().entities:
+            if isinstance(action, DeclareLaunchArgument):
+                action.execute(context)
+        LAUNCH["_validate_drive_mode"](context)
+        return context.launch_configurations
+
+    def test_drive_selection_and_legacy_flag(self):
+        for options, expected in [
+            ({}, ("mecanum", "true")),
+            ({"drive_mode": "mecanum"}, ("mecanum", "true")),
+            ({"drive_mode": "diff_drive"}, ("diff_drive", "false")),
+            ({"allow_strafe": "false"}, ("diff_drive", "false")),
+        ]:
+            config = self.drive_context(**options)
+            self.assertEqual((config["drive_mode"], config["allow_strafe"]), expected)
+            for social_mode in ("off", "shadow", "mppi"):
+                _, cfg = runtime(allow_strafe=config["allow_strafe"], social_mode=social_mode)
+                controller = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+                self.assertEqual(controller["motion_model"], "Omni" if expected[1] == "true" else "DiffDrive")
+                self.assertEqual("SocialGridCritic" in controller["critics"], social_mode == "mppi")
+                if expected[1] == "false":
+                    self.assertEqual(controller["vy_max"], 0.0)
+                    self.assertEqual(controller["vy_std"], 0.0)
+                    for key in ("max_velocity", "min_velocity", "max_accel", "max_decel"):
+                        self.assertEqual(cfg["velocity_smoother"]["ros__parameters"][key][1], 0.0)
+        for mode, strafe in (("diff_drive", "true"), ("mecanum", "false")):
+            with self.assertRaisesRegex(ValueError, "conflicts"):
+                self.drive_context(drive_mode=mode, allow_strafe=strafe)
+
     def test_camera_default_and_external_driver(self):
         description = LAUNCH["generate_launch_description"]()
         for mode, override, expected in [
@@ -53,6 +95,7 @@ class LaunchTests(unittest.TestCase):
     def test_modes_preserve_controller_and_safety(self):
         for opts in [
             {},
+            {"allow_strafe": "false"},
             {"use_depth_costmap": "true"},
             {"use_traversability_costmap": "true"},
             {"use_traversability_safety": "true"},

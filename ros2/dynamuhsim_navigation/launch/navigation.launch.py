@@ -8,11 +8,11 @@ import tempfile
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, LogInfo, OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable
 from launch.conditions import IfCondition, UnlessCondition
 from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -20,7 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
-from dynamuhsim_control.motion_config import apply_strafe_policy
+from dynamuhsim_control.motion_config import apply_strafe_policy, resolve_drive_mode
 from dynamuhsim_control.social import add_social_critic
 
 
@@ -51,6 +51,13 @@ def _validate_command_owner(context):
                 "routes through /traversability/velocity_limit -> CollisionMonitor -> /dynamuhsim/cmd_vel"
         )]
     return []
+
+
+def _validate_drive_mode(context):
+    mode = LaunchConfiguration("drive_mode").perform(context)
+    resolve_drive_mode(mode, LaunchConfiguration("allow_strafe").perform(context).lower() == "true")
+    return [LogInfo(msg=f"Drive mode: {mode}; MPPI {'Omni' if mode == 'mecanum' else 'DiffDrive'}; "
+                        f"social mode: {LaunchConfiguration('social_mode').perform(context)}")]
 
 
 def _keepout_servers(mask):
@@ -129,7 +136,9 @@ def _nav2_bringup_setup(context, *args, **kwargs):
                 PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social_depth.launch.py")),
                 launch_arguments={
                     "social_mode": mode,
+                    "social_backend": LaunchConfiguration("social_backend", default="tensorrt"),
                     "use_sim_time": "false",
+                    "rviz": "false",
                 }.items(),
             )
         ]))
@@ -231,10 +240,21 @@ def generate_launch_description():
         default_value="false",
         description="Fuse /visual/odom_validated (vx, vy) into EKF when odom_source:=wheel_ekf.",
     )
+    drive_mode_arg = DeclareLaunchArgument(
+        "drive_mode",
+        default_value=PythonExpression([
+            "'diff_drive' if '", LaunchConfiguration("allow_strafe", default="true"),
+            "'.lower() == 'false' else 'mecanum'",
+        ]),
+        choices=["mecanum", "diff_drive"],
+        description="MPPI Omni (mecanum) or DiffDrive with lateral velocity and acceleration locked to zero.",
+    )
     allow_strafe_arg = DeclareLaunchArgument(
         "allow_strafe",
-        default_value="true",
-        description="Enabled after E03.1 verified 2L+2R X-pattern strafe; set false to lock out lateral vy.",
+        default_value=PythonExpression([
+            "'true' if '", LaunchConfiguration("drive_mode"), "' == 'mecanum' else 'false'",
+        ]),
+        description="Legacy flag, inferred from drive_mode. Explicit values must agree with drive_mode.",
     )
     owner_arg = DeclareLaunchArgument("external_command_owner", default_value="false", description="True when native Website bridge owns the sole motor output")
     motor_arg = DeclareLaunchArgument("enable_motor_output", default_value="false", description="Operator-only activation; no implicit autonomous lease")
@@ -365,7 +385,10 @@ def generate_launch_description():
         executable="rviz2",
         name="rviz2",
         condition=IfCondition(LaunchConfiguration("rviz")),
-        arguments=["-d", rviz_config],
+        arguments=["-d", PythonExpression([
+            repr(os.path.join(get_package_share_directory("mecanum_social_grid"), "rviz", "social_depth.rviz")),
+            " if '", LaunchConfiguration("social_mode"), "' != 'off' else ", repr(rviz_config),
+        ])],
         output="screen",
     )
 
@@ -382,6 +405,10 @@ def generate_launch_description():
             "social_weight", default_value="6.0",
             description="Non-negative MPPI social cost weight. Zero disables its contribution.",
         ),
+        DeclareLaunchArgument(
+            "social_backend", default_value=EnvironmentVariable("DYNAMUHSIM_SOCIAL_BACKEND", default_value="tensorrt"),
+            choices=["tensorrt", "cpu"], description="GPU TensorRT by default; cpu is an explicit reference/test mode.",
+        ),
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
         odom_source_arg,
@@ -393,7 +420,9 @@ def generate_launch_description():
         use_traversability_safety_arg,
         traversability_strict_arg,
         use_visual_odom_arg,
+        drive_mode_arg,
         allow_strafe_arg,
+        OpaqueFunction(function=_validate_drive_mode),
         rviz_arg,
         owner_arg,
         motor_arg,

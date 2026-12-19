@@ -4,6 +4,9 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+# Avoid OpenCV's default worker pool competing with Nav2 on the Jetson CPU.
+cv2.setNumThreads(1)
+
 
 def transform(translation, xyzw):
     q = np.asarray(xyzw, dtype=float)

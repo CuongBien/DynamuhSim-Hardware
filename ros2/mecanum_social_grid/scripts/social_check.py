@@ -34,6 +34,7 @@ def main():
     ages, compute, moving, rss, heights = [], [], [], [], []
     arrivals = []
     ids = Counter()
+    backends = Counter()
     nonempty = 0
     invalid = 0
 
@@ -63,6 +64,7 @@ def main():
         state = json.loads(msg.data)
         if state.get("source") != "depth" or state.get("model") != "stgcnn":
             return
+        backends.update([state.get("backend", "unknown")])
         ids.update(row["id"] for row in state["tracks"] if not row["held"])
         moving.append(any(not row["held"] for row in state["tracks"]))
         compute.append(state["compute_ms"])
@@ -116,6 +118,7 @@ def main():
                     "nonempty": nonempty,
                     "moving_forecasts": sum(moving),
                     "moving_frames_by_id": dict(ids),
+                    "inference_backends": dict(backends),
                     "max_between_grids_ms": round(max(gaps), 2) if gaps else None,
                     "grid_expirations": expired,
                     "status_frames": len(moving),

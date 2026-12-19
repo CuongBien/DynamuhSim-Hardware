@@ -1,0 +1,285 @@
+"""TensorRT 10 GPU inference; engines are built offline, never in a ROS callback.
+
+Uses the CUDA runtime already supplied by JetPack, without PyTorch/PyCUDA.
+Tensor addresses / execute_async_v3 follow NVIDIA's TensorRT 10 Python API.
+"""
+
+import ctypes as ct
+from ctypes.util import find_library
+import hashlib
+import os
+from pathlib import Path
+import tempfile
+
+import numpy as np
+
+
+class CudaRuntime:
+    def __init__(self):
+        candidates = [find_library("cudart"), "/usr/local/cuda/lib64/libcudart.so"]
+        for name in filter(None, candidates):
+            try:
+                self.lib = ct.CDLL(name)
+                break
+            except OSError:
+                pass
+        else:
+            raise RuntimeError("CUDA runtime missing. Install the JetPack CUDA runtime on the Jetson.")
+        signatures = {
+            "cudaGetErrorString": ([ct.c_int], ct.c_char_p),
+            "cudaGetDevice": ([ct.POINTER(ct.c_int)], ct.c_int),
+            "cudaDeviceGetAttribute": ([ct.POINTER(ct.c_int), ct.c_int, ct.c_int], ct.c_int),
+            "cudaMalloc": ([ct.POINTER(ct.c_void_p), ct.c_size_t], ct.c_int),
+            "cudaFree": ([ct.c_void_p], ct.c_int),
+            "cudaHostAlloc": ([ct.POINTER(ct.c_void_p), ct.c_size_t, ct.c_uint], ct.c_int),
+            "cudaFreeHost": ([ct.c_void_p], ct.c_int),
+            "cudaStreamCreateWithFlags": ([ct.POINTER(ct.c_void_p), ct.c_uint], ct.c_int),
+            "cudaStreamDestroy": ([ct.c_void_p], ct.c_int),
+            "cudaStreamSynchronize": ([ct.c_void_p], ct.c_int),
+            "cudaEventCreateWithFlags": ([ct.POINTER(ct.c_void_p), ct.c_uint], ct.c_int),
+            "cudaEventDestroy": ([ct.c_void_p], ct.c_int),
+            "cudaEventRecord": ([ct.c_void_p, ct.c_void_p], ct.c_int),
+            "cudaEventSynchronize": ([ct.c_void_p], ct.c_int),
+            "cudaMemcpyAsync": ([ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_int, ct.c_void_p], ct.c_int),
+            "cudaStreamBeginCapture": ([ct.c_void_p, ct.c_int], ct.c_int),
+            "cudaStreamEndCapture": ([ct.c_void_p, ct.POINTER(ct.c_void_p)], ct.c_int),
+            "cudaGraphInstantiateWithFlags": ([ct.POINTER(ct.c_void_p), ct.c_void_p, ct.c_ulonglong], ct.c_int),
+            "cudaGraphLaunch": ([ct.c_void_p, ct.c_void_p], ct.c_int),
+            "cudaGraphDestroy": ([ct.c_void_p], ct.c_int),
+            "cudaGraphExecDestroy": ([ct.c_void_p], ct.c_int),
+        }
+        for name, (args, result) in signatures.items():
+            function = getattr(self.lib, name)
+            function.argtypes, function.restype = args, result
+        device = ct.c_int()
+        self.check(self.lib.cudaGetDevice(ct.byref(device)))
+        major, minor = ct.c_int(), ct.c_int()
+        # cudaDevAttrComputeCapabilityMajor / Minor, driver_types.h.
+        self.check(self.lib.cudaDeviceGetAttribute(ct.byref(major), 75, device.value))
+        self.check(self.lib.cudaDeviceGetAttribute(ct.byref(minor), 76, device.value))
+        self.device = f"sm{major.value}{minor.value}"
+
+    def check(self, code):
+        if code:
+            reason = self.lib.cudaGetErrorString(code).decode("utf-8", errors="replace")
+            raise RuntimeError(f"CUDA error {code}: {reason}. GPU inference is required; no CPU fallback.")
+
+
+def load_tensorrt():
+    try:
+        import tensorrt as trt
+    except ImportError as exc:
+        raise RuntimeError("TensorRT Python bindings missing. Run bash setup_social.sh on the Jetson (JetPack TensorRT 10).") from exc
+    if int(trt.__version__.split(".")[0]) < 10:
+        raise RuntimeError("Social-STGCNN requires TensorRT 10 or newer.")
+    return trt
+
+
+def engine_path(model, trt, cuda):
+    override = os.environ.get("DYNAMUHSIM_SOCIAL_ENGINE")
+    if override:
+        return Path(override).expanduser()
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()[:16]
+    cache = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+    return cache / "dynamuhsim/stgcnn" / f"{digest}-trt{trt.__version__}-{cuda.device}-fp32-v1.engine"
+
+
+def build_engine(model, target=None):
+    """Build a GPU-only FP32 engine covering every supported pedestrian count."""
+    from stgcnn_core import DIGEST, MAX_TRACKS
+
+    model = Path(model)
+    data = model.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DIGEST:
+        raise ValueError(f"Full52 ONNX checksum mismatch: {model}")
+    cuda, trt = CudaRuntime(), load_tensorrt()
+    target = Path(target) if target else engine_path(model, trt, cuda)
+    logger = trt.Logger(trt.Logger.WARNING)
+    builder = trt.Builder(logger)
+    builder.max_threads = 1
+    network = builder.create_network(0)
+    parser = trt.OnnxParser(network, logger)
+    if not parser.parse(data):
+        raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(str(parser.get_error(i)) for i in range(parser.num_errors)))
+    # The adjacency output is diagnostic-only; the predictor needs params alone.
+    for index in reversed(range(network.num_outputs)):
+        tensor = network.get_output(index)
+        if tensor.name != "params":
+            network.unmark_output(tensor)
+    profile = builder.create_optimization_profile()
+    profile.set_shape("v", (1, 2, 8, 1), (1, 2, 8, 4), (1, 2, 8, MAX_TRACKS))
+    profile.set_shape("a", (8, 1, 1), (8, 4, 4), (8, MAX_TRACKS, MAX_TRACKS))
+    config = builder.create_builder_config()
+    config.add_optimization_profile(profile)
+    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 256 * 1024 * 1024)
+    # Keep forecast accuracy comparable to the reference CPU model.
+    config.clear_flag(trt.BuilderFlag.TF32)
+    config.max_aux_streams = 0
+    print(f"Building Social-STGCNN TensorRT GPU engine ({cuda.device}, FP32, N=1..{MAX_TRACKS}) -> {target}", flush=True)
+    serialized = builder.build_serialized_network(network, config)
+    if serialized is None:
+        raise RuntimeError("TensorRT engine build failed; see TensorRT errors above.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # An interrupted build must never leave a partial engine for the ROS node.
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(bytes(serialized))
+            handle.flush()
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return target
+
+
+class TensorRTEngine:
+    def __init__(self, model):
+        from stgcnn_core import MAX_TRACKS
+
+        self.buffers = {}
+        self.contexts, self.graphs = {}, {}
+        self.host_pointers, self.inputs = [], {}
+        self.stream, self.done = ct.c_void_p(), ct.c_void_p()
+        self.engine = self.runtime = None
+        self.cuda = CudaRuntime()
+        trt = load_tensorrt()
+        path = engine_path(model, trt, self.cuda)
+        if not path.is_file():
+            raise RuntimeError(f"Missing TensorRT engine: {path}. Run bash setup_social.sh to build it before launching.")
+        self.logger = trt.Logger(trt.Logger.WARNING)
+        self.runtime = trt.Runtime(self.logger)
+        self.engine = self.runtime.deserialize_cuda_engine(path.read_bytes())
+        if self.engine is None:
+            raise RuntimeError(f"Cannot load TensorRT engine {path}. Rebuild with bash setup_social.sh on this Jetson.")
+        names = {self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)}
+        if names != {"v", "a", "params"}:
+            raise RuntimeError("Unexpected TensorRT engine I/O; rebuild with bash setup_social.sh.")
+        try:
+            self.cuda.check(self.cuda.lib.cudaStreamCreateWithFlags(ct.byref(self.stream), 1))
+            # Blocking event synchronization lets the CPU sleep while GPU work runs.
+            self.cuda.check(self.cuda.lib.cudaEventCreateWithFlags(ct.byref(self.done), 3))
+            shapes = {"v": (1, 2, 8, MAX_TRACKS), "a": (8, MAX_TRACKS, MAX_TRACKS),
+                      "params": (1, 5, 12, MAX_TRACKS)}
+            for name, shape in shapes.items():
+                if self.engine.get_tensor_dtype(name) != trt.float32:
+                    raise RuntimeError(f"Expected FP32 tensor: {name}")
+                pointer = ct.c_void_p()
+                self.cuda.check(self.cuda.lib.cudaMalloc(ct.byref(pointer), int(np.prod(shape)) * 4))
+                self.buffers[name] = pointer
+            self.outputs = {}
+            for n in range(1, MAX_TRACKS + 1):
+                self.inputs[n] = {"v": self.pinned((1, 2, 8, n)), "a": self.pinned((8, n, n))}
+                self.outputs[n] = self.pinned((1, 5, 12, n))
+            # One fixed-shape context/graph per true N avoids padding fake people.
+            # Replaying a graph replaces dozens of CPU kernel-launch submissions.
+            for n in self.outputs:
+                self.capture(n)
+            self.path = str(path)
+        except Exception:
+            self.close()
+            raise
+
+    def pinned(self, shape):
+        size = int(np.prod(shape))
+        pointer = ct.c_void_p()
+        self.cuda.check(self.cuda.lib.cudaHostAlloc(ct.byref(pointer), size * 4, 0))
+        self.host_pointers.append(pointer)
+        view = np.ctypeslib.as_array(ct.cast(pointer, ct.POINTER(ct.c_float)), shape=(size,)).reshape(shape)
+        view.fill(0)
+        return view
+
+    def copy_inputs(self, n):
+        for name, value in self.inputs[n].items():
+            self.cuda.check(self.cuda.lib.cudaMemcpyAsync(self.buffers[name], ct.c_void_p(value.ctypes.data), value.nbytes, 1, self.stream))
+
+    def capture(self, n):
+        context = self.engine.create_execution_context()
+        if context is None:
+            raise RuntimeError("Failed to create TensorRT execution context.")
+        self.contexts[n] = context
+        for name, pointer in self.buffers.items():
+            if not context.set_tensor_address(name, pointer.value):
+                raise RuntimeError(f"Cannot bind TensorRT tensor {name}")
+        for name, shape in {"v": (1, 2, 8, n), "a": (8, n, n)}.items():
+            if not context.set_input_shape(name, shape):
+                raise RuntimeError(f"TensorRT rejected input shape for {name}: {shape}")
+        if tuple(context.get_tensor_shape("params")) != self.outputs[n].shape:
+            raise RuntimeError("Unexpected TensorRT params shape.")
+        # First enqueue after a shape change prepares internal TRT resources.
+        self.copy_inputs(n)
+        if not context.execute_async_v3(self.stream.value):
+            raise RuntimeError("TensorRT GPU warm-up failed.")
+        self.wait()
+        graph, executable = ct.c_void_p(), ct.c_void_p()
+        self.cuda.check(self.cuda.lib.cudaStreamBeginCapture(self.stream, 0))
+        enqueued = False
+        capture_error = None
+        try:
+            self.copy_inputs(n)
+            enqueued = context.execute_async_v3(self.stream.value)
+            out = self.outputs[n]
+            self.cuda.check(self.cuda.lib.cudaMemcpyAsync(ct.c_void_p(out.ctypes.data), self.buffers["params"], out.nbytes, 2, self.stream))
+        except Exception as exc:
+            capture_error = exc
+        finally:
+            capture_result = self.cuda.lib.cudaStreamEndCapture(self.stream, ct.byref(graph))
+        try:
+            if capture_error is not None:
+                raise capture_error
+            self.cuda.check(capture_result)
+            if not enqueued:
+                raise RuntimeError("TensorRT CUDA Graph capture failed.")
+            self.cuda.check(self.cuda.lib.cudaGraphInstantiateWithFlags(ct.byref(executable), graph, 0))
+            self.graphs[n] = executable
+        finally:
+            if graph:
+                self.cuda.lib.cudaGraphDestroy(graph)
+
+    def wait(self):
+        self.cuda.check(self.cuda.lib.cudaEventRecord(self.done, self.stream))
+        self.cuda.check(self.cuda.lib.cudaEventSynchronize(self.done))
+
+    def __call__(self, v, adjacency):
+        n = v.shape[-1]
+        if n not in self.outputs or v.shape != (1, 2, 8, n) or adjacency.shape != (8, n, n):
+            raise ValueError("TensorRT expects 1..12 tracks with 8 observations.")
+        np.copyto(self.inputs[n]["v"], v)
+        np.copyto(self.inputs[n]["a"], adjacency)
+        out = self.outputs[n]
+        self.cuda.check(self.cuda.lib.cudaGraphLaunch(self.graphs[n], self.stream))
+        self.wait()
+        return out
+
+    def close(self):
+        # Context must release its references before freeing bound device buffers.
+        if self.stream:
+            self.cuda.lib.cudaStreamSynchronize(self.stream)
+        for graph in self.graphs.values():
+            self.cuda.lib.cudaGraphExecDestroy(graph)
+        self.graphs.clear()
+        self.contexts.clear()
+        self.inputs.clear()
+        self.outputs = {}
+        for pointer in self.host_pointers:
+            self.cuda.lib.cudaFreeHost(pointer)
+        self.host_pointers.clear()
+        for pointer in self.buffers.values():
+            self.cuda.lib.cudaFree(pointer)
+        self.buffers.clear()
+        if self.done:
+            self.cuda.lib.cudaEventDestroy(self.done)
+            self.done = ct.c_void_p()
+        if self.stream:
+            self.cuda.lib.cudaStreamDestroy(self.stream)
+            self.stream = ct.c_void_p()
+        self.engine = self.runtime = None
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Build Social-STGCNN TensorRT GPU engine, without ROS/drivers.")
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    print(build_engine(args.model, args.output))

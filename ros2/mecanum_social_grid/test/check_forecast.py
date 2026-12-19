@@ -1,6 +1,7 @@
 """Offline tests for the depth pipeline. No ROS graph or hardware required."""
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -14,11 +15,14 @@ from std_msgs.msg import Header
 from tf2_ros import TransformException
 
 PKG = Path(__file__).resolve().parents[1]
+TEST_BACKEND = os.environ.get("DYNAMUHSIM_TEST_BACKEND", "cpu")
 sys.path.insert(0, str(PKG / "scripts"))
 from depth_geometry import read_depth, transform
 from stgcnn_core import STEP_NS, Predictor, forecast, graph, raster
 from stgcnn_node import SocialDepth
 from tracking import Tracker, assign
+from markers import markers
+from demo_node import observations
 
 OPTICAL = "camera_depth_optical_frame"
 ROTATION = [-0.5, 0.5, -0.5, 0.5]
@@ -129,6 +133,9 @@ class DepthTests(unittest.TestCase):
         node.last_now = 0
         node.rejected = 0
         node.dilate = True
+        node.mode = "shadow"
+        node.predict = MagicMock(backend="cpu")
+        node.last_center = [0.0, 0.0]
         node.get_clock = MagicMock()
         node.get_logger = MagicMock()
         node.images = node.calibration = MagicMock()
@@ -194,7 +201,8 @@ class DepthTests(unittest.TestCase):
 
     def test_full_pipeline_with_lagging_tf(self):
         node = self.make_node()
-        node.predict = Predictor(PKG / "model/stgcnn.onnx")
+        node.predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(node.predict.close)
         robot = TransformStamped()
         camera = TransformStamped()
         camera.transform.translation.z = 0.21
@@ -250,6 +258,58 @@ class DepthTests(unittest.TestCase):
         self.assertEqual(mask[12, 60, 60], 0)
         self.assertEqual(costs[12, 60, 84], 100)
         self.assertFalse(raster(np.zeros(2), [])[1].any())
+
+    def test_demo_scenarios_use_real_model(self):
+        predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(predict.close)
+        for scenario in ("crossing", "turning", "standing"):
+            tracker = Tracker()
+            for step in range(20):
+                ready, warm = tracker.step(1_000_000_000 + step * STEP_NS, np.zeros(2),
+                                           observations(step * 0.1, scenario))
+                paths, tracks = forecast(predict, ready, warm)
+            self.assertTrue(tracks)
+            self.assertFalse(warm)
+            self.assertTrue(all(row["held"] == (scenario == "standing") for row in tracks))
+            self.assertTrue(all(path.shape == (13, 2) for path in paths))
+            self.assertTrue(all(np.isfinite(path).all() for path in paths))
+
+    def test_markers_match_grid_paths_and_hold_policy(self):
+        future = [[1.0 + i * 0.1, 0.0] for i in range(12)]
+        row = {"id": "7", "xy": [0.9, 0.0], "history": [[0.8, 0.0], [0.9, 0.0]],
+               "held": False, "nn": future}
+        state = {"tracks": [row], "warming_tracks": [{"id": "8", "xy": [2, 0]}], "warming": 1}
+        view = markers(Header(frame_id="odom"), state, 0.3)
+        by_ns = {m.ns: m for m in view.markers}
+        self.assertIn("warming_id", by_ns)
+        self.assertIn("SHADOW", by_ns["dashboard"].text)
+        for step in (3, 6, 9, 12):
+            self.assertEqual(by_ns[f"mask_{step}"].pose.position.x, future[step - 1][0])
+            self.assertEqual(by_ns[f"time_{step}"].text, f"+{step / 10:.1f}s")
+        self.assertEqual(len(by_ns["forecast_samples"].points), 12)
+        row["held"] = True
+        held = {m.ns: m for m in markers(Header(frame_id="odom"), state, 0.3).markers}
+        self.assertNotIn("forecast", held)
+        self.assertNotIn("mask_12", held)
+        self.assertIn("mask_0", held)
+
+    def test_stale_view_drops_old_predictions_without_publishing_grid(self):
+        node = self.make_node()
+        node.get_clock().now().nanoseconds = 1_000_000_000
+        node.get_clock().now().to_msg.return_value = Header().stamp
+        node.report_waiting()
+        view = node.paths.publish.call_args.args[0]
+        self.assertTrue(any("WAITING" in m.text for m in view.markers))
+        node.last_output_stamp = 750_000_000
+        node.paths.publish.reset_mock()
+        node.report_waiting()
+        node.paths.publish.assert_not_called()
+        node.get_clock().now().nanoseconds += 1
+        node.report_waiting()
+        view = node.paths.publish.call_args.args[0]
+        self.assertTrue(any("STALE INPUT" in m.text for m in view.markers))
+        self.assertFalse(any(m.ns == "forecast" for m in view.markers))
+        node.grid.publish.assert_not_called()
 
 
 if __name__ == "__main__":
