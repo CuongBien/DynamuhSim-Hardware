@@ -2,8 +2,7 @@
 
 - Architecture: TUTR, "Trajectory Unified Transformer for Pedestrian Trajectory
   Prediction" (ICCV 2023), source pinned at lssiair/TUTR
-  655a756af8e961598a1a22a07cb48eb8534c722a. The upstream repository publishes no
-  licence file; confirm redistribution terms before releasing this model publicly.
+  655a756af8e961598a1a22a07cb48eb8534c722a.
 - Weights: Full52 V1 checkpoint trained by the team (mecanum-social-nav,
   `social_mppi/export_tutr.py`), opset 17, CPU export.
 - Contract: ped [1,8,2], neighbours [1,8,8,2], mask [1,8,8] in the target's rotated

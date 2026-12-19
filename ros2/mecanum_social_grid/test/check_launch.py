@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from dynamuhsim_control.mecanum import apply_strafe_policy
 from dynamuhsim_control.social import add_social_critic
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -121,6 +122,45 @@ class LaunchTests(unittest.TestCase):
         ]
         with self.assertRaises(ValueError):
             add_social_critic(cfg, 6.0)
+
+
+class MecanumStrafeTests(unittest.TestCase):
+    def lateral(self, cfg):
+        smoother = cfg["velocity_smoother"]["ros__parameters"]
+        mppi = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+        keys = ("max_velocity", "min_velocity", "max_accel", "max_decel")
+        return [smoother[k][1] for k in keys], mppi["vy_max"]
+
+    def test_yaml_matches_mppi(self):
+        cfg = yaml.safe_load(YAML.read_text())
+        before = self.lateral(cfg)
+        self.assertEqual(before, ([0.2, -0.2, 1.5, -1.5], 0.2))
+        apply_strafe_policy(cfg, True)
+        self.assertEqual(self.lateral(cfg), before)
+
+    def test_launch_strafe_switch(self):
+        for opts, expected in [
+            ({}, ([0.2, -0.2, 1.5, -1.5], 0.2)),
+            ({"allow_strafe": "true"}, ([0.2, -0.2, 1.5, -1.5], 0.2)),
+            ({"allow_strafe": "false"}, ([0.0, 0.0, 0.0, 0.0], 0.0)),
+            ({"allow_strafe": "false", "social_mode": "mppi"}, ([0.0, 0.0, 0.0, 0.0], 0.0)),
+        ]:
+            _, cfg = runtime(**opts)
+            self.assertEqual(self.lateral(cfg), expected)
+            smoother = cfg["velocity_smoother"]["ros__parameters"]
+            # X and theta limits are untouched.
+            self.assertEqual(smoother["max_velocity"][::2], [0.28, 1.0])
+            self.assertEqual(smoother["max_decel"][::2], [-1.5, -2.0])
+
+    def test_reject_inconsistent(self):
+        cfg = yaml.safe_load(YAML.read_text())
+        cfg["controller_server"]["ros__parameters"]["FollowPath"]["motion_model"] = "DiffDrive"
+        with self.assertRaises(ValueError):
+            apply_strafe_policy(cfg, True)
+        cfg = yaml.safe_load(YAML.read_text())
+        cfg["controller_server"]["ros__parameters"]["FollowPath"]["vy_max"] = 0.0
+        with self.assertRaises(ValueError):
+            apply_strafe_policy(cfg, True)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
+from dynamuhsim_control.mecanum import apply_strafe_policy
 from dynamuhsim_control.social import add_social_critic
 
 
@@ -114,6 +115,9 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         )
     if mask:
         add_keepout_filters(base_cfg)
+    apply_strafe_policy(
+        base_cfg, LaunchConfiguration("allow_strafe", default="true").perform(context).lower() == "true"
+    )
     social_actions = []
     mode = LaunchConfiguration("social_mode", default="off").perform(context)
     if mode in ("shadow", "mppi"):
@@ -231,7 +235,8 @@ def generate_launch_description():
     allow_strafe_arg = DeclareLaunchArgument(
         "allow_strafe",
         default_value="true",
-        description="Enabled after E03.1 verified 2L+2R X-pattern strafe; set false to lock out lateral vy.",
+        description="Mecanum strafing in MPPI, velocity smoother and CommandOwner (E03.1 verified 2L+2R "
+                    "X-pattern). false locks vy at every layer.",
     )
     owner_arg = DeclareLaunchArgument("external_command_owner", default_value="false", description="True when native Website bridge owns the sole motor output")
     motor_arg = DeclareLaunchArgument("enable_motor_output", default_value="false", description="Operator-only activation; no implicit autonomous lease")

@@ -327,10 +327,12 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: false
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.28, 0.0, 1.0]
-    min_velocity: [-0.18, 0.0, -1.0]
-    max_accel: [1.5, 0.0, 2.0]
-    max_decel: [-1.5, 0.0, -2.0]
+    # Y axis follows FollowPath (vy_max 0.2, ay_max/ay_min +-1.5) so MPPI strafing
+    # reaches the base. navigation.launch.py re-syncs it and zeroes it when allow_strafe:=false.
+    max_velocity: [0.28, 0.2, 1.0]
+    min_velocity: [-0.18, -0.2, -1.0]
+    max_accel: [1.5, 1.5, 2.0]
+    max_decel: [-1.5, -1.5, -2.0]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]

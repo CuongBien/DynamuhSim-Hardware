@@ -1,6 +1,8 @@
 # E09 RGB-D (YOLO26n) + TUTR cho Nav2 MPPI
 
-Nhánh `feat/e09-rgbd-tutr-mppi` tách từ `feat/e09-dynamic-perception` tại `41a5a3e`.
+Nhánh `feat/e09-mecanum-strafe-rgbd-tutr` = nhánh `feat/e09-rgbd-tutr-mppi`
+(tách từ `feat/e09-dynamic-perception` tại `41a5a3e`) **+ mở khóa đi ngang mecanum**
+(mục 6).
 Đường xử lý:
 
 ```text
@@ -28,9 +30,10 @@ phát vận tốc.
 | [navigation.launch.py](../ros2/dynamuhsim_navigation/launch/navigation.launch.py) | Thêm `social_mode` (`off`/`shadow`/`mppi`), `social_weight`, `social_detector`. Khi social bật: mặc định mở camera và bật align depth cho YOLO. |
 | [social.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/social.py) | Chỉ thêm critic vào YAML runtime khi `social_mode:=mppi`. YAML gốc không đổi. |
 | [setup_social.sh](../setup_social.sh) | Tạo venv CPU, build workspace, chạy test và self-test. |
+| [nav2_mecanum.yaml](../ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml) | Trục Y của velocity smoother mở theo MPPI: ±0,2 m/s, ±1,5 m/s². |
+| [mecanum.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/mecanum.py) | `allow_strafe` (mặc định `true`) đồng bộ MPPI + smoother + CommandOwner. `false` khóa ngang ở mọi tầng. |
 
-Không đổi: giới hạn vận tốc/gia tốc, velocity smoother (vẫn khóa `vy = 0`),
-Collision Monitor, CommandOwner, firmware.
+Không đổi: giới hạn trục X và xoay, Collision Monitor, CommandOwner, firmware.
 
 ## 1. Cài đặt trên Jetson
 
@@ -167,9 +170,8 @@ ros2 topic echo /social/tracks --once
 
 ## 5. Giới hạn trước khi chạy thật
 
-- Velocity smoother E09 vẫn đặt thành phần Y của `max_velocity`, `min_velocity`,
-  `max_accel`, `max_decel` bằng 0, nên **vy do MPPI đề xuất bị đưa về 0**. Robot
-  chỉ né bằng vx/ωz. Mở khóa ngang chỉ sau khi đo gia tốc và phanh ngang thật.
+- Đi ngang đã mở (mục 6). Cần thử trên robot thật theo các bước ở mục 6 trước khi
+  chạy cùng người.
 - MPPI horizon 1,75 s; critic chỉ chấm phần ≤ 1,2 s kể từ stamp ảnh. Phần còn lại
   do các critic sẵn có chấm.
 - YOLO với camera thấp (21 cm) có thể không nhận được người bị cắt thân trên. Đo
@@ -180,3 +182,50 @@ ros2 topic echo /social/tracks --once
 - Chi phí social không thay thế costmap, Collision Monitor hay dừng khẩn. Kiểm tra
   quy trình [Website và CommandOwner](website_ros_integration.md) trước khi cấp
   quyền điều khiển.
+
+## 6. Đi ngang mecanum
+
+Lệnh vận tốc đi qua các tầng sau. Trên nhánh gốc E09, chỉ **velocity smoother** chặn `vy`:
+
+| Tầng | File | Giới hạn `vy` |
+|---|---|---|
+| MPPI Omni | [nav2_mecanum.yaml](../ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml) `FollowPath` | `vy_max 0.2`, `vy_std 0.12`, `ay_max/ay_min ±1.5` (giữ nguyên) |
+| Velocity smoother | cùng file, `velocity_smoother` | **trước: 0 → nay: ±0,2 m/s, ±1,5 m/s²** |
+| Collision Monitor | cùng file, `FootprintApproach` | Mô phỏng cả `vy` với footprint, nguồn `/scan` 360° |
+| cmd_mux | [cmd_mux_node.py](../ros2/dynamuhsim_navigation/scripts/cmd_mux_node.py) | Chuyển nguyên `linear.y` |
+| CommandOwner | [ros_node.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/ros_node.py) + [control_owner.yaml](../ros2/dynamuhsim_navigation/config/control_owner.yaml) | `allow_strafe true`, `max_vy 0.88`, `min_vy_active 0.35`, `vy_deadband 0.02` |
+| Firmware ESP32 | [control.cpp](../microros/src/control.cpp) | Động học mecanum đủ `vx, vy, wz`, kẹp theo `maxVy` hiệu chuẩn |
+| EKF | [ekf.yaml](../ros2/dynamuhsim_bringup/config/ekf.yaml) | Đã hợp nhất `vx, vy` từ odom bánh |
+
+Launch đọc `vy_max`, `ay_max`, `ay_min` của MPPI rồi ghi vào trục Y của smoother
+trong file runtime, nên chỉ cần chỉnh MPPI. Khóa lại ngay bằng:
+
+```bash
+bash start_web_nav.sh allow_strafe:=false   # MPPI vy_max=0, smoother Y=0, owner bỏ vy
+```
+
+Với `start_web_nav.sh` (`external_command_owner:=true`), CommandOwner nằm trong
+bridge Website và dùng cùng `control_owner.yaml`. Cờ `allow_strafe:=false` khóa
+MPPI và smoother, nên bridge Website không nhận `vy` khác 0.
+
+**Lưu ý `min_vy_active: 0.35`.** Khi `vx = 0` (hoặc `|vx| < 0,02` bị deadband) và
+`0,02 ≤ |vy| < 0,35`, CommandOwner nâng `vy` lên **0,35 m/s** để thắng ma sát tĩnh.
+Khi đó tốc độ thực cao hơn `vy_max` 0,2 của MPPI. Nếu robot đi ngang được ở tốc độ
+thấp hơn, giảm `min_vy_active` sau khi đo.
+
+### Thử trên robot thật
+
+1. Kê bánh khỏi sàn, chạy `bash start_web_nav.sh`, điều khiển tay đi ngang trái/phải
+   ở 0,2 m/s. Kiểm tra cả 4 bánh quay đúng chiều kiểu X.
+2. Đặt robot xuống khu vực trống. Đo quãng trượt khi nhả lệnh ở 0,2 m/s. Nếu
+   > 5 cm, giảm `ay_max`/`ay_min` của MPPI (smoother tự theo).
+3. Kiểm tra odom ngang: đi ngang 1 m bằng tay, so `/odometry/filtered` với thước.
+4. Gửi goal lệch ngang 0,5 m. Theo dõi:
+
+   ```bash
+   ros2 topic echo /cmd_vel_nav --field linear.y        # MPPI
+   ros2 topic echo /cmd_vel_smoothed --field linear.y   # phải khác 0
+   ros2 topic echo /cmd_vel_nav_checked --field linear.y
+   ```
+
+5. Chỉ khi các bước trên ổn mới thêm `social_mode:=mppi` và cho người đi ngang.
