@@ -6,6 +6,10 @@ mode:=edit      (SLAM / correction) rooms are marked from TF map->base_footprint
 mode:=navigate  (Navigation) rooms are read-only; clicking a room in RViz sends
                 a NavigateToPose goal.
 
+In both modes room OCR (E11) may send `observe`: a known room is only
+verified (never moved), an unknown one becomes a purple *proposed* room that
+the operator confirms or rejects (RViz right-click or mark_room.py).
+
 Commands arrive as JSON on /semantic_map/command (see mark_room.py), results
 are published on /semantic_map/result. The full map is latched on
 /semantic_map/rooms and drawn on /semantic_map/markers (MarkerArray).
@@ -37,6 +41,9 @@ from dynamuhsim_control.semantic_map_ros import (
 )
 
 
+PROPOSAL_PREFIX = "proposed/"
+
+
 def _pose(x, y, yaw, z=0.0) -> Pose:
     pose = Pose()
     pose.position.x, pose.position.y, pose.position.z = float(x), float(y), float(z)
@@ -55,6 +62,8 @@ class RoomMarkerNode(Node):
         self.declare_parameter("base_frame", "base_footprint")
         self.declare_parameter("max_tf_age_s", 1.0)
         self.declare_parameter("navigate_action", "/navigate_to_pose")
+        self.declare_parameter("create_if_missing", False)
+        self.declare_parameter("auto_confirm", False)
 
         self.rooms_file = str(self.get_parameter("rooms_file").value).strip()
         self.mode = str(self.get_parameter("mode").value).strip().lower()
@@ -69,7 +78,8 @@ class RoomMarkerNode(Node):
         map_yaml = str(self.get_parameter("map_yaml").value).strip()
         map_name = Path(map_yaml).name if map_yaml else map_name_for_rooms(self.rooms_file)
 
-        if self.mode == "edit":
+        self.auto_confirm = bool(self.get_parameter("auto_confirm").value)
+        if self.mode == "edit" or bool(self.get_parameter("create_if_missing").value):
             self.semantic = SemanticMap.load_or_new(self.rooms_file, map_name, self.frame_id)
         else:
             self.semantic = SemanticMap.load(self.rooms_file)
@@ -85,6 +95,7 @@ class RoomMarkerNode(Node):
         self.result_pub = self.create_publisher(String, RESULT_TOPIC, COMMAND_QOS)
         self.create_subscription(String, COMMAND_TOPIC, self.on_command, COMMAND_QOS)
         self.handled = OrderedDict()  # request id -> result, so client retries are idempotent
+        self.verified = {}            # room -> last OCR verification (not persisted)
 
         self.im_server = InteractiveMarkerServer(self, INTERACTIVE_NAMESPACE)
         self.menu = MenuHandler()
@@ -93,11 +104,16 @@ class RoomMarkerNode(Node):
         else:
             self.menu.insert("Đi đến phòng này (go)", callback=self.on_menu_goto)
             self.menu.insert("Hủy goal hiện tại (cancel)", callback=lambda _fb: self.navigator.cancel())
+        self.proposal_menu = MenuHandler()
+        self.proposal_menu.insert("Xác nhận phòng OCR (confirm)", callback=self.on_menu_confirm)
+        self.proposal_menu.insert("Bỏ đề xuất (reject)", callback=self.on_menu_reject)
 
         self.publish_all()
         names = ", ".join(self.semantic.sorted_names()) or "(none)"
+        proposed = ", ".join(self.semantic.sorted_proposals())
         self.get_logger().info(
             f"Semantic map [{self.mode}] {self.rooms_file} - rooms: {names}"
+            + (f" - OCR proposals waiting: {proposed}" if proposed else "")
         )
 
     # ------------------------------------------------------------- commands
@@ -120,7 +136,9 @@ class RoomMarkerNode(Node):
             text = error.args[0] if isinstance(error, KeyError) and error.args else str(error)
             result = {"id": request_id, "ok": False, "message": str(text)}
             self.get_logger().warn(f"Command {request.get('op')} failed: {text}")
-        result["rooms"] = self.semantic.to_dict()["rooms"]
+        data = self.semantic.to_dict()
+        result["rooms"] = data["rooms"]
+        result["proposed"] = data.get("proposed", {})
         result["file"] = self.rooms_file
         encoded = encode(result)
         if request_id:
@@ -142,6 +160,20 @@ class RoomMarkerNode(Node):
         if op == "cancel":
             self.navigator.cancel()
             return "Cancel requested"
+        if op == "observe":
+            return self.observe(request)
+        if op in ("confirm", "reject"):
+            if op == "confirm":
+                name = self.semantic.confirm_proposal(room)
+                message = f"Confirmed OCR room {name}; it is now a navigation goal"
+            else:
+                if not self.semantic.reject_proposal(room):
+                    raise KeyError(f"No proposed room '{room}'")
+                message = f"Rejected OCR proposal {room}"
+            self.save()
+            self.publish_all()
+            self.get_logger().info(message)
+            return message
         if self.mode != "edit":
             raise RuntimeError(f"'{op}' needs room_marker_node mode:=edit (rooms are read-only)")
 
@@ -169,6 +201,34 @@ class RoomMarkerNode(Node):
             message = "Saved"
         else:
             raise ValueError(f"Unknown op '{op}'")
+        self.save()
+        self.publish_all()
+        self.get_logger().info(message)
+        return message
+
+    def observe(self, request: dict) -> str:
+        """Room OCR confirmed a sign. Verify known rooms, propose unknown ones."""
+        room = str(request.get("room", "")).strip()
+        gx, gy, gyaw = request.get("x"), request.get("y"), request.get("yaw", 0.0)
+        info = {k: request[k] for k in ("sign_x", "sign_y", "votes", "goal_status", "score",
+                                        "stamp", "depth_source") if k in request}
+        if room in self.semantic.rooms:
+            stored = self.semantic.rooms[room]
+            offset = math.hypot(stored.x - float(gx), stored.y - float(gy))
+            self.verified[room] = {"offset_m": offset, **info}
+            self.publish_markers()
+            message = f"OCR verified room {room} (OCR goal {offset:.2f} m from the stored goal)"
+            self.get_logger().info(message)
+            return message
+        info["source"] = "ocr"
+        if self.auto_confirm and info.get("goal_status") in ("ok", "shifted"):
+            name = self.semantic.set_room(room, gx, gy, gyaw)
+            self.semantic.reject_proposal(name)
+            message = f"OCR added room {name} at x={float(gx):.2f} y={float(gy):.2f} (auto_confirm)"
+        else:
+            name = self.semantic.propose(room, gx, gy, gyaw, **info)
+            message = (f"OCR proposed room {name} at x={float(gx):.2f} y={float(gy):.2f} "
+                       f"[{info.get('goal_status', '?')}] - confirm with: mark_room.py --confirm {name}")
         self.save()
         self.publish_all()
         self.get_logger().info(message)
@@ -204,6 +264,10 @@ class RoomMarkerNode(Node):
         for name in self.semantic.sorted_names():
             self.im_server.insert(self.interactive_marker(name), feedback_callback=self.on_feedback)
             self.menu.apply(self.im_server, name)
+        for name in self.semantic.sorted_proposals():
+            marker = self.interactive_marker(name, proposal=True)
+            self.im_server.insert(marker, feedback_callback=self.on_feedback)
+            self.proposal_menu.apply(self.im_server, marker.name)
         self.im_server.applyChanges()
 
     def publish_markers(self):
@@ -213,8 +277,10 @@ class RoomMarkerNode(Node):
         clear.action = Marker.DELETEALL
         array.markers.append(clear)
         stamp = self.get_clock().now().to_msg()
-        for index, name in enumerate(self.semantic.sorted_names()):
-            room = self.semantic.rooms[name]
+        entries = [(name, self.semantic.rooms[name], False) for name in self.semantic.sorted_names()]
+        entries += [(name, self.semantic.proposed[name].pose, True)
+                    for name in self.semantic.sorted_proposals()]
+        for index, (name, room, proposed) in enumerate(entries):
             for kind in ("arrow", "disc", "label"):
                 marker = Marker()
                 marker.header.frame_id = self.frame_id
@@ -226,7 +292,8 @@ class RoomMarkerNode(Node):
                     marker.type = Marker.ARROW
                     marker.pose = _pose(room.x, room.y, room.yaw, 0.05)
                     marker.scale.x, marker.scale.y, marker.scale.z = 0.45, 0.07, 0.07
-                    marker.color.r, marker.color.g, marker.color.b, marker.color.a = 1.0, 0.55, 0.0, 1.0
+                    marker.color.r, marker.color.g, marker.color.b, marker.color.a = (
+                        (0.7, 0.3, 1.0, 1.0) if proposed else (1.0, 0.55, 0.0, 1.0))
                 elif kind == "disc":
                     marker.type = Marker.CYLINDER
                     marker.pose = _pose(room.x, room.y, 0.0, 0.01)
@@ -235,17 +302,30 @@ class RoomMarkerNode(Node):
                 else:
                     marker.type = Marker.TEXT_VIEW_FACING
                     marker.pose = _pose(room.x, room.y, 0.0, 0.45)
-                    marker.text = name
+                    marker.text = f"{name} ?" if proposed else name
+                    if name in self.verified and not proposed:
+                        marker.text = f"{name} OCR {self.verified[name]['offset_m']:.2f}m"
                     marker.scale.z = 0.32
                     marker.color.r, marker.color.g, marker.color.b, marker.color.a = 1.0, 1.0, 1.0, 1.0
                 array.markers.append(marker)
+            if proposed and "sign_x" in self.semantic.proposed[name].info:
+                info = self.semantic.proposed[name].info
+                sign = Marker()
+                sign.header.frame_id = self.frame_id
+                sign.header.stamp = stamp
+                sign.ns, sign.id, sign.type = "room_sign", index, Marker.CUBE
+                sign.pose = _pose(info["sign_x"], info.get("sign_y", 0.0), 0.0, 0.3)
+                sign.scale.x = sign.scale.y = 0.12
+                sign.scale.z = 0.12
+                sign.color.r, sign.color.g, sign.color.b, sign.color.a = 0.7, 0.3, 1.0, 0.9
+                array.markers.append(sign)
         self.markers_pub.publish(array)
 
-    def interactive_marker(self, name) -> InteractiveMarker:
-        room = self.semantic.rooms[name]
+    def interactive_marker(self, name, proposal=False) -> InteractiveMarker:
+        room = self.semantic.proposed[name].pose if proposal else self.semantic.rooms[name]
         marker = InteractiveMarker()
         marker.header.frame_id = self.frame_id
-        marker.name = name
+        marker.name = PROPOSAL_PREFIX + name if proposal else name
         marker.description = ""
         marker.scale = 0.6
         marker.pose = _pose(room.x, room.y, room.yaw)
@@ -253,7 +333,8 @@ class RoomMarkerNode(Node):
         handle = Marker()
         handle.type = Marker.CYLINDER
         handle.scale.x, handle.scale.y, handle.scale.z = 0.45, 0.45, 0.03
-        handle.color.r, handle.color.g, handle.color.b, handle.color.a = 0.2, 1.0, 0.4, 0.25
+        handle.color.r, handle.color.g, handle.color.b, handle.color.a = (
+            (0.7, 0.3, 1.0, 0.35) if proposal else (0.2, 1.0, 0.4, 0.25))
 
         # Control axis = Z (plane XY): quaternion (0, 1/sqrt2, 0, 1/sqrt2).
         s = 1.0 / math.sqrt(2.0)
@@ -261,7 +342,11 @@ class RoomMarkerNode(Node):
         body.orientation.w, body.orientation.y = s, s
         body.always_visible = True
         body.markers.append(handle)
-        if self.mode == "edit":
+        if proposal:
+            body.name = "menu"
+            body.interaction_mode = InteractiveMarkerControl.MENU
+            marker.controls.append(body)
+        elif self.mode == "edit":
             body.name = "move"
             body.interaction_mode = InteractiveMarkerControl.MOVE_PLANE
             marker.controls.append(body)
@@ -304,6 +389,18 @@ class RoomMarkerNode(Node):
             self.save()
             self.get_logger().info(f"Deleted room {feedback.marker_name}")
             self.publish_all()
+
+    def on_menu_confirm(self, feedback):
+        self._proposal_action("confirm", feedback.marker_name)
+
+    def on_menu_reject(self, feedback):
+        self._proposal_action("reject", feedback.marker_name)
+
+    def _proposal_action(self, op, marker_name):
+        try:
+            self.execute({"op": op, "room": marker_name[len(PROPOSAL_PREFIX):]})
+        except (KeyError, ValueError, RuntimeError) as error:
+            self.get_logger().warn(str(error))
 
     def on_menu_goto(self, feedback):
         self.goto(feedback.marker_name)

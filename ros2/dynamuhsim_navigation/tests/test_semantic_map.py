@@ -90,3 +90,24 @@ def test_load_or_new_keeps_existing_rooms(tmp_path):
 @pytest.mark.parametrize("yaw", [0.0, 1.57, -2.5, math.pi - 1e-6])
 def test_quaternion_yaw_round_trip(yaw):
     assert yaw_from_quaternion(*quaternion_from_yaw(yaw)) == pytest.approx(yaw, abs=1e-9)
+
+
+def test_proposals_round_trip_confirm_and_reject(tmp_path):
+    semantic = SemanticMap("a.yaml")
+    semantic.set_room("101", 1, 1, 0)
+    semantic.propose("E2.104", 4.0, 0.9, 1.57, sign_x=4.0, sign_y=1.7, votes=4.0,
+                     goal_status="ok", bad=float("nan"), nested={"x": 1})
+    path = semantic.save(str(tmp_path / "a_rooms.yaml"))
+    loaded = SemanticMap.load(path)
+    assert loaded.proposed["E2.104"].info == {"sign_x": 4.0, "sign_y": 1.7, "votes": 4.0, "goal_status": "ok"}
+    assert "E2.104" not in loaded.rooms
+    _, warnings = validate_rooms_file(path)
+    assert "E2.104" in warnings[0]
+
+    loaded.confirm_proposal("E2.104")
+    assert loaded.get("E2.104").x == 4.0 and not loaded.proposed
+    loaded.propose("E2.105", 1, 1, 0)
+    assert loaded.reject_proposal("E2.105") and not loaded.reject_proposal("E2.105")
+    assert "proposed" not in loaded.to_dict()
+    with pytest.raises(KeyError):
+        loaded.confirm_proposal("nope")

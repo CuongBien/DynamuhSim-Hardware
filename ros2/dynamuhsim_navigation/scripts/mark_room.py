@@ -6,7 +6,11 @@
   mark_room.py --delete 101
   mark_room.py --rename 101 101A
   mark_room.py --list
+  mark_room.py --confirm E2.104        # accept a room proposed by room OCR (E11)
+  mark_room.py --reject E2.104
   mark_room.py                         # interactive prompt (fastest while driving)
+
+confirm/reject/list also work while navigation runs (room_marker_node mode:=navigate).
 """
 import argparse
 import json
@@ -28,7 +32,8 @@ HELP = """Commands:
   set <room> <x> <y> <yaw>     set a pose by hand (map frame, yaw in rad)
   del <room>                   delete a room
   mv <old> <new>               rename a room
-  ls                           list rooms
+  ls                           list rooms and OCR proposals
+  ok <room> | no <room>        confirm / reject an OCR-proposed room
   save [path]                  save (or save a copy to path)
   help | q"""
 
@@ -90,6 +95,11 @@ def report(result: dict, show_rooms=False) -> bool:
     print(f"[{mark}] {result.get('message', '')}")
     if show_rooms and "rooms" in result:
         print_rooms(result["rooms"])
+    if show_rooms and result.get("proposed"):
+        print("  OCR proposals (confirm with: ok <room>):")
+        for name, entry in result["proposed"].items():
+            print(f"  {name:>8}? x={entry['x']:7.2f}  y={entry['y']:7.2f}  yaw={entry['yaw']:6.2f}"
+                  f"  votes={entry.get('votes', '?')}  goal={entry.get('goal_status', '?')}")
     return bool(result.get("ok"))
 
 
@@ -107,6 +117,10 @@ def parse_line(line: str):
         return {"op": "delete", "room": args[0]}
     if cmd in ("mv", "rename") and len(args) == 2:
         return {"op": "rename", "room": args[0], "new": args[1]}
+    if cmd in ("ok", "confirm") and len(args) == 1:
+        return {"op": "confirm", "room": args[0]}
+    if cmd in ("no", "reject") and len(args) == 1:
+        return {"op": "reject", "room": args[0]}
     if cmd in ("ls", "list") and not args:
         return {"op": "list"}
     if cmd == "save" and len(args) <= 1:
@@ -137,7 +151,8 @@ def interactive(client: SemanticClient):
             print(f"[ERR] {error}")
             continue
         if request is not None:
-            report(client.call(request), show_rooms=request["op"] in ("list", "delete", "rename"))
+            report(client.call(request),
+                   show_rooms=request["op"] in ("list", "delete", "rename", "confirm", "reject"))
 
 
 def main(argv=None):
@@ -149,12 +164,18 @@ def main(argv=None):
     parser.add_argument("--delete", metavar="ROOM")
     parser.add_argument("--rename", nargs=2, metavar=("OLD", "NEW"))
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--confirm", metavar="ROOM", help="accept an OCR-proposed room")
+    parser.add_argument("--reject", metavar="ROOM", help="drop an OCR-proposed room")
     args = parser.parse_args(remove_ros_args(argv if argv is not None else sys.argv)[1:])
 
     if args.delete:
         request = {"op": "delete", "room": args.delete}
     elif args.rename:
         request = {"op": "rename", "room": args.rename[0], "new": args.rename[1]}
+    elif args.confirm:
+        request = {"op": "confirm", "room": args.confirm}
+    elif args.reject:
+        request = {"op": "reject", "room": args.reject}
     elif args.list:
         request = {"op": "list"}
     elif args.room and (args.x is not None or args.y is not None):

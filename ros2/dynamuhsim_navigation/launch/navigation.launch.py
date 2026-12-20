@@ -20,6 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
+from dynamuhsim_control.room_ocr_launch import room_ocr_actions
 from dynamuhsim_control.semantic_map import rooms_path_for_map, validate_rooms_file
 
 
@@ -45,13 +46,20 @@ def _semantic_rooms_setup(context):
     from launch.actions import LogInfo
     requested = LaunchConfiguration("rooms_file").perform(context).strip()
     map_yaml = os.path.expanduser(LaunchConfiguration("map").perform(context))
+    use_ocr = LaunchConfiguration("use_room_ocr").perform(context).lower() == "true"
     if requested.lower() in ("", "none", "false"):
+        if use_ocr:
+            raise RuntimeError("use_room_ocr:=true needs a rooms file (rooms_file:=auto or a path)")
         return []
     if requested.lower() == "auto":
         requested = rooms_path_for_map(map_yaml)
-        if not Path(requested).exists():
+    if not Path(requested).exists():
+        if not use_ocr:
             return [LogInfo(msg=f"No semantic rooms file next to the map ({requested}); room goals disabled.")]
-    rooms_file, warnings = validate_rooms_file(requested, map_yaml)
+        # E11: OCR fills a new rooms file with proposals.
+        rooms_file, warnings = str(Path(requested).resolve()), [f"{requested} will be created by room OCR"]
+    else:
+        rooms_file, warnings = validate_rooms_file(requested, map_yaml)
     actions = [LogInfo(msg=f"WARNING semantic rooms: {text}") for text in warnings]
     actions.append(LogInfo(msg=f"Semantic rooms: {rooms_file}. "
                                "Click a room in RViz or run: ros2 run dynamuhsim_navigation navigate_to_room.py"))
@@ -59,9 +67,13 @@ def _semantic_rooms_setup(context):
         package="dynamuhsim_navigation",
         executable="room_marker_node.py",
         name="room_marker_node",
-        parameters=[{"rooms_file": rooms_file, "map_yaml": map_yaml, "mode": "navigate", "frame_id": "map"}],
+        parameters=[{"rooms_file": rooms_file, "map_yaml": map_yaml, "mode": "navigate", "frame_id": "map",
+                     "create_if_missing": use_ocr,
+                     "auto_confirm": LaunchConfiguration("room_ocr_auto_confirm").perform(context) == "true"}],
         output="screen",
     ))
+    if use_ocr:
+        actions += room_ocr_actions(context)
     return actions
 
 
@@ -199,6 +211,18 @@ def generate_launch_description():
         "rooms_file", default_value="auto",
         description="Semantic rooms YAML. auto = <map>_rooms.yaml if it exists; none disables.",
     )
+    room_ocr_args = [
+        DeclareLaunchArgument(
+            "use_room_ocr", default_value="false", choices=["true", "false"],
+            description="E11: read room signs while driving (turns on the camera + aligned depth).",
+        ),
+        DeclareLaunchArgument(
+            "room_ocr_auto_confirm", default_value="false", choices=["true", "false"],
+            description="Add OCR rooms directly as goals instead of proposals (demo only).",
+        ),
+        DeclareLaunchArgument("ocr_python", default_value="~/.dynamuhsim/venvs/room_ocr/bin/python3"),
+        DeclareLaunchArgument("allowed_rooms", default_value="", description="Comma-separated known rooms"),
+    ]
     odom_source_arg = DeclareLaunchArgument(
         "odom_source",
         default_value="lidar",
@@ -264,9 +288,13 @@ def generate_launch_description():
     need_depth = PythonExpression([
         "'", LaunchConfiguration("use_depth_costmap"), "'.lower() == 'true' or ", need_ground_grid,
     ])
+    use_room_ocr = LaunchConfiguration("use_room_ocr")
     need_camera = PythonExpression([
         "'true' if ('", LaunchConfiguration("use_camera"), "'.lower() == 'true' or ",
-        need_depth, ") else 'false'",
+        need_depth, " or '", use_room_ocr, "' == 'true') else 'false'",
+    ])
+    align_depth = PythonExpression([
+        "'true' if ('", enable_visual_odom, "' == 'true' or '", use_room_ocr, "' == 'true') else 'false'",
     ])
 
     robot_launch = GroupAction(
@@ -278,7 +306,7 @@ def generate_launch_description():
                     "use_lidar": LaunchConfiguration("use_lidar"),
                     "use_camera": need_camera,
                     "enable_camera_pointcloud": "false",
-                    "align_camera_depth": enable_visual_odom,
+                    "align_camera_depth": align_depth,
                     "use_visual_odom": enable_visual_odom,
                     "use_odom": use_wheel_ekf,
                     "use_ekf": use_wheel_ekf,
@@ -379,6 +407,7 @@ def generate_launch_description():
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
         rooms_file_arg,
+        *room_ocr_args,
         odom_source_arg,
         use_agent_arg,
         use_lidar_arg,

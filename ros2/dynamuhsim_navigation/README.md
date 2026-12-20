@@ -1,6 +1,7 @@
 # DynamuhSim Navigation (ROS 2 Jazzy)
 
 > Đánh số phòng khi quét map và đi tới phòng theo số: xem [README_ROOMS.md](README_ROOMS.md).
+> Tự đọc biển số phòng bằng camera khi chạy trên map có sẵn: xem [README_ROOM_OCR.md](README_ROOM_OCR.md).
 
 ## E05 — Định vị AMCL trên bản đồ đã lưu
 
