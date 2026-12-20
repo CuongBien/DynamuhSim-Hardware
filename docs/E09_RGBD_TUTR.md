@@ -286,3 +286,48 @@ smoother rồi đo lại.
    ```
 
 5. Chỉ khi các bước trên ổn mới thêm `social_mode:=mppi` và cho người đi ngang.
+
+## 7. Bộ nhớ trên Orin Nano (mục tiêu < 6 GiB)
+
+Orin Nano có 8 GB dùng chung cho CPU và GPU. Bộ nhớ CUDA/TensorRT của YOLO26n nằm
+trong RAM hệ thống nhưng **không** hiện trong RSS của tiến trình. Vì vậy cần đo
+`MemTotal − MemAvailable` khi cả stack đang chạy.
+
+Phần nhánh này thêm vào, đo trên x86 với 12 người ở 15 FPS trong 120 s:
+
+| Thành phần | RAM |
+|---|---|
+| Node TUTR (`tutr_node.py`, ONNX Runtime CPU 1 luồng) | ~149 MiB, ổn định, không rò rỉ (+0,4 MiB sau 110 s) |
+| Lưới social trong MPPI (`SocialGridCritic`) | 1 lưới 13×120×120 byte ≈ 0,2 MiB |
+| `human_detector_node` (YOLO26n FP16) | Có sẵn từ E09; phải đo trên Jetson |
+
+Mọi bộ đệm của node TUTR đều có giới hạn: tối đa 5 khung chờ, 12 track, 100 điểm
+mỗi track. Track mất quá 0,2 s thì bị xóa.
+
+**Đo trên Jetson** khi stack chạy giống lúc thi (người đi lại, có goal):
+
+```bash
+source ~/dynamuhsim_ros2_ws/install/setup.bash
+sudo python3 "$(ros2 pkg prefix mecanum_social_grid)/lib/mecanum_social_grid/mem_check.py" \
+  --seconds 120 --limit-gib 6
+```
+
+Không có `sudo` vẫn chạy được (`ros2 run mecanum_social_grid mem_check.py ...`), chỉ
+là không đọc được sự kiện OOM của kernel.
+`peak_used_gib` phải < 6 và `kernel_oom_events` phải rỗng; khi đó lệnh trả mã 0.
+`not_in_process_rss_gib` xấp xỉ phần GPU, kernel và buffer camera.
+`top_processes_peak_rss_mib` chỉ ra tiến trình tốn RAM nhất. RSS cộng theo tên nên
+chương trình nhiều tiến trình có thể bị đếm trùng phần bộ nhớ chia sẻ.
+
+**Nếu vượt 6 GiB hoặc từng bị OOM:**
+
+- **Không build engine TensorRT khi stack đang chạy.**
+  [build_yolo_trt_engine.sh](../ros2/dynamuhsim_perception/scripts/build_yolo_trt_engine.sh)
+  cấp 2 GB workspace cho `trtexec`. Chạy `bash stop_robot.sh` trước khi build.
+- Không mở RViz, trình duyệt hay VS Code trên Jetson khi chạy thi. Xem RViz từ máy
+  khác cùng `ROS_DOMAIN_ID`. `start_web_nav.sh` đã đặt `rviz:=false`.
+- Giữ `use_depth_costmap:=false` và `use_traversability_costmap:=false` như
+  `start_web_nav.sh` nếu không cần, vì chúng thêm xử lý point cloud.
+- Build lần đầu bằng `setup_social.sh` (đã giới hạn 1 job). Không chạy colcon song
+  song khi stack đang chạy.
+- Theo dõi trực tiếp: `tegrastats --interval 1000` (cột `RAM x/yMB`).

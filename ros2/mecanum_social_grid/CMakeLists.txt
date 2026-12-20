@@ -15,7 +15,7 @@ target_link_libraries(social_grid_critic "${typesupport}")
 pluginlib_export_plugin_description_file(nav2_mppi_controller critics.xml)
 install(TARGETS social_grid_critic LIBRARY DESTINATION lib)
 install(DIRECTORY model launch rviz DESTINATION share/${PROJECT_NAME})
-install(PROGRAMS scripts/social_tutr scripts/social_check.py DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/social_tutr scripts/social_check.py scripts/mem_check.py DESTINATION lib/${PROJECT_NAME})
 install(FILES scripts/tutr_node.py scripts/tutr_core.py scripts/markers.py scripts/tracking.py
   DESTINATION lib/${PROJECT_NAME})
 if(BUILD_TESTING)
