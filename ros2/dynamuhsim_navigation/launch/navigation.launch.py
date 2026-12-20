@@ -20,7 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
-from dynamuhsim_control.motion_config import apply_strafe_policy, resolve_drive_mode
+from dynamuhsim_control.motion_config import apply_flat_floor_limits, apply_strafe_policy, resolve_drive_mode
 from dynamuhsim_control.social import add_social_critic
 
 
@@ -93,6 +93,10 @@ def _nav2_bringup_setup(context, *args, **kwargs):
     supervisor = LaunchConfiguration(
         "use_traversability_safety", default="false"
     ).perform(context).lower() == "true"
+    flat_floor_demo = LaunchConfiguration("flat_floor_demo", default="false").perform(context) == "true"
+    external_owner = LaunchConfiguration("external_command_owner", default="false").perform(context).lower() == "true"
+    if flat_floor_demo and (not use_traversability or not supervisor or external_owner):
+        raise ValueError("flat_floor_demo requires the local CommandOwner, traversability costmap, and supervisor.")
     use_depth = (
         use_traversability or supervisor
         or LaunchConfiguration("use_depth_costmap").perform(context).lower() == "true"
@@ -114,6 +118,8 @@ def _nav2_bringup_setup(context, *args, **kwargs):
     apply_strafe_policy(
         base_cfg, LaunchConfiguration("allow_strafe").perform(context).lower() == "true",
     )
+    if flat_floor_demo:
+        apply_flat_floor_limits(base_cfg)
     if wheel_ekf:
         for node_name in ("controller_server", "bt_navigator", "velocity_smoother"):
             params = base_cfg.setdefault(node_name, {}).setdefault("ros__parameters", {})
@@ -160,6 +166,28 @@ def _nav2_bringup_setup(context, *args, **kwargs):
     params_path = str(directory / "nav2.yaml")
     Path(params_path).write_text(yaml.safe_dump(base_cfg, sort_keys=False), encoding="utf-8")
 
+    rviz_actions = []
+    if LaunchConfiguration("rviz", default="false").perform(context).lower() == "true":
+        rviz_config = Path(nav_share) / "rviz" / "nav2.rviz"
+        if mode in ("shadow", "mppi"):
+            social_rviz = Path(social_share) / "rviz" / "social_depth.rviz"
+            config = yaml.safe_load(rviz_config.read_text(encoding="utf-8"))
+            manager = config["Visualization Manager"]
+            social = yaml.safe_load(social_rviz.read_text(encoding="utf-8"))["Visualization Manager"]
+            # Keep Nav2's map frame and display settings when adding AI topics.
+            nav_topics = {display.get("Topic", {}).get("Value") for display in manager["Displays"]}
+            manager["Displays"].extend(
+                display for display in social["Displays"]
+                if "Topic" in display and display["Topic"]["Value"] not in nav_topics
+            )
+            manager["Global Options"]["Frame Rate"] = social["Global Options"]["Frame Rate"]
+            rviz_config = directory / "social_navigation.rviz"
+            rviz_config.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        rviz_actions.append(Node(
+            package="rviz2", executable="rviz2", name="rviz2",
+            arguments=["-d", str(rviz_config)], output="screen",
+        ))
+
     def remove_runtime_config(_context):
         runtime_config.cleanup()
         return []
@@ -183,7 +211,8 @@ def _nav2_bringup_setup(context, *args, **kwargs):
                 )
             ],
             scoped=True,
-        )
+        ),
+        *rviz_actions,
     ]
 
 
@@ -194,7 +223,6 @@ def generate_launch_description():
     default_map = os.path.join(nav_share, "maps", "room.yaml")
     default_params = os.path.join(nav_share, "config", "nav2_mecanum.yaml")
     icp_params = os.path.join(nav_share, "config", "icp_odom.yaml")
-    rviz_config = os.path.join(nav_share, "rviz", "nav2.rviz")
 
     display_env = SetEnvironmentVariable(
         name="DISPLAY", value=os.environ.get("DISPLAY", ":1")
@@ -287,6 +315,7 @@ def generate_launch_description():
 
     use_traversability = LaunchConfiguration("use_traversability_costmap")
     use_supervisor = LaunchConfiguration("use_traversability_safety")
+    flat_floor_demo = LaunchConfiguration("flat_floor_demo")
     need_ground_grid = PythonExpression([
         "'", use_traversability, "'.lower() == 'true' or '", use_supervisor, "' == 'true'",
     ])
@@ -306,6 +335,8 @@ def generate_launch_description():
                     "use_agent": LaunchConfiguration("use_agent"),
                     "use_lidar": LaunchConfiguration("use_lidar"),
                     "use_camera": need_camera,
+                    "camera_height_m": LaunchConfiguration("camera_height_m"),
+                    "camera_pitch_deg": LaunchConfiguration("camera_pitch_deg"),
                     "enable_camera_pointcloud": "false",
                     "align_camera_depth": _align_camera_depth(enable_visual_odom),
                     "use_visual_odom": enable_visual_odom,
@@ -352,7 +383,8 @@ def generate_launch_description():
             "website_topic": "/cmd_vel_web",
             "teleop_topic": "/cmd_vel",
             "accept_manual_topics": ParameterValue(
-                PythonExpression(["'", LaunchConfiguration("external_command_owner"), "'.lower() != 'true'"]),
+                PythonExpression(["'", LaunchConfiguration("external_command_owner"),
+                                  "'.lower() != 'true' and '", flat_floor_demo, "' != 'true'"]),
                 value_type=bool,
             ),
             "teleop_alt_topic": "/cmd_vel_teleop",
@@ -381,7 +413,14 @@ def generate_launch_description():
             "nav_collision_checked": ParameterValue(
                 PythonExpression(["'", use_supervisor, "'.lower() != 'true'"]), value_type=bool,
             ),
-            "traversability.strict": ParameterValue(LaunchConfiguration("traversability_strict"), value_type=bool),
+            "traversability.strict": ParameterValue(PythonExpression([
+                "'", flat_floor_demo, "' != 'true' and '", LaunchConfiguration("traversability_strict"), "'.lower() == 'true'",
+            ]), value_type=bool),
+            "traversability.require_observed_floor": ParameterValue(flat_floor_demo, value_type=bool),
+            "traversability.caution_scale": ParameterValue(PythonExpression([
+                "0.65 if '", flat_floor_demo, "' == 'true' else ",
+                str(control_owner_defaults.get("traversability.caution_scale", 0.25)),
+            ]), value_type=float),
             "traversability.odom_topic": PythonExpression([
                 "'/odometry/filtered' if ", use_wheel_ekf, " else '/odom'",
             ]),
@@ -390,18 +429,6 @@ def generate_launch_description():
     )
 
     nav2_launch = OpaqueFunction(function=_nav2_bringup_setup)
-
-    rviz_node = Node(
-        package="rviz2",
-        executable="rviz2",
-        name="rviz2",
-        condition=IfCondition(LaunchConfiguration("rviz")),
-        arguments=["-d", PythonExpression([
-            repr(os.path.join(get_package_share_directory("mecanum_social_grid"), "rviz", "social_depth.rviz")),
-            " if '", LaunchConfiguration("social_mode"), "' != 'off' else ", repr(rviz_config),
-        ])],
-        output="screen",
-    )
 
     return LaunchDescription([
         display_env,
@@ -435,10 +462,16 @@ def generate_launch_description():
         use_agent_arg,
         use_lidar_arg,
         use_camera_arg,
+        DeclareLaunchArgument("camera_height_m", default_value="auto",
+                              description="Measured D435i height above the floor in metres, or auto for URDF defaults."),
+        DeclareLaunchArgument("camera_pitch_deg", default_value="auto",
+                              description="Measured D435i pitch in degrees, positive down, or auto for URDF defaults."),
         use_depth_costmap_arg,
         use_traversability_costmap_arg,
         use_traversability_safety_arg,
         traversability_strict_arg,
+        DeclareLaunchArgument("flat_floor_demo", default_value="false", choices=["true", "false"],
+                              description="Low-speed Nav2 demo on a verified flat floor with RGB-D collision checks."),
         use_visual_odom_arg,
         drive_mode_arg,
         allow_strafe_arg,
@@ -454,5 +487,4 @@ def generate_launch_description():
         cmd_mux,
         cmd_vel_bridge,
         nav2_launch,
-        rviz_node,
     ])

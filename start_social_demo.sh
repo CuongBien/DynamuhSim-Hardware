@@ -14,6 +14,7 @@ Options:
   drive_mode:=diff_drive|mecanum                Mặc định diff_drive
   map:=/path/map.yaml                          Mặc định ~/maps/corridor_ktx109.yaml
   keepout_mask:=/path/mask.yaml                 Tự chọn <map>_keepout.yaml nếu tồn tại
+  keepout_mask:=                               Bỏ keepout, kể cả khi có file tự chọn
   social_mode:=shadow|mppi|off                  Mặc định shadow; --navigate mặc định mppi
   social_source:=yolo_rgbd|depth               YOLO + depth căn chỉnh (mặc định) hoặc hình học cũ
   social_start_yolo:=false                     Dùng node YOLO ngoài đang phát /perception/human_detections
@@ -21,6 +22,9 @@ Options:
   social_backend:=tensorrt|cpu                  Backend STGCNN. YOLO luôn dùng TensorRT
   scenario:=crossing|turning|standing           Kịch bản --synthetic
   rviz:=true|false                             Mặc định true
+  flat_floor_demo:=true|false                  Demo chậm trên sàn phẳng đã kiểm tra (mặc định false)
+  camera_height_m:=0.21                        Cao độ tâm camera từ sàn, đơn vị mét
+  camera_pitch_deg:=<góc đo được>               Độ, dương khi camera cúi xuống
   --dry-run                                   In lệnh, không source ROS/chạy node
   -h, --help                                  Hướng dẫn
 
@@ -41,6 +45,7 @@ social_source=""
 social_backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
 scenario=crossing
 rviz=true
+flat_floor_demo=false
 navigate=false
 synthetic=false
 dry_run=false
@@ -59,6 +64,7 @@ for arg in "$@"; do
     social_backend:=*) social_backend="${arg#*:=}" ;;
     scenario:=*) scenario="${arg#*:=}" ;;
     rviz:=*) rviz="${arg#*:=}" ;;
+    flat_floor_demo:=*) flat_floor_demo="${arg#*:=}" ;;
     external_command_owner:=*|enable_motor_output:=*|auto_authorize_nav:=*|allow_strafe:=*|nav2_params_file:=*)
       fail "Dùng --navigate để bật motor và drive_mode để chọn truyền động; demo giữ CommandOwner và cấu hình Nav2 của dự án." ;;
     *:=*) extra_args+=("$arg") ;;
@@ -67,12 +73,14 @@ for arg in "$@"; do
 done
 [[ "$drive_mode" == diff_drive || "$drive_mode" == mecanum ]] || fail "drive_mode phải là diff_drive hoặc mecanum."
 [[ "$rviz" == true || "$rviz" == false ]] || fail "rviz phải là true hoặc false."
+[[ "$flat_floor_demo" == true || "$flat_floor_demo" == false ]] || fail "flat_floor_demo phải là true hoặc false."
 [[ "$social_backend" == tensorrt || "$social_backend" == cpu ]] || fail "social_backend phải là tensorrt hoặc cpu."
 [[ "$scenario" == crossing || "$scenario" == turning || "$scenario" == standing ]] || fail "scenario phải là crossing, turning hoặc standing."
 
 command=(ros2 launch)
 if [[ "$synthetic" == true ]]; then
   [[ "$navigate" == false ]] || fail "--synthetic không dùng cùng --navigate."
+  [[ "$flat_floor_demo" == false ]] || fail "flat_floor_demo chỉ dùng với camera thật."
   [[ -z "$social_mode" && -z "$social_source" && ${#extra_args[@]} -eq 0 ]] || fail "--synthetic chỉ dùng scenario và rviz; không nhận tham số navigation."
   command+=(mecanum_social_grid social_demo.launch.py "scenario:=$scenario" "rviz:=$rviz" "social_backend:=$social_backend")
   echo "DEMO TỔNG HỢP: tracker + ONNX thật; chỉ /demo/social/*; không camera/Nav2/motor."
@@ -86,21 +94,31 @@ else
     keepout_yaml="${map_yaml%.yaml}_keepout.yaml"
   fi
   [[ -z "$keepout_yaml" || -f "$keepout_yaml" ]] || fail "Không tìm thấy keepout: $keepout_yaml."
-  camera=true
-  if [[ "$social_mode" == off ]]; then camera=false; fi
+  camera=true  # Depth safety remains active when social forecasting is off.
   command+=(dynamuhsim_navigation navigation.launch.py
     odom_source:=wheel_ekf use_agent:=true use_lidar:=true "use_camera:=$camera"
-    use_depth_costmap:=false use_traversability_costmap:=false
-    use_traversability_safety:=false traversability_strict:=false use_visual_odom:=false
+    use_depth_costmap:=true use_traversability_costmap:=true
+    use_traversability_safety:=true traversability_strict:=true use_visual_odom:=false
     "${extra_args[@]}"
-    "map:=$map_yaml" "keepout_mask:=$keepout_yaml" "drive_mode:=$drive_mode"
+    "map:=$map_yaml" "drive_mode:=$drive_mode"
     "social_source:=$social_source" "social_mode:=$social_mode" "social_backend:=$social_backend" "rviz:=$rviz" external_command_owner:=false
+    "flat_floor_demo:=$flat_floor_demo"
     "enable_motor_output:=$navigate" "auto_authorize_nav:=$navigate")
+  # ros2 launch rejects name:= with no value. Omitting the optional argument
+  # uses navigation.launch.py's empty default when no keepout was selected.
+  if [[ -n "$keepout_yaml" ]]; then
+    command+=("keepout_mask:=$keepout_yaml")
+  fi
   echo "DEMO | map: $map_yaml | drive: $drive_mode | social: $social_mode"
   if [[ "$social_mode" != off ]]; then echo "Nguồn dự báo: $social_source"; fi
   echo "Keepout: ${keepout_yaml:-không có mask đi kèm map}"
+  if [[ "$flat_floor_demo" == true ]]; then
+    echo "DEMO SÀN PHẲNG: Nav2 chạy chậm trong vùng sàn đã kiểm tra; LiDAR, depth, mép nguy hiểm và Collision Monitor vẫn bật."
+  else
+    echo "Bảo vệ depth + mặt sàn bật; hướng chưa quan sát hoặc cảm biến lỗi sẽ chặn chuyển động."
+  fi
   if [[ "$navigate" == true ]]; then
-    echo "MOTOR BẬT qua CommandOwner cục bộ. RViz: 2D Pose Estimate -> kiểm tra pose -> Nav2 Goal."
+    echo "Chế độ có bật motor qua CommandOwner khi stack sẵn sàng. RViz: 2D Pose Estimate -> kiểm tra pose -> Nav2 Goal."
     echo "Robot có thể di chuyển khi nhận goal. Giữ vùng thử trống và nút dừng vật lý trong tầm tay."
   elif [[ "$social_mode" == off ]]; then
     echo "MOTOR TẮT. Dự báo đã tắt."
@@ -117,6 +135,15 @@ if [[ "$social_mode" != off ]]; then
 fi
 printf 'Lệnh:'; printf ' %q' "${command[@]}"; printf '\n'
 [[ "$dry_run" == false ]] || exit 0
+
+script_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+log_dir="${DYNAMUHSIM_LOG_DIR:-$HOME/.local/state/dynamuhsim/logs}"
+mkdir -p "$log_dir"
+demo_log="$log_dir/demo-$(date +%Y%m%d-%H%M%S)-$$.log"
+exec > >(tee -a "$demo_log") 2>&1
+echo "Demo log: $demo_log"
+/usr/bin/python3 "$script_root/ros2/dynamuhsim_navigation/scripts/record_resources.py" \
+    --parent "$$" --log "${demo_log%.log}.memory.jsonl" &
 
 [[ -f /opt/ros/jazzy/setup.bash ]] || fail "Cần môi trường ROS 2 Jazzy."
 unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH
@@ -137,4 +164,9 @@ if [[ "$synthetic" == true || "$social_mode" != off ]]; then
   social_share="$(ros2 pkg prefix --share mecanum_social_grid)" || fail "Chưa cài mecanum_social_grid. Chạy bash setup_social.sh."
   [[ -f "$social_share/launch/social_demo.launch.py" ]] || fail "Overlay cũ chưa có demo. Chạy lại bash setup_social.sh."
 fi
+native_args=(--workspace "$robot_ws" --backend "$social_backend")
+if [[ "$synthetic" == true ]]; then native_args+=(--synthetic); fi
+if [[ "$social_mode" == off ]]; then native_args+=(--no-social); fi
+if [[ "$social_source" == depth ]]; then native_args+=(--geometry); fi
+/usr/bin/python3 "$script_root/ros2/dynamuhsim_navigation/scripts/check_native_runtime.py" "${native_args[@]}"
 exec "${command[@]}"

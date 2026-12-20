@@ -37,7 +37,7 @@ bash setup_social.sh
 `~/.local/share/dynamuhsim/stgcnn-venv` với `--system-site-packages` để dùng
 TensorRT/CUDA sẵn có của JetPack và cài [các thư viện Python](../ros2/mecanum_social_grid/model/requirements.txt)
 bằng pip. Cần mạng để tải wheel lần đầu. Repo đã chứa [model ONNX Full52](../ros2/mecanum_social_grid/model/stgcnn.onnx)
-và [plugin MPPI](../ros2/mecanum_social_grid/src/critic.cpp). Setup tự build engine
+và [plugin MPPI](../ros2/mecanum_social_grid/src/critic.cpp). Setup dùng lại cache hợp lệ hoặc build engine
 TensorRT GPU FP32 (tối đa 12 track), kiểm tra đầu ra GPU so với CPU rồi build ROS.
 Để chạy camera RGB-D cần JetPack có CUDA Toolkit (`nvcc`), TensorRT và
 engine YOLO26n. Mặc định dùng `~/.dynamuhsim/models/yolo26n_fp16.engine`.
@@ -172,6 +172,73 @@ Kiểm tra với controller ở trạng thái inactive đã xác nhận MPPI đ�
 quá 250 ms. Khi đó critic bỏ lưới hết hạn. Đo lại trên camera thật bằng
 `social_check.py` và kiểm tra `grid_expirations` trước khi dùng thử có giám sát.
 
+## Kiểm tra khi Jetson khởi động lại hoặc nghi thiếu RAM
+
+Setup dùng lại engine TensorRT đã kiểm tra để tránh chạy tactic search mỗi lần.
+Chỉ dùng `tensorrt_backend.py --model ros2/mecanum_social_grid/model/stgcnn.onnx --force`
+khi thực sự cần build lại engine. Hai chương trình native từng bị phát hiện 0 byte
+sau lần reset ngày 20/12/2026. Script setup và demo kiểm tra ELF trước khi chạy,
+setup đồng bộ các file native đã kiểm tra xuống đĩa. Nếu báo file hỏng, build sạch
+riêng package liên quan trước khi chạy lại. Không tự coi reset toàn máy là OOM
+nếu chưa có bằng chứng trong log kernel hoặc mẫu RAM.
+
+Log setup, demo và mẫu RAM mỗi giây được lưu ở
+`~/.local/state/dynamuhsim/logs`, đổi thư mục bằng `DYNAMUHSIM_LOG_DIR`.
+File `*.memory.jsonl` ghi MemAvailable, swap, bộ đếm oom_kill, nhiệt độ và
+điện áp/dòng module theo boot ID. Xem [kết quả điều tra reset](diagnostics/2026-12-20-jetson-reset.md).
+Bộ ghi mẫu không điều khiển robot và tự dừng khi tiến trình setup/launch kết thúc.
+Khi kiểm tra tải khởi động, chạy build riêng rồi mới mở demo. Có thể chọn
+`rviz:=false` trong lượt đo để biết mức tải của pipeline trước khi thêm giao diện.
+Các lớp bảo vệ vẫn giữ nguyên.
+
+USB đã được kiểm tra với webcam Wed Camera `32e6:9221` ở 480 Mb/s và RealSense
+D435i `8086:0b3a` ở 5 Gb/s. Driver RealSense lấy RGB và depth của D435i,
+không lấy RGB webcam rời. Chuyển sang RGB webcam đòi hỏi hiệu chuẩn giữa hai
+camera và đồng bộ timestamp, không thể chỉ đổi topic màu. Dùng liên kết
+`/dev/v4l/by-id` khi cần mở webcam, vì số `/dev/videoN` có thể thay đổi.
+
+## Bảo vệ vùng chưa quan sát trong demo robot thật
+
+Script `start_social_demo.sh` mặc định bật `use_depth_costmap`,
+`use_traversability_costmap`, `use_traversability_safety` và
+`traversability_strict`. Các lớp này vẫn chạy khi `social_mode:=off` để
+so sánh AI trên cùng cấu hình bảo vệ. Một node C++ dùng lại raw depth D435i
+ở tối đa 10 Hz để tạo vật cản và bằng chứng mặt sàn. Bước này dùng CPU nên cần
+đo tổng tải khi chạy đủ stack, kể cả khi hai model AI dùng TensorRT GPU.
+
+Đường lệnh là Nav2 → smoother → mux → CommandOwner → kiểm tra mặt sàn →
+Collision Monitor với LiDAR và depth → CommandOwner → firmware. Bộ kiểm tra
+xét cả chuyển động yêu cầu và vận tốc odometry đang đo. Thiếu dữ liệu camera,
+LiDAR, mặt sàn hoặc odometry hợp lệ sẽ chặn lệnh chuyển động. Kiểm tra chẩn đoán
+trong terminal đã source ROS và workspace.
+
+```bash
+ros2 topic echo /traversability/safety_diagnostics --once
+```
+
+- `GROUND_UNKNOWN` nghĩa là phần thân robot sắp quét vào vùng chưa có bằng chứng
+  mặt sàn. Chế độ strict yêu cầu dừng. Robot có thể chưa đi được ngay từ vị trí
+  khởi động nếu vùng sát thân nằm ngoài ảnh.
+- `EDGE_DETECTED` nghĩa là vùng quét chạm ô nguy hiểm hoặc vật cản đã đánh dấu.
+- `SENSOR_LOST` hoặc `ODOMETRY_LOST` yêu cầu kiểm tra cảm biến, TF và timestamp.
+- `SAFE` chỉ mô tả các kiểm tra trên dữ liệu hiện có, không chứng nhận toàn bộ
+  không gian quanh robot đã được quan sát.
+
+Lưới mặt sàn bao phủ x từ −0,60 đến +2,40 m theo thân robot. Dữ liệu sàn
+quan sát thật trong phần sát thân được giữ để tránh chặn do cắt lưới ở x=0,18 m.
+Các ô không có quan sát vẫn là unknown. Sau khi đổi mã C++, cần chạy lại setup
+để build `rgbd_obstacle_cloud_node`. Việc mở rộng lưới không làm camera nhìn
+được gần hơn giới hạn quang học của nó.
+
+Bộ nhớ mặt sàn chỉ giữ ô từng quan sát thật trong tối đa 2,5 giây. Không suy ra
+vùng gần, bên hông hoặc phía sau là trống chỉ vì nhìn thấy sàn ở phía trước.
+Vật mới xuất hiện trong vùng mù của cả camera lẫn LiDAR vẫn có thể không được
+phát hiện. Camera thấp có thể bỏ sót phần thân người, LiDAR có thể bỏ sót vật
+thấp hơn mặt quét. Cần kiểm tra góc lắp, chiều cao và vùng phủ trên phần cứng.
+Nếu robot bị chặn bởi vùng mù, điều chỉnh vùng quan sát và kiểm tra cảm biến
+thay vì coi vùng chưa biết là đường trống. Các bài thử phần mềm không xác nhận
+khoảng dừng hay khả năng chống va chạm trên robot thật.
+
 ## Demo độc lập không cần Website
 
 [start_social_demo.sh](../start_social_demo.sh) là điểm chạy riêng cho chức năng
@@ -210,12 +277,68 @@ hiện có vẫn áp dụng. Robot có thể chạy khi nhận goal; thử trong
 giám sát, giữ nút dừng vật lý trong tầm tay.
 
 1. Đợi camera/TF/map/AMCL và Nav2 sẵn sàng.
-2. Trong RViz chọn **2D Pose Estimate** để đặt vị trí/hướng thật của robot trên
-   map, kiểm tra bản đồ và robot khớp nhau.
+2. Trong RViz, dùng **Fixed Frame** `map` và **2D Pose Estimate** để đặt vị trí
+   và hướng thật của robot. Kiểm tra bản đồ và robot khớp nhau.
 3. Dùng **Nav2 Goal** để đặt goal ngắn. Quan sát đường dự báo người màu cam,
-   đường toàn cục xanh dương và quỹ đạo tối ưu MPPI màu tím.
+   đường toàn cục xanh lá và quỹ đạo tối ưu MPPI màu tím.
 4. Cho người đi ngang ở khoảng cách quan sát phù hợp để đánh giá phản ứng;
    dùng **Cancel** ở panel Navigation 2 để hủy goal. Ctrl+C dừng phiên demo.
+
+RViz mở góc nhìn từ trên xuống. **LaserScan** là chấm đỏ từ LiDAR C1,
+**DepthObstacles** là điểm xanh từ D435i và **Robot Footprint** là viền xanh lam.
+**Global Costmap** phủ toàn bản đồ và **Local Costmap** đi theo robot. Dùng
+panel **Displays** để bật thêm lưới mặt sàn D435i, ảnh YOLO + depth hoặc các
+quỹ đạo ứng viên MPPI khi cần kiểm tra riêng.
+
+Nếu Nav2 chờ `odom` hoặc depth báo `fail_stop`, kiểm tra luồng dữ liệu ở
+terminal khác, dùng cùng `ROS_DOMAIN_ID` với phiên demo:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+timeout 8s ros2 topic echo /dynamuhsim/joint_states --qos-reliability best_effort --once
+timeout 8s ros2 run tf2_ros tf2_echo odom base_footprint
+timeout 8s ros2 topic echo /camera/camera/aligned_depth_to_color/image_raw --qos-reliability best_effort --field header --once
+ros2 lifecycle get /controller_server
+```
+
+Agent chỉ mở cổng serial thì chưa đủ. Cần thấy ESP32 bắt tay và có joint states
+thật trước khi EKF tạo `odom`. Nếu RealSense thoát và luồng depth mất, dừng phiên
+demo để kiểm tra driver. Chỉ gửi goal khi các luồng trên đã có dữ liệu, localizer
+khớp với map và controller ở `active`.
+
+Nếu Nav2 nhận goal nhưng bánh xe đứng yên, quan sát các giá trị `*_requested`,
+`*_limit` và `ground_mode` của lớp bảo vệ khi goal còn hoạt động:
+
+```bash
+ros2 topic echo /traversability/safety_diagnostics
+```
+
+`GROUND_UNKNOWN` nghĩa là hướng chuyển động đi vào sàn chưa quan sát.
+`FALLBACK_Z` nghĩa là camera còn phát depth nhưng bộ lọc chưa xác nhận được
+mặt phẳng sàn mới. Bật **Mặt sàn D435i** và kiểm tra vùng sát footprint của
+robot khi xe đứng yên. LiDAR vẫn phục vụ tránh vật cản và định vị.
+
+Cao độ tâm D435i của xe demo là **0,21 m**. Khi thay giá đỡ, truyền
+`camera_height_m:=0.21` và `camera_pitch_deg` theo phép đo trên xe. Góc cúi
+xuống là góc dương. Kiểm tra bản đồ mặt sàn khi motor còn ngắt, vì hiệu chuẩn
+đúng TF chỉ sửa phép chiếu và vùng mù vẫn phụ thuộc hướng lắp thực tế.
+
+Trong khu vực sàn phẳng đã kiểm tra, có thể chạy demo chậm bằng:
+
+```bash
+bash start_social_demo.sh --navigate drive_mode:=diff_drive flat_floor_demo:=true
+```
+
+Chế độ này giữ D435i để phát hiện vật thấp, LiDAR, Collision Monitor và kiểm
+tra mép sàn đã phát hiện. Vùng sàn chưa quan sát được đi qua ở mức `CAUTION`
+khi camera vẫn xác nhận được sàn và các cảm biến còn dữ liệu mới. Giới hạn
+trước lớp bảo vệ của Mecanum là 0,22 m/s khi tiến, 0,12 m/s khi lùi và
+0,15 m/s khi đi ngang. DiffDrive dùng 0,16 m/s khi tiến và 0,10 m/s khi lùi.
+MPPI có thể chọn đi lùi theo đường đi và vẫn ưu tiên nhẹ
+đi tiến. Chỉ dùng trong vùng đã kiểm tra không có bậc, hố, mép sàn hay vật
+thấp nằm sẵn sát bánh xe trong vùng mù. Kiểm tra khoảng trống phía sau
+trước khi thử lùi vì D435i hướng về phía trước.
 
 Đối chứng AI trên cùng kiểu truyền động bằng cách khởi động lại với
 `--navigate social_mode:=off`, hoặc `--navigate social_mode:=shadow` để giữ
@@ -245,8 +368,9 @@ bash start_social_demo.sh --navigate drive_mode:=mecanum --dry-run
 Script tự chọn `<map>_keepout.yaml` nếu tồn tại. Không tự dùng
 `corridor_new_keepout.yaml` cho map KTX109 vì chưa xác nhận cùng hệ tọa độ/map.
 Có thể truyền `keepout_mask:=/path/verified_mask.yaml` hoặc `keepout_mask:=`
-để bỏ mask. Các cờ ROS như `use_camera:=false`/`use_lidar:=false` dùng lại
-driver đang chạy ngoài được chuyển tiếp. Không trộn với một phiên Nav2 cũ.
+để bỏ mask. Các đối số ROS bổ sung được chuyển tiếp. Navigation tự bật driver
+D435i khi lớp depth hoặc traversability cần dữ liệu. Không chạy thêm một driver
+D435i hoặc một phiên Nav2 song song.
 Các cờ output/owner/strafe được quản lý bằng `--navigate` và `drive_mode`.
 
 ## Đo trên robot đứng yên
@@ -310,7 +434,7 @@ số track đang dự báo/đứng yên/đang gom lịch sử, tuổi ảnh và 
 | Nhãn +0,3 / +0,6 / +0,9 / +1,2 s | Mốc thời gian trên đúng đường dùng để tạo lưới |
 | Đĩa mờ | Bán kính chiếm chỗ 0,30 m, không phải khoảng tin cậy xác suất |
 | Lớp chi phí +0,6 s | Lát thời gian thứ 6 của lưới social |
-| Đường xanh dương | Kế hoạch toàn cục Nav2 `/plan` |
+| Đường xanh lá trong demo Nav2 | Kế hoạch toàn cục Nav2 `/plan` |
 | Đường tím | Quỹ đạo tối ưu của robot `/optimal_trajectory` khi MPPI thực thi FollowPath |
 | Lớp MPPI `/trajectories` (bật trong Displays khi cần) | Các quỹ đạo ứng viên và lựa chọn của MPPI |
 

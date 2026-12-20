@@ -15,6 +15,21 @@ int main()
 {
   const GroundPoint camera{0.0f, 0.0f, 0.24f};
   const GroundPlane plane{0.0f, 0.0f, 1.0f, 0.0f};
+  // A camera that really observes nearby floor must be able to report it.
+  // Cropping everything at x < 0.18 creates a permanent unknown gap ahead
+  // of the 0.1375 m footprint, even on an entirely observed floor.
+  const std::vector<GroundPoint> nearby_floor{
+    {0.15f, 0.0f, 0.0f}, {0.151f, 0.002f, 0.0f}, {0.152f, 0.004f, 0.0f},
+    {-0.21f, 0.15f, 0.0f}, {-0.211f, 0.152f, 0.0f}, {-0.212f, 0.154f, 0.0f}};
+  const std::vector<GroundPoint> no_obstacles;
+  const auto nearby = classifyGround(nearby_floor, no_obstacles, plane, camera);
+  const auto front_cell = nearby.cell(0.15f, 0.0f);
+  const auto rear_cell = nearby.cell(-0.21f, 0.15f);
+  assert(front_cell >= 0 && rear_cell >= 0);
+  assert(nearby.state[front_cell] == GroundGrid::traversable);
+  assert(nearby.state[rear_cell] == GroundGrid::traversable);
+  assert(nearby.state[nearby.cell(0.40f, -0.40f)] == GroundGrid::unknown);
+
   constexpr float step_x = 1.0f;
   const auto nan = std::numeric_limits<float>::quiet_NaN();
   std::vector<GroundPoint> near_floor;

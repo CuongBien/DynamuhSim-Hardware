@@ -90,22 +90,22 @@ class TraversabilitySupervisor:
             list(zip(footprint[::2], footprint[1::2])), param("horizon", 0.8),
             param("strict", True), param("caution_scale", 0.25),
         )
+        self.require_observed_floor = param("require_observed_floor", False)
         self.odom_timeout = param("odom_timeout", 0.45)
         self.ground_timeout = param("ground_timeout", 0.9)
         self.scan_timeout = param("scan_timeout", 0.8)
         self.health_timeout = param("health_timeout", 1.5)
         self.hazard_timeout = param("hazard_timeout", 1.2)
         self.floor_memory_timeout = param("floor_memory_timeout", 2.5)
-        self.near_blind_x = param("near_blind_x", 0.36)
         self.monitor_timeout = param("monitor_timeout", 0.35)
         if not (
             0.05 <= self.odom_timeout <= 0.5 and 0.1 <= self.ground_timeout <= 1.0
             and 0.1 <= self.scan_timeout <= 1.0 and self.ground_timeout <= self.hazard_timeout <= 2.0
             and 0.2 <= self.health_timeout <= 3.0 and 0.05 <= self.monitor_timeout <= 0.50
-            and 0.6 <= self.floor_memory_timeout <= 10.0 and 0.18 <= self.near_blind_x <= 0.60
+            and 0.6 <= self.floor_memory_timeout <= 10.0
         ):
             raise ValueError("Invalid traversability watchdog settings")
-        self.ground_memory = GroundMemory(near_blind_x=self.near_blind_x)
+        self.ground_memory = GroundMemory()
         self._composed_cache = None
         self.base = param("base_frame", "base_footprint")
         self.odom_frame = param("odom_frame", "odom")
@@ -123,6 +123,7 @@ class TraversabilitySupervisor:
         self.recent_hazards = deque(maxlen=32)
         self.pending_grids = {}
         self.health = None
+        self.ground_mode = "UNAVAILABLE"
         self.scan = None
         self.pending = {}
         self.last_request = None
@@ -211,9 +212,10 @@ class TraversabilitySupervisor:
             return
         for status in message.status:
             if status.name == "rgbd_obstacle_cloud_node: Perception Health" and status.hardware_id == "realsense_d435i":
-                state = next((kv.value for kv in status.values if kv.key == "state"), None)
                 if self.health is None or stamp > self.health[0]:
-                    self.health = stamp, monotonic(), state == "HEALTHY"
+                    values = {kv.key: kv.value for kv in status.values}
+                    self.health = stamp, monotonic(), values.get("state") == "HEALTHY"
+                    self.ground_mode = values.get("ground_mode", "UNAVAILABLE")
                 return
 
     def on_scan(self, message):
@@ -300,6 +302,8 @@ class TraversabilitySupervisor:
         stamp, received, healthy = self.health
         if not healthy or not _fresh(now, stamp, self.health_timeout) or steady - received > self.health_timeout:
             return "SENSOR_LOST", ZERO
+        if self.require_observed_floor and 0 not in ground.grid.cells:
+            return "SENSOR_LOST", ZERO
         stamp, received, valid = self.scan
         if not valid or not _fresh(now, stamp, self.scan_timeout) or steady - received > self.scan_timeout:
             return "SENSOR_LOST", ZERO
@@ -337,12 +341,19 @@ class TraversabilitySupervisor:
             == [(namespace, self.monitor, "geometry_msgs/msg/TwistStamped")]
         )
 
-    def _diagnostic(self, state, monitor, limited):
+    def _diagnostic(self, state, monitor, requested, limited):
         at = monotonic()
-        if (state, monitor) == self.last_status and at < self.next_diagnostic:
+        blocked = requested != ZERO and limited == ZERO
+        status_key = (state, monitor, self.ground_mode, blocked)
+        if status_key == self.last_status and at < self.next_diagnostic:
             return
-        self.last_status = state, monitor
+        self.last_status = status_key
         self.next_diagnostic = at + 0.5
+        if blocked:
+            self.node.get_logger().warning(
+                f"Traversability stopped motion: {state}, depth ground mode: {self.ground_mode}",
+                throttle_duration_sec=3.0,
+            )
         msg = DiagnosticArray()
         msg.header.stamp = self.node.get_clock().now().to_msg()
         status = DiagnosticStatus(name="traversability_safety", hardware_id="dynamuhsim_base",
@@ -352,7 +363,10 @@ class TraversabilitySupervisor:
             else DiagnosticStatus.WARN if state != "SAFE" or monitor == "unavailable"
             else DiagnosticStatus.OK
         )
-        status.values = [KeyValue(key="state", value=state), KeyValue(key="collision_monitor", value=monitor)]
+        status.values = [KeyValue(key="state", value=state), KeyValue(key="collision_monitor", value=monitor),
+                         KeyValue(key="ground_mode", value=self.ground_mode)]
+        status.values.extend(KeyValue(key=axis, value=str(value))
+                             for axis, value in zip(("vx_requested", "vy_requested", "wz_requested"), requested))
         status.values.extend(KeyValue(key=axis, value=str(value))
                              for axis, value in zip(("vx_limit", "vy_limit", "wz_limit"), limited))
         msg.status = [status]
@@ -376,7 +390,7 @@ class TraversabilitySupervisor:
             monitor = "waiting_for_reply"
         else:
             monitor = "ready"
-        self._diagnostic(state, monitor, limited)
+        self._diagnostic(state, monitor, velocity, limited)
         if not ready or limited == ZERO:
             self.pending.clear()
             self.last_request = None

@@ -40,6 +40,8 @@ def test_live_camera_uses_local_owner_with_explicit_motor_gate(tmp_path, drive, 
     assert "rviz:=true" in cmd
     assert "social_backend:=tensorrt" in cmd
     assert "social_source:=yolo_rgbd" in cmd
+    for key in ("use_depth_costmap", "use_traversability_costmap", "use_traversability_safety", "traversability_strict"):
+        assert f"{key}:=true" in cmd
 
 
 def test_synthetic_needs_no_map_and_never_starts_navigation():
@@ -71,12 +73,12 @@ def test_keepout_must_match_or_be_explicit(tmp_path):
     map_yaml.touch()
     unrelated = tmp_path / "corridor_new_keepout.yaml"
     unrelated.touch()
-    assert "keepout_mask:=" in command(invoke(f"map:={map_yaml}"))
+    assert not any(arg.startswith("keepout_mask:=") for arg in command(invoke(f"map:={map_yaml}")))
     matching = tmp_path / "ktx_keepout.yaml"
     matching.touch()
     assert f"keepout_mask:={matching}" in command(invoke(f"map:={map_yaml}"))
     assert f"keepout_mask:={unrelated}" in command(invoke(f"map:={map_yaml}", f"keepout_mask:={unrelated}"))
-    assert "keepout_mask:=" in command(invoke(f"map:={map_yaml}", "keepout_mask:="))
+    assert not any(arg.startswith("keepout_mask:=") for arg in command(invoke(f"map:={map_yaml}", "keepout_mask:=")))
     assert invoke(f"map:={map_yaml}", "keepout_mask:=/missing.yaml").returncode == 2
 
 
@@ -85,7 +87,6 @@ def test_baseline_and_external_driver_options_are_forwarded(tmp_path):
     map_yaml.touch()
     cmd = command(invoke(f"map:={map_yaml}", "--navigate", "social_mode:=off", "use_camera:=false", "rviz:=false"))
     assert "social_mode:=off" in cmd
-    assert "use_camera:=true" not in cmd
     assert "rviz:=false" in cmd
     # ROS launch takes the last occurrence, allowing existing external drivers.
     assert [arg for arg in cmd if arg.startswith("use_camera:=")][-1] == "use_camera:=false"
@@ -102,3 +103,24 @@ def test_only_live_mode_accepts_explicit_geometry(tmp_path):
     assert "social_source:=depth" in cmd
     assert "social_source:=yolo_rgbd" not in cmd
     assert invoke("--synthetic", "social_source:=yolo_rgbd").returncode == 2
+
+
+@pytest.mark.parametrize("keepout", ["absent", "matching", "disabled", "explicit"])
+def test_demo_arguments_are_accepted_by_ros2_launch_parser(tmp_path, keepout):
+    api = pytest.importorskip("ros2launch.api.api")
+    map_yaml = tmp_path / "map with spaces.yaml"
+    map_yaml.touch()
+    args = ["--navigate", f"map:={map_yaml}"]
+    if keepout in ("matching", "disabled"):
+        map_yaml.with_name("map with spaces_keepout.yaml").touch()
+    if keepout == "disabled":
+        args.append("keepout_mask:=")
+    if keepout == "explicit":
+        mask = tmp_path / "explicit mask.yaml"
+        mask.touch()
+        args.append(f"keepout_mask:={mask}")
+    cmd = command(invoke(*args))
+    parsed = dict(api.parse_launch_arguments(cmd[4:]))
+    assert parsed["map"] == str(map_yaml)
+    assert parsed["social_mode"] == "mppi"
+    assert ("keepout_mask" in parsed) == (keepout in ("matching", "explicit"))

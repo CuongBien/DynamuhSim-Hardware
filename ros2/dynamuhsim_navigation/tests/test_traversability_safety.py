@@ -92,21 +92,31 @@ def _d435i_like_grid(pose=POSE, forward_val=0, blind_val=-1, hazards=()):
     return GroundGrid(pose.compose(Pose(ox, oy, 0.)), res, w, h, tuple(cells), haz_set)
 
 
-def test_ground_memory_bridges_near_blind_zone_only_with_forward_floor():
+@pytest.mark.parametrize("motion", [(.20, 0., 0.), (-.1, 0., 0.),
+                                         (0., .15, 0.), (0., -.15, 0.),
+                                         (0., 0., .50), (0., 0., -.50)])
+def test_visible_floor_ahead_never_certifies_unseen_space_around_robot(motion):
     mem = GroundMemory()
     flat = _d435i_like_grid(POSE, forward_val=0, blind_val=-1)
     mem.update(flat, 10.0, 2.5)
     composed = mem.compose(POSE, flat, (), 10.0, 2.5)
-    assert policy().evaluate((.20, 0., 0.), (POSE, ZERO), composed, (flat,)) == ("SAFE", (.20, 0., 0.))
-    assert policy().evaluate((0., .15, 0.), (POSE, ZERO), composed, (flat,)) == ("SAFE", (0., .15, 0.))
-    assert policy().evaluate((0., 0., .50), (POSE, ZERO), composed, (flat,)) == ("SAFE", (0., 0., .50))
+    assert policy().evaluate(motion, (POSE, ZERO), composed, (flat,)) == ("GROUND_UNKNOWN", ZERO)
+    # Standing still in an unknown current footprint must not generate motion.
+    assert policy().evaluate(ZERO, (POSE, ZERO), composed, (flat,)) == ("SAFE", ZERO)
+    # Existing measured motion into the blind area still requires a stop.
+    assert policy().evaluate(ZERO, (POSE, motion), composed, (flat,)) == ("GROUND_UNKNOWN", ZERO)
 
-    # Covered lens / unknown ahead -> blind zone MUST NOT bridge
-    dark = _d435i_like_grid(POSE, forward_val=-1, blind_val=-1)
-    mem_dark = GroundMemory()
-    mem_dark.update(dark, 10.0, 2.5)
-    composed_dark = mem_dark.compose(POSE, dark, (), 10.0, 2.5)
-    assert policy().evaluate((.20, 0., 0.), (POSE, ZERO), composed_dark, (dark,)) == ("GROUND_UNKNOWN", ZERO)
+
+def test_ground_memory_uses_only_observed_floor_and_expires_it():
+    mem = GroundMemory()
+    observed = map_grid()
+    mem.update(observed, 10.0, 2.5)
+    unknown = map_grid(default=-1)
+    command = (.1, 0., 0.)
+    recent = mem.compose(POSE, unknown, (), 11.0, 2.5)
+    assert policy().evaluate(command, (POSE, ZERO), recent) == ("SAFE", command)
+    expired = mem.compose(POSE, unknown, (), 13.0, 2.5)
+    assert policy().evaluate(command, (POSE, ZERO), expired) == ("GROUND_UNKNOWN", ZERO)
 
 
 def test_ground_memory_preserves_hazards_and_expires_old_floor():

@@ -40,6 +40,8 @@ def generate_launch_description():
         description="Mounted LiDAR driver preset ('rplidar_c1' or 'ydlidar_x3').",
     )
     use_camera_arg = DeclareLaunchArgument("use_camera", default_value="false")
+    camera_height_arg = DeclareLaunchArgument("camera_height_m", default_value="auto")
+    camera_pitch_arg = DeclareLaunchArgument("camera_pitch_deg", default_value="auto")
     enable_camera_pointcloud_arg = DeclareLaunchArgument(
         "enable_camera_pointcloud",
         default_value="false",
@@ -78,6 +80,8 @@ def generate_launch_description():
                 launch_arguments={
                     "use_joint_state_publisher": "false",
                     "joint_states_topic": "/dynamuhsim/joint_states",
+                    "camera_height_m": LaunchConfiguration("camera_height_m"),
+                    "camera_pitch_deg": LaunchConfiguration("camera_pitch_deg"),
                     "rviz": "false",
                 }.items(),
             )
@@ -89,7 +93,12 @@ def generate_launch_description():
         actions=[
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(desc_share, "launch", "display.launch.py")),
-                launch_arguments={"use_joint_state_publisher": "true", "rviz": "false"}.items(),
+                launch_arguments={
+                    "use_joint_state_publisher": "true",
+                    "camera_height_m": LaunchConfiguration("camera_height_m"),
+                    "camera_pitch_deg": LaunchConfiguration("camera_pitch_deg"),
+                    "rviz": "false",
+                }.items(),
             )
         ],
         condition=UnlessCondition(LaunchConfiguration("use_agent")),
@@ -271,6 +280,8 @@ def generate_launch_description():
         use_lidar_arg,
         lidar_model_arg,
         use_camera_arg,
+        camera_height_arg,
+        camera_pitch_arg,
         enable_camera_pointcloud_arg,
         align_camera_depth_arg,
         use_visual_odom_arg,

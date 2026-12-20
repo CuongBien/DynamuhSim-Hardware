@@ -149,6 +149,20 @@ class LaunchTests(unittest.TestCase):
             )
             self.assertEqual(cfg, baseline)
 
+    def test_social_mppi_coexists_with_depth_and_strict_supervisor_chain(self):
+        _, cfg = runtime(social_mode="mppi", use_depth_costmap="true",
+                         use_traversability_costmap="true", use_traversability_safety="true")
+        local = cfg["local_costmap"]["local_costmap"]["ros__parameters"]
+        self.assertIn("voxel_layer", local["plugins"])
+        self.assertIn("traversability_layer", local["plugins"])
+        self.assertTrue(local["track_unknown_space"])
+        monitor = cfg["collision_monitor"]["ros__parameters"]
+        self.assertEqual(monitor["observation_sources"], ["scan", "depth_points"])
+        self.assertTrue(monitor["enable_stamped_cmd_vel"])
+        self.assertEqual(monitor["cmd_vel_in_topic"], "/traversability/velocity_limit")
+        self.assertEqual(monitor["cmd_vel_out_topic"], "/traversability/collision_checked")
+        self.assertIn("SocialGridCritic", cfg["controller_server"]["ros__parameters"]["FollowPath"]["critics"])
+
     def test_reject_incompatible_configs(self):
         cfg = yaml.safe_load(YAML.read_text())
         for weight in ["nan", "inf", -1]:
@@ -167,6 +181,31 @@ class LaunchTests(unittest.TestCase):
         ]
         with self.assertRaises(ValueError):
             add_social_critic(cfg, 6.0)
+
+    def test_flat_floor_demo_limits_both_drive_modes_and_keeps_sensor_chain(self):
+        for strafe, limits, reverse, iterations in (
+            ("false", [.16, 0., .65], -.10, 2),
+            ("true", [.22, .15, .75], -.12, 1),
+        ):
+            _, cfg = runtime(flat_floor_demo="true", allow_strafe=strafe,
+                             use_traversability_costmap="true", use_traversability_safety="true")
+            controller = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+            smoother = cfg["velocity_smoother"]["ros__parameters"]
+            monitor = cfg["collision_monitor"]["ros__parameters"]
+            self.assertEqual(smoother["max_velocity"], limits)
+            self.assertEqual(smoother["min_velocity"], [reverse, -limits[1], -limits[2]])
+            self.assertEqual(controller["vx_max"], limits[0])
+            self.assertEqual(controller["vx_min"], reverse)
+            self.assertEqual(controller["vy_max"], limits[1])
+            self.assertEqual(controller["iteration_count"], iterations)
+            self.assertEqual(controller["batch_size"], 400)
+            self.assertEqual(controller["time_steps"], 35)
+            self.assertEqual(controller["PathAngleCritic"]["mode"], 1)
+            self.assertEqual(controller["PreferForwardCritic"]["cost_weight"], 1.0)
+            self.assertEqual(monitor["observation_sources"], ["scan", "depth_points"])
+            self.assertTrue(monitor["enable_stamped_cmd_vel"])
+        with self.assertRaisesRegex(ValueError, "requires the local CommandOwner"):
+            runtime(flat_floor_demo="true")
 
 
 if __name__ == "__main__":

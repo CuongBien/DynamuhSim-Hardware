@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+import tempfile
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -54,6 +55,43 @@ class BackendTests(unittest.TestCase):
             predict.net.return_value = out
             with self.assertRaisesRegex(ValueError, "output"):
                 predict(np.zeros((1, 8, 2)))
+
+
+class EngineCacheTests(unittest.TestCase):
+    def cached(self, tmp, *, valid=True, force=False):
+        import tensorrt_backend as backend
+        target = Path(tmp) / "stgcnn.engine"
+        target.write_bytes(b"cached plan")
+        trt = MagicMock()
+        engine = trt.Runtime.return_value.__enter__.return_value.deserialize_cuda_engine.return_value
+        if valid:
+            engine.num_io_tensors = 3
+            engine.get_tensor_name.side_effect = ["v", "a", "params"]
+        else:
+            trt.Runtime.return_value.__enter__.return_value.deserialize_cuda_engine.return_value = None
+        builder = trt.Builder.return_value
+        builder.create_network.return_value.num_outputs = 0
+        builder.build_serialized_network.return_value = b"rebuilt plan"
+        with patch.object(backend, "CudaRuntime"), patch.object(backend, "load_tensorrt", return_value=trt):
+            result = backend.build_engine(PKG / "model/stgcnn.onnx", target, force=force)
+        return result, trt
+
+    def test_valid_cache_does_not_build_or_replace_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, trt = self.cached(tmp)
+            self.assertEqual(path.read_bytes(), b"cached plan")
+            trt.Builder.assert_not_called()
+
+    def test_invalid_cache_reports_error_without_tactic_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "Invalid cached engine"):
+                self.cached(tmp, valid=False)
+
+    def test_force_explicitly_rebuilds_existing_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, trt = self.cached(tmp, force=True)
+            self.assertEqual(path.read_bytes(), b"rebuilt plan")
+            trt.Builder.assert_called_once()
 
 
 if __name__ == "__main__":

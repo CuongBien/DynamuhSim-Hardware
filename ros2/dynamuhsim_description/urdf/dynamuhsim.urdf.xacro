@@ -1,7 +1,13 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="dynamuhsim">
   <xacro:arg name="dimensions_file" default="$(find dynamuhsim_description)/config/dimensions.yaml"/>
+  <xacro:arg name="camera_height_m" default="auto"/>
+  <xacro:arg name="camera_pitch_deg" default="auto"/>
   <xacro:property name="dims" value="${xacro.load_yaml('$(arg dimensions_file)')}"/>
+  <xacro:property name="camera_height_override" value="$(arg camera_height_m)"/>
+  <xacro:property name="camera_pitch_override" value="$(arg camera_pitch_deg)"/>
+  <xacro:property name="camera_height" value="${dims['camera']['z_from_floor'] if camera_height_override == 'auto' else float(camera_height_override)}"/>
+  <xacro:property name="camera_pitch" value="${dims['camera']['pitch'] if camera_pitch_override == 'auto' else radians(float(camera_pitch_override))}"/>
 
   <xacro:property name="chassis_l" value="${dims['chassis']['length']}"/>
   <xacro:property name="chassis_w" value="${dims['chassis']['width']}"/>
@@ -146,8 +152,8 @@
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/>
     <child link="camera_link"/>
-    <origin xyz="${dims['camera']['x']} ${dims['camera']['y']} ${dims['camera']['z_from_floor'] - wheel_r}"
-            rpy="${dims['camera']['roll']} ${dims['camera']['pitch']} ${dims['camera']['yaw']}"/>
+    <origin xyz="${dims['camera']['x']} ${dims['camera']['y']} ${camera_height - wheel_r}"
+            rpy="${dims['camera']['roll']} ${camera_pitch} ${dims['camera']['yaw']}"/>
   </joint>
 
   <link name="imu_link"/>

@@ -23,7 +23,9 @@ Visualization Manager:
     - Class: rviz_default_plugins/Map
       Name: Bản đồ tĩnh
       Enabled: true
-      Alpha: 0.35
+      Alpha: 0.85
+      Color Scheme: map
+      Draw Behind: true
       Topic:
         Value: /map
         Reliability Policy: Reliable
@@ -48,6 +50,16 @@ Visualization Manager:
       Enabled: true
       Topic:
         Value: /social/paths
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+    - Class: rviz_default_plugins/Map
+      Name: Mặt sàn D435i (bật khi cần kiểm tra)
+      Enabled: false
+      Alpha: 0.30
+      Color Scheme: map
+      Topic:
+        Value: /traversability/local_grid
         Reliability Policy: Reliable
         Durability Policy: Volatile
         Depth: 1

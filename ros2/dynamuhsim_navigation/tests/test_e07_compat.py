@@ -2,6 +2,8 @@
 import importlib
 import sys
 import time
+
+import pytest
 from types import SimpleNamespace as NS
 
 
@@ -135,9 +137,11 @@ def test_deadband_shaping_and_collision_monitor_gate(monkeypatch):
         node.on_diag(_diag("verified_pid_closed_loop"))
         node.tick()
 
+        lease = node.policy.claim("manual")
+
         # Slow vx=0.05 should bump to 0.08 and scale wz proportionally (0.20 * 0.08/0.05 = 0.32)
         cmd = NS(linear=NS(x=0.05, y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.20))
-        node.on_nav(cmd)
+        node.policy.submit(lease, 1, (cmd.linear.x, cmd.linear.y, cmd.angular.z))
         node.tick()
         vx, vy, wz = node.created[0].sent[-1]
         assert round(vx, 4) == 0.08
@@ -145,13 +149,13 @@ def test_deadband_shaping_and_collision_monitor_gate(monkeypatch):
 
         # When CollisionMonitor signals APPROACH (action_type=3), deadband boost must stop boosting
         node.on_collision_state(NS(action_type=3))
-        node.on_nav(NS(linear=NS(x=0.05, y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
+        node.policy.submit(lease, 2, (0.05, 0.0, 0.0))
         node.tick()
         vx_cm, _, _ = node.created[0].sent[-1]
         assert round(vx_cm, 4) == 0.05
 
         # Below vx_deadband (0.026) cuts completely to 0.0
-        node.on_nav(NS(linear=NS(x=0.026, y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
+        node.policy.submit(lease, 3, (0.026, 0.0, 0.0))
         node.tick()
         assert node.created[0].sent[-1] == (0.0, 0.0, 0.0)
     finally:
@@ -198,5 +202,91 @@ def test_collision_checked_nav_command_is_never_boosted_or_deadbanded(monkeypatc
         node.on_nav(cmd)
         node.tick()
         assert node.created[0].sent[-1] == (0., 0., 0.)
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+@pytest.mark.parametrize("checked", [False, True])
+@pytest.mark.parametrize("command", [
+    (0.021, 0.20, 0.10), (-0.021, -0.20, -0.10),
+    (0., 0.02, 0.), (0.01, 0., 0.), (0., 0., 0.07), (0., 0., 0.),
+])
+def test_nav_output_never_increases_any_axis(monkeypatch, checked, command):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True, limits=(0.88, 0.88, 4.40))
+        for key, value in mod.load_control_owner_config().items():
+            if hasattr(node, key):
+                setattr(node, key, value)
+        node.nav_collision_checked = checked
+        node.auto_authorize_nav = True
+        node.discover()
+        node.on_diag(_diag())
+        node.tick()
+        vx, vy, wz = command
+        node.on_nav(NS(linear=NS(x=vx, y=vy, z=0.), angular=NS(x=0., y=0., z=wz)))
+        for _ in range(4):
+            node.tick()
+            assert node.created[0].sent[-1] == command
+        # The supervisor path calls this same shaper before sending a request.
+        assert node._shape_command(command) == command
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+@pytest.mark.parametrize("sign_x,sign_y", [(1, 1), (1, -1), (-1, 1), (-1, -1)])
+def test_manual_diagonal_does_not_multiply_vy(monkeypatch, sign_x, sign_y):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True, limits=(0.88, 0.88, 4.40))
+        for key, value in mod.load_control_owner_config().items():
+            if hasattr(node, key):
+                setattr(node, key, value)
+        node.discover()
+        node.on_diag(_diag())
+        node.tick()
+        lease = node.policy.claim("manual")
+        command = (sign_x * 0.021, sign_y * 0.20, 0.10)
+        node.policy.submit(lease, 1, command)
+        for _ in range(4):
+            node.tick()
+            assert node.created[0].sent[-1] == command
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_nav_limits_scale_down_without_changing_direction(monkeypatch, checked):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True, limits=(0.22, 0.15, 1.5))
+        node.nav_collision_checked = checked
+        node.auto_authorize_nav = True
+        node.discover()
+        node.on_diag(_diag())
+        node.tick()
+        node.on_nav(NS(linear=NS(x=0.44, y=-0.20, z=0.), angular=NS(x=0., y=0., z=0.30)))
+        node.tick()
+        assert node.created[0].sent[-1] == (0.22, -0.10, 0.15)
+        node.on_nav(NS(linear=NS(x=float("nan"), y=0., z=0.), angular=NS(x=0., y=0., z=0.)))
+        node.tick()
+        assert node.created[0].sent[-1] == (0., 0., 0.)
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+def test_nav_ignores_manual_forward_step_and_diff_drive_has_no_strafe(monkeypatch):
+    mod = _load_ros_node(monkeypatch)
+    try:
+        node = mod.CommandOwner(enable_output=True, limits=(0.88, 0.88, 4.40))
+        node.auto_authorize_nav = True
+        node.allow_strafe = False
+        node.forward_step_threshold = 0.02
+        node.discover()
+        node.on_diag(_diag())
+        node.tick()
+        node.on_nav(NS(linear=NS(x=0.03, y=0.2, z=0.), angular=NS(x=0., y=0., z=0.07)))
+        node.tick()
+        assert node.created[0].sent[-1] == (0.03, 0., 0.07)
     finally:
         sys.modules.pop("dynamuhsim_control.ros_node", None)

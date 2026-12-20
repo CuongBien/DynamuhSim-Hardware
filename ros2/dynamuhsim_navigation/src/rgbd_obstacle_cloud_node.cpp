@@ -519,12 +519,11 @@ private:
     CloudPtr raw_base(new CloudT());
     CloudPtr valid_base(new CloudT());
     if (fresh_plane && transformToTarget(returns, hdr, raw_base, &sensor)) {
-      valid_base->reserve(raw_base->size());
-      for (const auto & hit : raw_base->points) {
-        if (!isInsideRobot(hit)) {
-          valid_base->push_back(hit);
-        }
-      }
+      // The obstacle self-filter includes a cable margin outside the safety
+      // footprint. Keep real floor observations there for classifyGround,
+      // which still requires support from the freshly measured ground plane.
+      // Obstacles continue to use the self-filtered cloud.
+      valid_base = raw_base;
     } else {
       valid_base = bounded;
     }

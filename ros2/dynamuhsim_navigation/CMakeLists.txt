@@ -59,4 +59,14 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(traversability_grid_test tests/test_traversability_grid.cpp)
+  target_include_directories(traversability_grid_test PRIVATE src)
+  target_compile_features(traversability_grid_test PRIVATE cxx_std_17)
+  target_compile_options(traversability_grid_test PRIVATE
+    "$<$<CXX_COMPILER_ID:GNU,Clang>:-UNDEBUG>")
+  add_test(NAME traversability_grid_test COMMAND traversability_grid_test)
+endif()
+
 ament_package()

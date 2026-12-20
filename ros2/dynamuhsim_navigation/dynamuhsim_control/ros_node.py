@@ -176,7 +176,7 @@ class CommandOwner(Node):
             return
         self._nav_raw_at = time.monotonic()
         self._ensure_auto_lease()
-        if self.nav_collision_checked and all(map(math.isfinite, cmd)):
+        if all(map(math.isfinite, cmd)):
             scale = min(1.0 / max(1.0, abs(axis) / limit) for axis, limit in zip(cmd, self.policy.limits))
             cmd = tuple(axis * scale for axis in cmd)
         self.policy.autonomous(cmd)
@@ -203,18 +203,23 @@ class CommandOwner(Node):
         max_vx, max_vy, max_wz = self.policy.limits
         if not self.allow_strafe:
             vy = 0.0
+        # Nav2 has already chosen a feasible twist, including any upstream safety
+        # reductions. Never boost or deadband it, even when the traversability
+        # supervisor is responsible for checking collisions after this node.
+        if self.policy.source == 'autonomous':
+            return (vx, vy, wz)
         if self.forward_step_threshold > 0.0:
             return (max_vx if vx >= self.forward_step_threshold else 0.0, 0.0, 0.0)
 
         vx = 0.0 if abs(vx) < self.vx_deadband else vx
         vy = 0.0 if abs(vy) < self.vy_deadband else vy
         if not self._cm_stop:
-            if vx != 0.0 and self.min_vx_active > 0.0 and abs(vx) < self.min_vx_active:
+            # Compensate manual single-axis translation only. Scaling a diagonal
+            # twist by min_vx / abs(vx) can multiply an already substantial vy.
+            if vx != 0.0 and vy == 0.0 and self.min_vx_active > 0.0 and abs(vx) < self.min_vx_active:
                 target_vx = min(max_vx, self.min_vx_active)
                 if self.preserve_curvature and abs(vx) > 1e-6:
                     scale = target_vx / abs(vx)
-                    if self.allow_strafe and vy != 0.0:
-                        vy = max(-max_vy, min(max_vy, vy * scale))
                     wz = max(-max_wz, min(max_wz, wz * scale))
                 vx = math.copysign(target_vx, vx)
 
@@ -287,12 +292,7 @@ class CommandOwner(Node):
             value = self.policy.output()
             shaped = ZERO
             if ready:
-                if self.nav_collision_checked and self.policy.source == 'autonomous':
-                    # An upstream monitor already approved this velocity. Boosting here
-                    # could drive farther into the collision zone than it evaluated.
-                    shaped = value
-                else:
-                    shaped = self._shape_command(value)
+                shaped = self._shape_command(value)
             gen = self.policy.generation
         if self.supervisor is not None:
             waiting = self.supervisor.submit(shaped, gen, ready and not conflict)

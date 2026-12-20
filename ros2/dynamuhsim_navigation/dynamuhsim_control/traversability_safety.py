@@ -232,13 +232,8 @@ def valid_odom_covariance(pose_cov, twist_cov):
 class GroundMemory:
     """Short-lived odom-frame floor persistence and camera blind-zone bridging."""
 
-    def __init__(self, resolution=0.06, near_blind_x=0.36, body_half_x=0.34,
-                 body_half_y=0.28, min_forward_traversable=6):
+    def __init__(self, resolution=0.06):
         self.resolution = resolution
-        self.near_blind_x = near_blind_x
-        self.body_half_x = body_half_x
-        self.body_half_y = body_half_y
-        self.min_forward_traversable = min_forward_traversable
         self.traversable = {}
 
     def clear(self):
@@ -271,27 +266,6 @@ class GroundMemory:
                 elif val == 0:
                     self.traversable[key] = now_sec
 
-    def _forward_floor_confirmed(self, robot_pose, latest):
-        res = latest.resolution
-        c_rob, s_rob = cos(robot_pose.yaw), sin(robot_pose.yaw)
-        count = 0
-        x_min = self.near_blind_x
-        x_max = self.near_blind_x + 0.48
-        for row in range(latest.height):
-            ly = (row + 0.5) * res
-            for col in range(latest.width):
-                if latest.cells[row * latest.width + col] != 0:
-                    continue
-                wx, wy = latest.origin.point((col + 0.5) * res, ly)
-                dx, dy = wx - robot_pose.x, wy - robot_pose.y
-                bx = c_rob * dx + s_rob * dy
-                by = -s_rob * dx + c_rob * dy
-                if x_min <= bx <= x_max and abs(by) <= 0.24:
-                    count += 1
-                    if count >= self.min_forward_traversable:
-                        return True
-        return False
-
     def compose(self, robot_pose, latest, hazards, now_sec, expiry_sec):
         self._prune(now_sec, expiry_sec)
         res = latest.resolution
@@ -299,10 +273,8 @@ class GroundMemory:
         ox = (floor(robot_pose.x / res) - half_cells) * res
         oy = (floor(robot_pose.y / res) - half_cells) * res
         size = half_cells * 2
-        forward_ok = self._forward_floor_confirmed(robot_pose, latest)
 
         c_lat, s_lat = cos(latest.origin.yaw), sin(latest.origin.yaw)
-        c_rob, s_rob = cos(robot_pose.yaw), sin(robot_pose.yaw)
         cutoff = now_sec - expiry_sec
 
         # Map retained hazard cells into our odom index set so memory never hides a recent hazard.
@@ -338,10 +310,7 @@ class GroundMemory:
                 if seen_at is not None and seen_at >= cutoff:
                     cells[idx] = 0
                     continue
-                if forward_ok:
-                    drx, dry = wx - robot_pose.x, wy - robot_pose.y
-                    bx = c_rob * drx + s_rob * dry
-                    by = -s_rob * drx + c_rob * dry
-                    if -self.body_half_x <= bx <= self.near_blind_x and abs(by) <= self.body_half_y:
-                        cells[idx] = 0
+                # Unknown cells stay unknown unless this exact odom cell was
+                # observed as floor recently. Visible floor farther ahead cannot
+                # certify the camera's near, side or rear blind areas.
         return GroundGrid(Pose(ox, oy, 0.), res, size, size, tuple(cells), frozenset(composed_hazards))

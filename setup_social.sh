@@ -6,6 +6,13 @@ ws="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_ros2_ws}"
 venv="${DYNAMUHSIM_SOCIAL_VENV:-$HOME/.local/share/dynamuhsim/stgcnn-venv}"
 pkg="$root/ros2/mecanum_social_grid"
 backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
+log_dir="${DYNAMUHSIM_LOG_DIR:-$HOME/.local/state/dynamuhsim/logs}"
+mkdir -p "$log_dir"
+setup_log="$log_dir/setup-$(date +%Y%m%d-%H%M%S)-$$.log"
+exec > >(tee -a "$setup_log") 2>&1
+echo "Setup log: $setup_log"
+/usr/bin/python3 "$root/ros2/dynamuhsim_navigation/scripts/record_resources.py" \
+    --parent "$$" --log "${setup_log%.log}.memory.jsonl" &
 [[ "$backend" == tensorrt || "$backend" == cpu ]] || { echo 'DYNAMUHSIM_SOCIAL_BACKEND must be tensorrt or cpu.' >&2; exit 1; }
 
 if [[ ! -f /opt/ros/jazzy/setup.bash ]]; then
@@ -43,6 +50,9 @@ colcon build --base-paths "$root/ros2" --symlink-install --executor sequential \
     --packages-up-to dynamuhsim_navigation "${build_options[@]}" \
     --cmake-args -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DBUILD_TESTING=ON
 source install/local_setup.bash
+native_args=(--workspace "$ws" --backend "$backend" --durable)
+if [[ "$backend" == cpu ]]; then native_args+=(--geometry); fi
+/usr/bin/python3 "$root/ros2/dynamuhsim_navigation/scripts/check_native_runtime.py" "${native_args[@]}"
 # Branch changes can leave a generated rosidl module referring to deleted message
 # types. Importing the Python class alone does not exercise the native bindings.
 check_rgbd_bindings() {
@@ -64,6 +74,7 @@ if [[ "$backend" == tensorrt ]]; then
     fi
 fi
 ctest --test-dir build/mecanum_social_grid --output-on-failure --no-tests=error
+ctest --test-dir build/dynamuhsim_navigation --output-on-failure --no-tests=error
 "$venv/bin/python" "$pkg/test/check_forecast.py"
 if [[ "$backend" == tensorrt ]]; then
     DYNAMUHSIM_TEST_BACKEND=tensorrt "$venv/bin/python" "$pkg/test/check_forecast.py"

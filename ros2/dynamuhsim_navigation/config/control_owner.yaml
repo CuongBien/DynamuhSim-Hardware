@@ -14,7 +14,8 @@ control_owner:
     preserve_curvature: true
     command_timeout_s: 1.00
     traversability.caution_scale: 0.85
-    traversability.floor_memory_timeout: 8.0
+    # Retain only recently observed floor, never extrapolate across blind cells.
+    traversability.floor_memory_timeout: 2.5
     traversability.odom_timeout: 0.50
     traversability.ground_timeout: 1.0
     traversability.scan_timeout: 1.0

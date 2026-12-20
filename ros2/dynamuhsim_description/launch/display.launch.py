@@ -19,6 +19,8 @@ def generate_launch_description():
 
     model_arg = DeclareLaunchArgument("model", default_value=default_model)
     dims_arg = DeclareLaunchArgument("dimensions_file", default_value=default_dims)
+    camera_height_arg = DeclareLaunchArgument("camera_height_m", default_value="auto")
+    camera_pitch_arg = DeclareLaunchArgument("camera_pitch_deg", default_value="auto")
     use_jsp_arg = DeclareLaunchArgument("use_joint_state_publisher", default_value="true")
     js_topic_arg = DeclareLaunchArgument("joint_states_topic", default_value="/joint_states")
     rviz_arg = DeclareLaunchArgument("rviz", default_value="false")
@@ -29,6 +31,8 @@ def generate_launch_description():
             LaunchConfiguration("model"),
             " dimensions_file:=",
             LaunchConfiguration("dimensions_file"),
+            " camera_height_m:=", LaunchConfiguration("camera_height_m"),
+            " camera_pitch_deg:=", LaunchConfiguration("camera_pitch_deg"),
         ]),
         value_type=str,
     )
@@ -56,5 +60,6 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        model_arg, dims_arg, use_jsp_arg, js_topic_arg, rviz_arg, rsp_node, jsp_node, rviz_node
+        model_arg, dims_arg, camera_height_arg, camera_pitch_arg,
+        use_jsp_arg, js_topic_arg, rviz_arg, rsp_node, jsp_node, rviz_node
     ])

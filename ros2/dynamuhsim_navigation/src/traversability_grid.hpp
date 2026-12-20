@@ -20,7 +20,8 @@ struct GroundGrid
   static constexpr float resolution = 0.06f;
   static constexpr int width = 50;
   static constexpr int height = 40;
-  static constexpr float origin_x = 0.18f;
+  // Include the footprint and nearby floor. Unobserved cells remain unknown.
+  static constexpr float origin_x = -0.60f;
   static constexpr float origin_y = -1.20f;
   static constexpr int8_t unknown = -1;
   static constexpr int8_t traversable = 0;

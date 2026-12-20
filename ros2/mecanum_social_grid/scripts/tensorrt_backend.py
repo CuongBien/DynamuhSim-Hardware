@@ -85,7 +85,7 @@ def engine_path(model, trt, cuda):
     return cache / "dynamuhsim/stgcnn" / f"{digest}-trt{trt.__version__}-{cuda.device}-fp32-v1.engine"
 
 
-def build_engine(model, target=None):
+def build_engine(model, target=None, *, force=False):
     """Build a GPU-only FP32 engine covering every supported pedestrian count."""
     from stgcnn_core import DIGEST, MAX_TRACKS
 
@@ -96,6 +96,16 @@ def build_engine(model, target=None):
     cuda, trt = CudaRuntime(), load_tensorrt()
     target = Path(target) if target else engine_path(model, trt, cuda)
     logger = trt.Logger(trt.Logger.WARNING)
+    if target.is_file() and not force:
+        # Reuse a validated cache. Re-running setup must not start tactic search
+        # or rewrite a working engine on a memory-constrained Jetson.
+        with trt.Runtime(logger) as runtime:
+            engine = runtime.deserialize_cuda_engine(target.read_bytes())
+            if engine is None or {engine.get_tensor_name(i) for i in range(engine.num_io_tensors)} != {"v", "a", "params"}:
+                raise RuntimeError(f"Invalid cached engine {target}. Rebuild with tensorrt_backend.py --model {model} --force.")
+            del engine
+        print(f"Reusing validated TensorRT engine -> {target}", flush=True)
+        return target
     builder = trt.Builder(logger)
     builder.max_threads = 1
     network = builder.create_network(0)
@@ -127,7 +137,13 @@ def build_engine(model, target=None):
         try:
             handle.write(bytes(serialized))
             handle.flush()
+            os.fsync(handle.fileno())
             os.replace(temporary, target)
+            directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             temporary.unlink(missing_ok=True)
     return target
@@ -323,5 +339,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build Social-STGCNN TensorRT GPU engine, without ROS/drivers.")
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--force", action="store_true", help="Rebuild even if the cached engine is valid")
     args = parser.parse_args()
-    print(build_engine(args.model, args.output))
+    print(build_engine(args.model, args.output, force=args.force))

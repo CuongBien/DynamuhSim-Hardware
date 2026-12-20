@@ -1,5 +1,6 @@
 """E08.2E runtime robustness integration tests for compiled rgbd_obstacle_cloud_node."""
 from pathlib import Path
+import os
 import struct
 import subprocess
 import time
@@ -8,12 +9,13 @@ import pytest
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import TransformStamped
+from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
 from tf2_msgs.msg import TFMessage
 
 
-WS_ROOT = Path("/home/wina_robot/dynamuhsim_ros2_ws")
+WS_ROOT = Path(os.environ.get("DYNAMUHSIM_TEST_WS", "/home/wina_robot/dynamuhsim_ros2_ws"))
 NODE_BIN = WS_ROOT / "install/dynamuhsim_navigation/lib/dynamuhsim_navigation/rgbd_obstacle_cloud_node"
 
 
@@ -251,6 +253,9 @@ def test_rgbd_node_depth_image_z16_mode():
             "--ros-args",
             "-r", f"__ns:={ns}",
             "-p", "use_depth_image:=true",
+            "-p", "enable_ground_grid:=true",
+            "-r", f"/traversability/local_grid:={ns}/ground_out",
+            "-r", f"/traversability/edge_evidence:={ns}/edge_out",
             "-p", f"depth_image_topic:={ns}/depth_raw",
             "-p", f"depth_info_topic:={ns}/camera_info",
             "-p", "depth_stride:=2",
@@ -272,6 +277,7 @@ def test_rgbd_node_depth_image_z16_mode():
     obs_msgs = []
     clr_msgs = []
     diag_msgs = []
+    ground_msgs = []
 
     try:
         qos_rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
@@ -287,6 +293,7 @@ def test_rgbd_node_depth_image_z16_mode():
         obs_sub = node.create_subscription(PointCloud2, f"{ns}/obstacles_out", obs_msgs.append, qos_rel)
         clr_sub = node.create_subscription(PointCloud2, f"{ns}/clearing_out", clr_msgs.append, qos_rel)
         diag_sub = node.create_subscription(DiagnosticArray, f"{ns}/diagnostics", diag_msgs.append, 10)
+        node.create_subscription(OccupancyGrid, f"{ns}/ground_out", ground_msgs.append, 5)
 
         def spin_until(pred, timeout: float = 3.0):
             end = time.time() + timeout
@@ -386,6 +393,15 @@ def test_rgbd_node_depth_image_z16_mode():
         pts = _unpack_xyz(obs_msgs[-1])
         assert len(pts) > 0
         assert all(0.028 <= p[2] <= 0.32 for p in pts)
+        # RECOVERING publishes an unknown grid first. Check the ground grid
+        # paired with the accepted depth exposure, not that startup message.
+        exposure = obs_msgs[-1].header.stamp
+        spin_until(lambda: any(g.header.stamp == exposure for g in ground_msgs))
+        ground = next(g for g in reversed(ground_msgs) if g.header.stamp == exposure)
+        assert ground.info.origin.position.x == pytest.approx(-0.60)
+        assert ground.header.frame_id == "z16_base_footprint"
+        assert 0 in ground.data  # Actually observed floor remains usable.
+        assert -1 in ground.data  # The camera's unobserved area stays unknown.
     finally:
         node.destroy_node()
         proc.terminate()
