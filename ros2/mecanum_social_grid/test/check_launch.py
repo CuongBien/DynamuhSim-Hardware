@@ -152,6 +152,9 @@ class DriveTests(unittest.TestCase):
         ]:
             _, cfg = runtime(**opts)
             self.assertEqual(lateral(cfg), self.expected(strafe))
+            # A locked axis is exactly +0.0 (no -0.0) at every smoother limit.
+            for value in lateral(cfg)[0]:
+                self.assertFalse(value == 0 and str(value).startswith("-"))
             mppi = cfg["controller_server"]["ros__parameters"]["FollowPath"]
             self.assertEqual(mppi["motion_model"], self.model)
             out = cfg["velocity_smoother"]["ros__parameters"]

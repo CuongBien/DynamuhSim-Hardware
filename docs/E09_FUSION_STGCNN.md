@@ -177,15 +177,39 @@ dùng YAML đã có sẵn `SocialGridCritic` cùng `social_mode:=mppi` (launch s
   `allow_strafe` của launch không truyền sang bridge đó: trên nhánh mecanum, xác
   nhận bridge cho phép `linear.y`, nếu không `vy` sẽ bị chặn ở bước cuối.
 
+### Kiểm tra vòng kín "xe không đứng yên"
+
+Trục Y của ma trận smoother `[x, y, θ]` phải khớp mô hình MPPI. Sai lệch kinh điển:
+MPPI Omni + smoother `y = 0` → MPPI đề xuất `vy`, smoother cắt về 0. Ngược lại
+`allow_strafe:=false` + lệnh còn `vy ≠ 0` → CommandOwner (đã collision-check)
+**dừng robot** (`Collision-checked command includes disabled strafe`). Launch đồng
+bộ cả ba tầng; công cụ sau xác nhận bằng chính `controller_server`,
+`velocity_smoother`, `collision_monitor` của Nav2:
+
+```bash
+source ~/dynamuhsim_ros2_ws/install/setup.bash
+ros2 run mecanum_social_grid drive_check.py                       # mặc định nhánh
+ros2 run mecanum_social_grid drive_check.py --allow-strafe false
+ros2 run mecanum_social_grid drive_check.py --shaped --social     # use_traversability_safety, critic
+```
+
+Chạy trong ROS domain riêng (localhost), robot thật không bị ảnh hưởng, không cần
+dừng stack. Gửi 4 goal: tiến 1,5 m, sang trái 1 m, chéo, sang phải 0,6 m. Đạt khi
+`"ok": true`: mọi goal `SUCCEEDED`, `strafe_stops = 0`, DiffDrive giữ `vy = 0` ở mọi
+tầng, Omni không bị smoother cắt `vy`. Khoảng 1 phút mỗi lần.
+
 ## 5. Giới hạn trước khi chạy thật
 
 - **Gia tốc ngang chưa đo.** Nhánh mecanum dùng `ay_max/ay_min = ±1,5 m/s²` và
   `vy_max = 0,2 m/s` sẵn có trong MPPI. Đo gia tốc và quãng phanh ngang thật,
   chỉnh `FollowPath.vy_max/ay_max/ay_min` (smoother tự theo). Chạy lần đầu với
   `allow_strafe:=false` để so sánh.
-- **CommandOwner bù vùng chết.** `control_owner.yaml` có `min_vy_active: 0.35`:
-  khi `vx = 0`, lệnh `vy` nhỏ được nâng lên 0,35 m/s (vượt `vy_max` 0,2). Đây là
-  hành vi sẵn có cho mecanum, cần quan sát khi MPPI đề xuất strafe thuần.
+- **CommandOwner bù vùng chết.** Đường mặc định (Collision Monitor bật) gửi lệnh
+  Nav2 nguyên vẹn, không nâng. Chỉ khi `use_traversability_safety:=true`, lệnh mới
+  được nâng qua vùng chết, và **chỉ theo trục trội**: `vy` trội → nâng `vy` lên
+  `min_vy_active` 0,35 m/s, `vx`/`wz` giữ hướng. (Trước đây `vx` nhỏ được nâng lên
+  0,08 và nhân `vy` theo cùng tỉ lệ, lệnh strafe 0,18 thành 0,72 m/s.) Lệnh thuần
+  một trục (teleop, DiffDrive) không đổi.
 - **LiDAR 24 cm.** Số đo mới 23 cm chưa áp dụng vì chưa xác minh mặt quét. Với
   `/scan` 2D, chênh 1 cm không đổi vị trí XY; chỉ ảnh hưởng tính toán 3D/costmap.
 - **Phân cụm theo hình học** có thể bắt ghế, chân bàn, xe đẩy (vật đứng yên được
@@ -198,5 +222,8 @@ dùng YAML đã có sẵn `SocialGridCritic` cùng `social_mode:=mppi` (launch s
   LiDAR/depth/ghép, deskew đảo beam, lọc thân robot, ghép cặp, mất khung camera,
   toàn bộ node với TF trễ), 7 test launch, self-test, và chạy ROS graph với
   `/scan` + depth tổng hợp (150/150 khung ghép, tuổi p95 ≈ 89 ms, xử lý p95 ≈ 7 ms;
-  depth mất khung vẫn 0 gián đoạn). **Chưa** đo trên Jetson, chưa chạy C1/D435i
-  hay động cơ thật.
+  depth mất khung vẫn 0 gián đoạn). Vòng kín `drive_check.py` với Nav2 thật:
+  diff (mặc định, `allow_strafe:=true` + social) và mecanum (mặc định,
+  `allow_strafe:=false`, `--shaped --social`) đều 4/4 goal, 0 lần dừng strafe.
+  **Chưa** đo trên Jetson, chưa chạy C1/D435i hay động cơ thật; mô hình bánh trong
+  `drive_check` là động học lý tưởng (trễ 0,1 s), không có trượt bánh mecanum.

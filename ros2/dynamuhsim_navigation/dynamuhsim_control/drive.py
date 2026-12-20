@@ -33,7 +33,8 @@ def apply_drive_policy(params, allow_strafe):
         mppi["vy_max"] = 0.0
         vy = accel = decel = 0.0
     smoother = params["velocity_smoother"]["ros__parameters"]
-    for key, value in zip(KEYS, (vy, -vy, accel, decel)):
+    # 0.0 rather than -0.0 when locked, so the runtime YAML reads unambiguously.
+    for key, value in zip(KEYS, (vy, -vy if vy else 0.0, accel, decel)):
         axes = [float(v) for v in smoother[key]]
         if len(axes) != 3:
             raise ValueError(f"velocity_smoother.{key} must have 3 axes [x, y, theta]")

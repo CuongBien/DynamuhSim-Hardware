@@ -200,3 +200,35 @@ def test_collision_checked_nav_command_is_never_boosted_or_deadbanded(monkeypatc
         assert node.created[0].sent[-1] == (0., 0., 0.)
     finally:
         sys.modules.pop("dynamuhsim_control.ros_node", None)
+
+
+def test_mixed_strafe_is_lifted_on_dominant_axis_only(monkeypatch):
+    """MPPI Omni sends small vx with larger vy; never multiply the planned strafe."""
+    mod = _load_ros_node(monkeypatch)
+    try:
+        owner = NS(
+            allow_strafe=True, forward_step_threshold=0.0, _cm_stop=False, preserve_curvature=True,
+            vx_deadband=0.02, vy_deadband=0.02, wz_deadband=0.05,
+            min_vx_active=0.08, min_vy_active=0.35, min_wz_active=1.20,
+            policy=NS(limits=(0.88, 0.88, 4.40), source="autonomous"),
+        )
+
+        def shape(vx, vy, wz):
+            return tuple(round(v, 4) for v in mod.CommandOwner._shape_command(owner, (vx, vy, wz)))
+
+        # Strafe-dominant: vy lifted to its own minimum, vx and wz keep the direction.
+        assert shape(0.02, 0.18, 0.1) == (0.0389, 0.35, 0.1944)  # was (0.08, 0.72, 0.4)
+        assert shape(-0.03, -0.20, 0.0) == (-0.0525, -0.35, 0.0)
+        # Already above the strafe minimum: untouched.
+        assert shape(0.02, 0.50, 0.0) == (0.02, 0.5, 0.0)
+        # Forward-dominant: unchanged rule, vy never exceeds the lifted vx.
+        assert shape(0.05, 0.03, 0.0) == (0.08, 0.048, 0.0)
+        # Pure axes (teleop and DiffDrive) behave exactly as before.
+        assert shape(0.05, 0.0, 0.2) == (0.08, 0.0, 0.32)
+        assert shape(0.0, 0.10, 0.0) == (0.0, 0.35, 0.0)
+        assert shape(0.0, 0.0, 0.3) == (0.0, 0.0, 0.55)
+        owner.allow_strafe = False
+        assert shape(0.02, 0.18, 0.1) == (0.08, 0.0, 0.4)
+    finally:
+        sys.modules.pop("dynamuhsim_control.ros_node", None)
+
