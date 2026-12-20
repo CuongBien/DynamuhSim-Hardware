@@ -240,13 +240,34 @@ với hệ số nhỏ nhất, vừa đủ để một trục chạm ngưỡng, n
 cho kết quả như cũ.
 
 **Lưu ý `min_vy_active: 0.35`.** Đi ngang chậm vẫn được nâng lên 0,35 m/s, cao hơn
-`vy_max` 0,2 của MPPI. Lệnh Nav2 đã qua Collision Monitor (`nav_collision_checked:
-true`, mặc định khi dùng owner cục bộ) **không** được nâng tốc. Khi đó, nếu bánh
-thật cần ≥ 0,35 m/s mới trượt ngang được, xe có thể không bắt đầu đi ngang được từ
-trạng thái đứng yên, vì MPPI chỉ tăng 0,075 mỗi chu kỳ tính từ odom. Kiểm tra ở bước 1
-bên dưới: đặt lệnh tay `vy = 0.1` và `0.2` rồi xem bánh có quay và odom có `vy` không.
-Nếu không, tăng `vy_max` của MPPI (smoother tự theo) hoặc chỉnh PID/PWM tối thiểu
-của firmware.
+`vy_max` 0,2 của MPPI.
+
+### Ma sát tĩnh: khi nào xe có thể đứng yên
+
+Lệnh Nav2 đã qua Collision Monitor (`nav_collision_checked: true`, mặc định với
+owner cục bộ của `navigation.launch.py`) **không** được nâng tốc. Từ trạng thái đứng
+yên, MPPI chỉ tăng mỗi chu kỳ `0,075 m/s` theo `vy` và `0,2 rad/s` theo `wz`. Mô
+phỏng vòng kín với ngưỡng của `control_owner.yaml` (`vx 0.08`, `vy 0.35`, `wz 0.55`):
+
+| Mô hình bánh | Owner | Ngang 0,8 m (mecanum) | Ngang 0,8 m (diff) |
+|---|---|---|---|
+| Lệnh dưới ngưỡng không bao giờ quay (open-loop, không PID) | cục bộ | **đứng yên, ABORTED 12 s** | **đứng yên, ABORTED 12 s** |
+| Như trên | Website (`_shape_command`) | Đạt, 2,45 s | Đạt, 4,15 s |
+| PID tích phân bứt ma sát sau 0,8 s | cục bộ | Đạt, 3,8 s | Đạt, 5,6 s |
+
+Firmware có PID vòng kín (`coulombFfPwm 55`, `ki 35`, chống bão hòa 180 PWM)
+nên lệnh nhỏ giữ liên tục vẫn làm bánh quay. Xe chỉ kẹt hẳn khi firmware chạy
+**open-loop**. Kiểm tra trước khi chạy tự động:
+
+```bash
+ros2 topic echo /dynamuhsim/diagnostics --once | grep -A1 calibration
+# cần: verified_pid_closed_loop  (verified_open_loop = PID tắt)
+```
+
+Gia tốc MPPI (`ax ±2,5`, `az ±4,0`) cao hơn smoother (`±1,5`, `±2,0`). Lệch này
+không gây đứng xe, chỉ khiến xe chậm hơn quỹ đạo MPPI tính. Giữ theo thông số đội
+đã chỉnh. Muốn dự báo khớp hơn thì hạ `ax_max/ax_min/az_max` của MPPI về bằng
+smoother rồi đo lại.
 
 ### Thử trên robot thật
 
