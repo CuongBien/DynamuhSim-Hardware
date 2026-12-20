@@ -105,10 +105,10 @@ controller_server:
       vx_std: 0.20
       vy_std: 0.12
       wz_std: 0.45
-      vx_max: 0.42
+      vx_max: 0.28
       vx_min: 0.0
       vy_max: 0.2
-      wz_max: 1.6
+      wz_max: 1.0
       iteration_count: 2
       prune_distance: 1.5
       transform_tolerance: 0.2
@@ -329,10 +329,10 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     # Match MPPI's Omni lateral envelope; zero here discards strafe commands.
-    max_velocity: [0.42, 0.20, 1.6]
-    min_velocity: [0.0, -0.20, -1.6]
-    max_accel: [1.8, 1.5, 2.5]
-    max_decel: [-1.8, -1.5, -2.5]
+    max_velocity: [0.28, 0.20, 1.0]
+    min_velocity: [0.0, -0.20, -1.0]
+    max_accel: [1.0, 1.0, 1.8]
+    max_decel: [-1.0, -1.0, -1.8]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
