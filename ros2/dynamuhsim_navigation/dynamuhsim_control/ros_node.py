@@ -209,7 +209,11 @@ class CommandOwner(Node):
         vx = 0.0 if abs(vx) < self.vx_deadband else vx
         vy = 0.0 if abs(vy) < self.vy_deadband else vy
         if not self._cm_stop:
-            if vx != 0.0 and self.min_vx_active > 0.0 and abs(vx) < self.min_vx_active:
+            # Lift only the dominant translation axis out of its motor deadzone. Scaling
+            # the other axes by the dominant ratio keeps the direction; lifting a tiny vx
+            # would otherwise multiply a planned mecanum strafe (MPPI Omni) several times.
+            if (vx != 0.0 and abs(vx) >= abs(vy)
+                    and self.min_vx_active > 0.0 and abs(vx) < self.min_vx_active):
                 target_vx = min(max_vx, self.min_vx_active)
                 if self.preserve_curvature and abs(vx) > 1e-6:
                     scale = target_vx / abs(vx)
@@ -217,11 +221,12 @@ class CommandOwner(Node):
                         vy = max(-max_vy, min(max_vy, vy * scale))
                     wz = max(-max_wz, min(max_wz, wz * scale))
                 vx = math.copysign(target_vx, vx)
-
-            if vx == 0.0 and vy != 0.0 and self.min_vy_active > 0.0 and abs(vy) < self.min_vy_active:
+            elif (vy != 0.0 and abs(vy) > abs(vx)
+                    and self.min_vy_active > 0.0 and abs(vy) < self.min_vy_active):
                 target_vy = min(max_vy, self.min_vy_active)
                 if self.preserve_curvature and abs(vy) > 1e-6:
                     scale = target_vy / abs(vy)
+                    vx = max(-max_vx, min(max_vx, vx * scale))
                     wz = max(-max_wz, min(max_wz, wz * scale))
                 vy = math.copysign(target_vy, vy)
 
