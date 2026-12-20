@@ -148,6 +148,27 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /camera/obstacles_cloud
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: SemanticRooms
+      Namespaces:
+        {}
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /semantic_map/markers
+      Value: true
+    - Class: rviz_default_plugins/InteractiveMarkers
+      Enable Transparency: true
+      Enabled: true
+      Interactive Markers Namespace: /semantic_map/interactive
+      Name: SemanticRoomHandles
+      Show Axes: false
+      Show Descriptions: false
+      Show Visual Aids: false
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 40; 44; 52

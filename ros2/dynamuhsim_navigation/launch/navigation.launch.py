@@ -20,6 +20,7 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
+from dynamuhsim_control.semantic_map import rooms_path_for_map, validate_rooms_file
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -37,6 +38,31 @@ def _validate_keepout(context):
     if requested:
         context.launch_configurations["keepout_mask"] = validate_mask(requested)
     return []
+
+
+def _semantic_rooms_setup(context):
+    """E10: show semantic rooms and allow click-to-go. rooms_file:=auto picks <map>_rooms.yaml."""
+    from launch.actions import LogInfo
+    requested = LaunchConfiguration("rooms_file").perform(context).strip()
+    map_yaml = os.path.expanduser(LaunchConfiguration("map").perform(context))
+    if requested.lower() in ("", "none", "false"):
+        return []
+    if requested.lower() == "auto":
+        requested = rooms_path_for_map(map_yaml)
+        if not Path(requested).exists():
+            return [LogInfo(msg=f"No semantic rooms file next to the map ({requested}); room goals disabled.")]
+    rooms_file, warnings = validate_rooms_file(requested, map_yaml)
+    actions = [LogInfo(msg=f"WARNING semantic rooms: {text}") for text in warnings]
+    actions.append(LogInfo(msg=f"Semantic rooms: {rooms_file}. "
+                               "Click a room in RViz or run: ros2 run dynamuhsim_navigation navigate_to_room.py"))
+    actions.append(Node(
+        package="dynamuhsim_navigation",
+        executable="room_marker_node.py",
+        name="room_marker_node",
+        parameters=[{"rooms_file": rooms_file, "map_yaml": map_yaml, "mode": "navigate", "frame_id": "map"}],
+        output="screen",
+    ))
+    return actions
 
 
 def _validate_command_owner(context):
@@ -168,6 +194,10 @@ def generate_launch_description():
     keepout_arg = DeclareLaunchArgument(
         "keepout_mask", default_value="",
         description="Path to the surveyed binary keepout mask YAML in the existing map frame.",
+    )
+    rooms_file_arg = DeclareLaunchArgument(
+        "rooms_file", default_value="auto",
+        description="Semantic rooms YAML. auto = <map>_rooms.yaml if it exists; none disables.",
     )
     odom_source_arg = DeclareLaunchArgument(
         "odom_source",
@@ -348,6 +378,7 @@ def generate_launch_description():
         params_arg,
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
+        rooms_file_arg,
         odom_source_arg,
         use_agent_arg,
         use_lidar_arg,
@@ -369,5 +400,6 @@ def generate_launch_description():
         cmd_mux,
         cmd_vel_bridge,
         nav2_launch,
+        OpaqueFunction(function=_semantic_rooms_setup),
         rviz_node,
     ])

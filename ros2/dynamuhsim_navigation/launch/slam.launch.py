@@ -11,6 +11,7 @@ from launch.actions import (
     DeclareLaunchArgument,
     GroupAction,
     IncludeLaunchDescription,
+    LogInfo,
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
@@ -24,6 +25,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
 from dynamuhsim_control.ros_node import load_control_owner_config
+from dynamuhsim_control.semantic_map import SemanticMap
 
 
 def _slam_setup(context, *args, **kwargs):
@@ -142,6 +144,29 @@ def _slam_setup(context, *args, **kwargs):
     return [*cleanup, *actions]
 
 
+def _semantic_map_setup(context, *args, **kwargs):
+    """Optional E10 semantic room marking: enabled by a non-empty rooms_file."""
+    rooms_file = LaunchConfiguration("rooms_file").perform(context).strip()
+    if not rooms_file:
+        return []
+    rooms_file = str(Path(os.path.expanduser(rooms_file)).resolve())
+    if Path(rooms_file).exists():
+        # Fail at launch instead of silently overwriting a broken file later.
+        SemanticMap.load(rooms_file)
+    return [
+        LogInfo(msg=f"Semantic room marking ON -> {rooms_file}. "
+                    "Run: ros2 run dynamuhsim_navigation mark_room.py"),
+        Node(
+            package="dynamuhsim_navigation",
+            executable="room_marker_node.py",
+            name="room_marker_node",
+            parameters=[{"rooms_file": rooms_file, "mode": "edit",
+                         "frame_id": "map", "base_frame": "base_footprint"}],
+            output="screen",
+        ),
+    ]
+
+
 def generate_launch_description():
     nav_share = get_package_share_directory("dynamuhsim_navigation")
     bringup_share = get_package_share_directory("dynamuhsim_bringup")
@@ -200,6 +225,13 @@ def generate_launch_description():
         "slam_params_file",
         default_value=default_slam_params,
         description="Full path to the slam_toolbox parameters YAML file.",
+    )
+
+    rooms_file_arg = DeclareLaunchArgument(
+        "rooms_file",
+        default_value="",
+        description="Semantic rooms YAML to create/extend while mapping (e.g. ~/maps/corridor_new_rooms.yaml). "
+                    "Empty disables room marking.",
     )
 
     use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' in ('wheel_ekf', 'adaptive')"])
@@ -345,6 +377,7 @@ def generate_launch_description():
         auto_nav_arg,
         rviz_arg,
         slam_params_file_arg,
+        rooms_file_arg,
         robot_launch,
         depth_filter,
         scan_filter,
@@ -352,5 +385,6 @@ def generate_launch_description():
         cmd_mux,
         cmd_vel_bridge,
         slam_and_safety,
+        OpaqueFunction(function=_semantic_map_setup),
         rviz_node,
     ])

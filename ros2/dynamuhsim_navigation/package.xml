@@ -17,6 +17,7 @@
   <exec_depend>dynamuhsim_description</exec_depend>
   <exec_depend>dynamuhsim_lidar</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>interactive_markers</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <depend>nav_msgs</depend>
@@ -50,9 +51,11 @@
   <exec_depend>rtabmap_slam</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <depend>sensor_msgs</depend>
+  <exec_depend>std_msgs</exec_depend>
   <exec_depend>slam_toolbox</exec_depend>
   <depend>tf2_ros</depend>
   <exec_depend>unique_identifier_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

@@ -1,5 +1,7 @@
 # DynamuhSim Navigation (ROS 2 Jazzy)
 
+> Đánh số phòng khi quét map và đi tới phòng theo số: xem [README_ROOMS.md](README_ROOMS.md).
+
 ## E05 — Định vị AMCL trên bản đồ đã lưu
 
 Dừng phiên SLAM mapping và các launch robot cũ. Source ROS 2 Jazzy, các
