@@ -14,7 +14,7 @@ from nav_msgs.msg import OccupancyGrid
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Header, String
-from stgcnn_core import RADIUS, RESOLUTION, SIZE, Predictor, forecast, raster
+from stgcnn_core import RADIUS, RESOLUTION, SIZE, Predictor, forecast
 from tracking import Tracker
 from visualization_msgs.msg import MarkerArray
 
@@ -54,7 +54,7 @@ class SocialDemo(Node):
         start = perf_counter()
         ready, warm = self.tracker.step(stamp, np.zeros(2), observations(t, self.scenario))
         paths, tracks = forecast(self.predict, ready, warm)
-        origin, costs, _ = raster(np.zeros(2), paths)
+        origin, costs, _ = self.predict.raster(np.zeros(2), paths, with_mask=False)
         state = {
             "source": "synthetic", "model": "stgcnn", "mode": "demo",
             "backend": self.predict.backend,
@@ -78,6 +78,8 @@ class SocialDemo(Node):
 
 def main():
     predict = Predictor(Path(get_package_share_directory("mecanum_social_grid")) / "model/stgcnn.onnx")
+    if predict.backend == "tensorrt":
+        predict.raster(np.zeros(2), [np.zeros((13, 2))], with_mask=False)
     rclpy.init()
     node = SocialDemo(predict)
     try:

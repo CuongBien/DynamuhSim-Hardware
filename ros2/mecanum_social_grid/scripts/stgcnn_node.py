@@ -1,6 +1,7 @@
-"""Predict from raw D435i depth in odom. This node publishes no velocity or motor commands."""
+"""Forecast YOLO RGB-D people or explicitly selected geometric tracks in odom. This node publishes no velocity or motor commands."""
 
 import json
+import math
 import resource
 import signal
 import sys
@@ -12,7 +13,6 @@ from time import perf_counter
 import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
-from depth_geometry import read_depth, transform
 from markers import markers
 from mecanum_social_grid.msg import TimedGrid
 from nav_msgs.msg import OccupancyGrid
@@ -29,7 +29,6 @@ from stgcnn_core import (
     SIZE,
     Predictor,
     forecast,
-    raster,
 )
 from tf2_ros import Buffer, TransformException, TransformListener
 from tracking import Tracker
@@ -50,19 +49,41 @@ def grid_message(header, origin, data):
 
 
 def pose(tf):
+    from depth_geometry import transform
+
     p, q = tf.translation, tf.rotation
     return transform([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
 
 
 DEPTH_TOPIC = "camera/camera/depth/image_rect_raw"
+HUMAN_TOPIC = "/perception/human_detections"
 
 
-class SocialDepth(Node):
+def human_points(msg):
+    """Only metric, depth-supported person detections at this exposure belong to the tracker."""
+    if msg.header.frame_id != "odom":
+        raise ValueError("Expected human detections in odom")
+    points = []
+    for det in msg.detections:
+        p = det.position_odom
+        if (det.class_id == 0 and det.class_name == "person" and det.has_odom_pose
+                and 0.0 < det.confidence <= 1.0 and det.valid_depth_samples > 0
+                and 0.25 <= det.depth_m <= 8.0
+                and all(map(math.isfinite, (p.x, p.y, p.z)))):
+            points.append((p.x, p.y))
+    if msg.detections and not points:
+        raise ValueError("No valid RGB-D person poses. Check aligned depth and camera -> odom TF.")
+    return points
+
+
+class SocialForecast(Node):
     def __init__(self, predict):
         super().__init__("social_stgcnn")
         self.predict = predict
         self.mode = self.declare_parameter("social_mode", "shadow").value
-        self.dilate = self.declare_parameter("depth_dilate", True).value
+        self.source = self.declare_parameter("social_source", "yolo_rgbd").value
+        if self.source not in ("yolo_rgbd", "depth"):
+            raise ValueError("social_source must be yolo_rgbd or depth")
         self.last_center = [0.0, 0.0]
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
@@ -75,21 +96,29 @@ class SocialDepth(Node):
         self.slice = self.create_publisher(OccupancyGrid, "social/slice", 1)
         self.paths = self.create_publisher(MarkerArray, "social/paths", 1)
         self.status = self.create_publisher(String, "social/tracks", 1)
-        self.calibration = self.create_subscription(
-            CameraInfo,
-            "camera/camera/depth/camera_info",
-            self.receive_info,
-            qos_profile_sensor_data,
-        )
-        self.images = self.create_subscription(
-            Image, DEPTH_TOPIC, self.receive, qos_profile_sensor_data
-        )
-        self.create_timer(1.0, self.match_image_qos)
-        self.match_image_qos()
+        if self.source == "yolo_rgbd":
+            from dynamuhsim_perception_msgs.msg import HumanDetectionArray
+
+            self.humans = self.create_subscription(
+                HumanDetectionArray, HUMAN_TOPIC, self.receive, 1
+            )
+            topic = self.humans.topic_name
+        else:
+            self.dilate = self.declare_parameter("depth_dilate", True).value
+            self.calibration = self.create_subscription(
+                CameraInfo, "camera/camera/depth/camera_info", self.receive_info,
+                qos_profile_sensor_data,
+            )
+            self.images = self.create_subscription(
+                Image, DEPTH_TOPIC, self.receive, qos_profile_sensor_data
+            )
+            self.create_timer(1.0, self.match_image_qos)
+            self.match_image_qos()
+            topic = self.images.topic_name
         self.create_timer(0.01, self.process)
         self.create_timer(0.05, self.report_waiting)
         self.get_logger().info(
-            f"Depth + Social-STGCNN Full52 backend={predict.backend}: {self.images.topic_name} -> {self.grid.topic_name}"
+            f"{self.source} + Social-STGCNN Full52 backend={predict.backend}: {topic} -> {self.grid.topic_name}"
         )
 
     def report_waiting(self):
@@ -99,10 +128,12 @@ class SocialDepth(Node):
         if not self.paths.get_subscription_count():
             return
         header = Header(stamp=self.get_clock().now().to_msg(), frame_id="odom")
+        waiting = "YOLO + aligned depth + odom TF" if self.source == "yolo_rgbd" else "depth + CameraInfo + odom TF"
         state = {
+            "source": self.source,
             "base_xy": self.last_center, "tracks": [], "mode": self.mode,
             "backend": self.predict.backend,
-            "health": "WAITING for fresh depth + CameraInfo + odom TF" if self.last_output_stamp is None
+            "health": f"WAITING for fresh {waiting}" if self.last_output_stamp is None
                       else "STALE INPUT - no valid social forecast",
         }
         self.paths.publish(markers(header, state, RADIUS))
@@ -160,26 +191,25 @@ class SocialDepth(Node):
     def receive(self, msg):
         now = self.now_ns()
         if (
-            not msg.header.frame_id
+            (self.source == "yolo_rgbd" and msg.header.frame_id != "odom")
+            or not msg.header.frame_id
             or msg.header.frame_id.startswith("/")
             or msg.header.stamp.sec < 0
             or msg.header.stamp.nanosec >= 1_000_000_000
         ):
-            self.reject("Malformed depth frame or timestamp")
+            self.reject("Malformed observation frame or timestamp")
             return
         stamp = Time.from_msg(msg.header.stamp).nanoseconds
         if stamp <= 0 or not 0 <= now - stamp <= MAX_AGE_NS:
-            self.reject("Expected fresh depth in the ROS clock (age 0..250 ms)")
+            self.reject("Expected fresh observations in the ROS clock (age 0..250 ms)")
             return
         if stamp <= self.last_stamp:
-            self.reject("Duplicate or out-of-order depth timestamp")
+            self.reject("Duplicate or out-of-order observation timestamp")
             return
-        if any(
-            self.count_publishers(sub.topic_name) > 1
-            for sub in (self.images, self.calibration)
-        ):
+        inputs = (self.humans,) if self.source == "yolo_rgbd" else (self.images, self.calibration)
+        if any(self.count_publishers(sub.topic_name) > 1 for sub in inputs):
             self.reset_stream()
-            self.reject("Multiple depth publishers. Run only one RealSense driver.")
+            self.reject("Multiple observation publishers. Run only one detector and camera driver.")
             return
         self.last_stamp = stamp
         self.pending.append((stamp, msg))
@@ -189,8 +219,8 @@ class SocialDepth(Node):
         now = self.now_ns()
         while self.pending and now - self.pending[0][0] > MAX_AGE_NS:
             self.pending.popleft()
-            self.reject("Depth expired. Check CameraInfo and odom TF at image time.")
-        if not self.pending or self.info is None:
+            self.reject("Observation expired. Check sensor streams and odom TF at image time.")
+        if not self.pending or (self.source == "depth" and self.info is None):
             return
 
         # Odometry may lag by more than one frame. Pick the newest transformable
@@ -199,7 +229,8 @@ class SocialDepth(Node):
             when = Time.from_msg(msg.header.stamp)
             try:
                 base = self.tf.lookup_transform("odom", "base_footprint", when)
-                camera = self.tf.lookup_transform("odom", msg.header.frame_id, when)
+                if self.source == "depth":
+                    camera = self.tf.lookup_transform("odom", msg.header.frame_id, when)
                 break
             except TransformException:
                 continue
@@ -213,14 +244,23 @@ class SocialDepth(Node):
 
         start = perf_counter()
         try:
-            robot, _ = pose(base.transform)
-            center = robot[:2]
-            optical = pose(camera.transform)
-            points = read_depth(msg, self.info, optical, robot[2], self.dilate)
+            if self.source == "yolo_rgbd":
+                # The detector already localized all people in odom. No raw images,
+                # point cloud, second camera TF lookup or geometry pass in Python.
+                p = base.transform.translation
+                center = np.array([p.x, p.y])
+                points = human_points(msg)
+            else:
+                from depth_geometry import read_depth
+
+                robot, _ = pose(base.transform)
+                center = robot[:2]
+                optical = pose(camera.transform)
+                points = read_depth(msg, self.info, optical, robot[2], self.dilate)
             sensed = perf_counter()
             ready, warm = self.tracker.step(stamp, center, points)
             paths, tracks = forecast(self.predict, ready, warm)
-            origin, costs, mask = raster(center, paths)
+            origin, costs, mask = self.predict.raster(center, paths, with_mask=bool(self.mask.get_subscription_count()))
         except ValueError as exc:
             self.reject(str(exc))
             return
@@ -234,7 +274,7 @@ class SocialDepth(Node):
         self.last_output_stamp = stamp
         self.last_center = center.tolist()
         compute = (perf_counter() - start) * 1000
-        if self.mask.get_subscription_count():
+        if mask is not None:
             self.mask.publish(grid_message(header, origin, mask))
         if self.slice.get_subscription_count():
             view = OccupancyGrid(header=header)
@@ -246,34 +286,40 @@ class SocialDepth(Node):
             view.data = array("b", costs[6].tobytes())
             self.slice.publish(view)
         if self.paths.get_subscription_count() or self.status.get_subscription_count():
-            height = float(optical[0][2] - robot[2])
+            if self.source == "yolo_rgbd":
+                heights = {}
+                sensors = {"yolo_rgbd": {
+                    "frame": msg.camera_frame_id,
+                    "candidates": len(msg.detections),
+                    "invalid_poses": len(msg.detections) - len(points),
+                    "inference_ms": msg.inference_time_ms if math.isfinite(msg.inference_time_ms) else None,
+                    "processing_ms": msg.processing_time_ms if math.isfinite(msg.processing_time_ms) else None,
+                }}
+            else:
+                height = float(optical[0][2] - robot[2])
+                heights = {msg.header.frame_id: height}
+                sensors = {"depth": {
+                    "frame": msg.header.frame_id, "height_m": height,
+                    "image_wh": [msg.width, msg.height], "encoding": msg.encoding,
+                    "dilate": self.dilate, "candidates": len(points),
+                }}
             sensing_ms = (sensed - start) * 1000
             state = {
                 "model": "stgcnn",
                 "backend": self.predict.backend,
                 "mode": self.mode,
-                "source": "depth",
-                "detector": "geometry",
+                "raster_backend": "cuda" if paths and self.predict.backend == "tensorrt" else "cpu",
+                "source": self.source,
+                "detector": "yolo26n" if self.source == "yolo_rgbd" else "geometry",
                 "field": "isotropic",
                 "frame": "odom",
                 "stamp": stamp * 1e-9,
                 "base_xy": center.tolist(),
                 "tracks": tracks,
                 "warming_tracks": [{"id": key, "xy": xy.tolist()} for key, xy in warm.items()],
-                "heights_m": {msg.header.frame_id: height},
-                "sensors": {
-                    "depth": {
-                        "frame": msg.header.frame_id,
-                        "height_m": height,
-                        "image_wh": [msg.width, msg.height],
-                        "encoding": msg.encoding,
-                        "dilate": self.dilate,
-                        "candidates": len(points),
-                    }
-                },
+                "heights_m": heights,
+                "sensors": sensors,
                 "detections": len(points),
-                "matched": 0,  # single sensor, no fusion
-                "skew_s": 0.0,
                 "warming": len(warm),
                 "dropped": len(points) - len(paths),
                 "rejected": self.rejected,
@@ -311,7 +357,7 @@ def main():
             for i in range(55):
                 start = perf_counter()
                 paths, _ = forecast(predict, h, {})
-                origin, costs, _ = raster(np.zeros(2), paths)
+                origin, costs, _ = predict.raster(np.zeros(2), paths)
                 grid = grid_message(Header(frame_id="odom"), origin, costs)
                 if len(grid.data) != 13 * SIZE * SIZE or not costs.any():
                     raise RuntimeError("Invalid grid")
@@ -321,8 +367,10 @@ def main():
         print("Social-STGCNN self-test OK")
         predict.close()
         return
+    if predict.backend == "tensorrt":
+        predict.raster(np.zeros(2), [np.zeros((13, 2))], with_mask=False)
     rclpy.init()
-    node = SocialDepth(predict)
+    node = SocialForecast(predict)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

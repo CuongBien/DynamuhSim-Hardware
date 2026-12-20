@@ -41,7 +41,13 @@ def markers(header, state, radius):
     health = state.get("health", "LIVE")
     timing = (f"age {state.get('age_ms', 0):.0f} ms | compute {state.get('compute_ms', 0):.1f} ms"
               if health == "LIVE" else "No fresh prediction")
+    source = ""
+    if state.get("source") == "yolo_rgbd":
+        source = f"YOLO + aligned depth | 3D people: {state.get('detections', 0)}\n"
+    elif state.get("source") == "depth":
+        source = "Depth geometry | unclassified objects\n"
     caption = (
+        f"{source}"
         f"Social-STGCNN | {'TensorRT GPU' if state.get('backend') == 'tensorrt' else 'CPU reference'} | {route}\n"
         f"{health} | AI moving: {moving} | held: {len(state['tracks']) - moving} | warming: {state.get('warming', 0)}\n"
         f"8 observations / 0.7 s -> 12 future points / 1.2 s\n"

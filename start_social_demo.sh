@@ -15,7 +15,10 @@ Options:
   map:=/path/map.yaml                          Mặc định ~/maps/corridor_ktx109.yaml
   keepout_mask:=/path/mask.yaml                 Tự chọn <map>_keepout.yaml nếu tồn tại
   social_mode:=shadow|mppi|off                  Mặc định shadow; --navigate mặc định mppi
-  social_backend:=tensorrt|cpu                  Mặc định GPU TensorRT; cpu chỉ đối chứng
+  social_source:=yolo_rgbd|depth               YOLO + depth căn chỉnh (mặc định) hoặc hình học cũ
+  social_start_yolo:=false                     Dùng node YOLO ngoài đang phát /perception/human_detections
+  yolo_engine_path:=/path/model.engine          Đổi engine YOLO26n TensorRT
+  social_backend:=tensorrt|cpu                  Backend STGCNN. YOLO luôn dùng TensorRT
   scenario:=crossing|turning|standing           Kịch bản --synthetic
   rviz:=true|false                             Mặc định true
   --dry-run                                   In lệnh, không source ROS/chạy node
@@ -34,6 +37,7 @@ map_yaml="$HOME/maps/corridor_ktx109.yaml"
 keepout_yaml=""
 keepout_explicit=false
 social_mode=""
+social_source=""
 social_backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
 scenario=crossing
 rviz=true
@@ -51,6 +55,7 @@ for arg in "$@"; do
     map:=*) map_yaml="${arg#*:=}" ;;
     keepout_mask:=*) keepout_yaml="${arg#*:=}"; keepout_explicit=true ;;
     social_mode:=*) social_mode="${arg#*:=}" ;;
+    social_source:=*) social_source="${arg#*:=}" ;;
     social_backend:=*) social_backend="${arg#*:=}" ;;
     scenario:=*) scenario="${arg#*:=}" ;;
     rviz:=*) rviz="${arg#*:=}" ;;
@@ -68,10 +73,12 @@ done
 command=(ros2 launch)
 if [[ "$synthetic" == true ]]; then
   [[ "$navigate" == false ]] || fail "--synthetic không dùng cùng --navigate."
-  [[ -z "$social_mode" && ${#extra_args[@]} -eq 0 ]] || fail "--synthetic chỉ dùng scenario và rviz; không nhận tham số navigation."
+  [[ -z "$social_mode" && -z "$social_source" && ${#extra_args[@]} -eq 0 ]] || fail "--synthetic chỉ dùng scenario và rviz; không nhận tham số navigation."
   command+=(mecanum_social_grid social_demo.launch.py "scenario:=$scenario" "rviz:=$rviz" "social_backend:=$social_backend")
   echo "DEMO TỔNG HỢP: tracker + ONNX thật; chỉ /demo/social/*; không camera/Nav2/motor."
 else
+  social_source="${social_source:-yolo_rgbd}"
+  [[ "$social_source" == yolo_rgbd || "$social_source" == depth ]] || fail "social_source phải là yolo_rgbd hoặc depth."
   [[ -n "$social_mode" ]] || { if [[ "$navigate" == true ]]; then social_mode=mppi; else social_mode=shadow; fi; }
   [[ "$social_mode" == off || "$social_mode" == shadow || "$social_mode" == mppi ]] || fail "social_mode phải là off, shadow hoặc mppi."
   [[ -f "$map_yaml" ]] || fail "Không tìm thấy map: $map_yaml. Dùng map:=/đường/dẫn/map.yaml."
@@ -79,25 +86,35 @@ else
     keepout_yaml="${map_yaml%.yaml}_keepout.yaml"
   fi
   [[ -z "$keepout_yaml" || -f "$keepout_yaml" ]] || fail "Không tìm thấy keepout: $keepout_yaml."
+  camera=true
+  if [[ "$social_mode" == off ]]; then camera=false; fi
   command+=(dynamuhsim_navigation navigation.launch.py
-    odom_source:=wheel_ekf use_agent:=true use_lidar:=true use_camera:=true
+    odom_source:=wheel_ekf use_agent:=true use_lidar:=true "use_camera:=$camera"
     use_depth_costmap:=false use_traversability_costmap:=false
     use_traversability_safety:=false traversability_strict:=false use_visual_odom:=false
     "${extra_args[@]}"
     "map:=$map_yaml" "keepout_mask:=$keepout_yaml" "drive_mode:=$drive_mode"
-    "social_mode:=$social_mode" "social_backend:=$social_backend" "rviz:=$rviz" external_command_owner:=false
+    "social_source:=$social_source" "social_mode:=$social_mode" "social_backend:=$social_backend" "rviz:=$rviz" external_command_owner:=false
     "enable_motor_output:=$navigate" "auto_authorize_nav:=$navigate")
-  echo "DEMO CAMERA THẬT | map: $map_yaml | drive: $drive_mode | social: $social_mode"
+  echo "DEMO | map: $map_yaml | drive: $drive_mode | social: $social_mode"
+  if [[ "$social_mode" != off ]]; then echo "Nguồn dự báo: $social_source"; fi
   echo "Keepout: ${keepout_yaml:-không có mask đi kèm map}"
   if [[ "$navigate" == true ]]; then
     echo "MOTOR BẬT qua CommandOwner cục bộ. RViz: 2D Pose Estimate -> kiểm tra pose -> Nav2 Goal."
     echo "Robot có thể di chuyển khi nhận goal. Giữ vùng thử trống và nút dừng vật lý trong tầm tay."
+  elif [[ "$social_mode" == off ]]; then
+    echo "MOTOR TẮT. Dự báo đã tắt."
   else
     echo "MOTOR TẮT. Cho người đi ngang camera ít nhất 0,7 giây để xem dự báo đến +1,2 giây."
   fi
-  echo "RViz: xám=lịch sử | xanh=hiện tại | cam=dự báo | tím=quỹ đạo tối ưu robot."
+  if [[ "$social_mode" != off && "$rviz" == true ]]; then
+    echo "RViz: xám=lịch sử | xanh=hiện tại | cam=dự báo | tím=quỹ đạo tối ưu robot."
+    if [[ "$social_source" == yolo_rgbd ]]; then echo "Bật lớp YOLO + depth để xem khung người và khoảng cách."; fi
+  fi
 fi
-echo "AI backend: $social_backend (tensorrt = GPU; không tự fallback CPU)"
+if [[ "$social_mode" != off ]]; then
+  echo "STGCNN backend: $social_backend (tensorrt = GPU; không tự fallback CPU)"
+fi
 printf 'Lệnh:'; printf ' %q' "${command[@]}"; printf '\n'
 [[ "$dry_run" == false ]] || exit 0
 

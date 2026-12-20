@@ -8,6 +8,7 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_mode:=off         Baseline navigation (default)
   social_mode:=shadow      Show AI predictions without feeding MPPI
   social_mode:=mppi        Feed AI predictions into MPPI for either drive mode
+  social_source:=yolo_rgbd YOLO + aligned depth (default), or depth for geometry only
   rviz:=true              Open prediction demo view when social is enabled
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
 USAGE

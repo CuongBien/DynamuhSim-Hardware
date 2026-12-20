@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)
 project(mecanum_social_grid)
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
@@ -14,6 +14,17 @@ ament_target_dependencies(social_grid_critic nav2_mppi_controller pluginlib rclc
 target_link_libraries(social_grid_critic "${typesupport}")
 pluginlib_export_plugin_description_file(nav2_mppi_controller critics.xml)
 install(TARGETS social_grid_critic LIBRARY DESTINATION lib)
+# Keep the geometry/CPU reference build available on non-Jetson hosts.
+set(CMAKE_CUDA_ARCHITECTURES 87 CACHE STRING "Target GPU architectures")
+if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+  find_program(CMAKE_CUDA_COMPILER nvcc HINTS /usr/local/cuda/bin)
+endif()
+if(CMAKE_CUDA_COMPILER OR DEFINED ENV{CUDACXX})
+  enable_language(CUDA)
+  add_library(social_raster_cuda SHARED src/raster.cu)
+  set_target_properties(social_raster_cuda PROPERTIES CUDA_STANDARD 17 CUDA_RUNTIME_LIBRARY Shared)
+  install(TARGETS social_raster_cuda LIBRARY DESTINATION lib)
+endif()
 install(DIRECTORY model launch rviz DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS scripts/social_stgcnn scripts/social_demo scripts/social_check.py DESTINATION lib/${PROJECT_NAME})
 install(FILES scripts/stgcnn_node.py scripts/stgcnn_core.py scripts/markers.py

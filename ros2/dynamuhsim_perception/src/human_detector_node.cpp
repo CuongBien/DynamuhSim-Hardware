@@ -41,7 +41,7 @@ cv::Mat image_msg_to_rgb_mat(const sensor_msgs::msg::Image & msg)
   }
   const cv::Mat view(rows, cols, CV_8UC3, const_cast<std::uint8_t *>(msg.data.data()), msg.step);
   if (msg.encoding == sensor_msgs::image_encodings::RGB8) {
-    return view.clone();
+    return view;
   }
   if (msg.encoding == sensor_msgs::image_encodings::BGR8) {
     cv::Mat rgb;
@@ -67,7 +67,7 @@ cv::Mat image_msg_to_depth_mat(const sensor_msgs::msg::Image & msg)
       throw std::runtime_error("Invalid 16UC1 depth buffer size");
     }
     return cv::Mat(
-      rows, cols, CV_16UC1, const_cast<std::uint8_t *>(msg.data.data()), msg.step).clone();
+      rows, cols, CV_16UC1, const_cast<std::uint8_t *>(msg.data.data()), msg.step);
   }
   if (msg.encoding == sensor_msgs::image_encodings::TYPE_32FC1) {
     if (msg.step < msg.width * 4U ||
@@ -76,7 +76,7 @@ cv::Mat image_msg_to_depth_mat(const sensor_msgs::msg::Image & msg)
       throw std::runtime_error("Invalid 32FC1 depth buffer size");
     }
     return cv::Mat(
-      rows, cols, CV_32FC1, const_cast<std::uint8_t *>(msg.data.data()), msg.step).clone();
+      rows, cols, CV_32FC1, const_cast<std::uint8_t *>(msg.data.data()), msg.step);
   }
   throw std::runtime_error("Unsupported depth encoding: " + msg.encoding);
 }
@@ -86,6 +86,7 @@ cv::Mat image_msg_to_depth_mat(const sensor_msgs::msg::Image & msg)
 HumanDetectorNode::HumanDetectorNode(const rclcpp::NodeOptions & options)
 : Node("human_detector_node", options)
 {
+  cv::setNumThreads(1);
   color_topic_ = declare_parameter<std::string>(
     "color_topic", "/camera/camera/color/image_raw");
   depth_topic_ = declare_parameter<std::string>(
@@ -153,8 +154,8 @@ HumanDetectorNode::HumanDetectorNode(const rclcpp::NodeOptions & options)
   info_sub_.subscribe(this, camera_info_topic_, camera_qos);
 
   sync_ = std::make_shared<message_filters::Synchronizer<SyncPolicy>>(
-    SyncPolicy(15), color_sub_, depth_sub_, info_sub_);
-  sync_->setMaxIntervalDuration(rclcpp::Duration::from_seconds(0.12));
+    SyncPolicy(5), color_sub_, depth_sub_, info_sub_);
+  sync_->setMaxIntervalDuration(rclcpp::Duration::from_seconds(0.04));
   sync_->registerCallback(std::bind(
     &HumanDetectorNode::on_synced_frames, this,
     std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
@@ -171,7 +172,7 @@ HumanDetectorNode::HumanDetectorNode(const rclcpp::NodeOptions & options)
 
   RCLCPP_INFO(
     get_logger(),
-    "HumanDetectorNode ready: engine=%s (%dx%d) rgb=%s depth=%s -> %s",
+    "HumanDetectorNode ready: CUDA RGB -> TensorRT graph, engine=%s (%dx%d) rgb=%s depth=%s -> %s",
     trt_cfg.engine_path.c_str(), engine_->input_width(), engine_->input_height(),
     color_topic_.c_str(), depth_topic_.c_str(), detections_topic_.c_str());
 }
@@ -193,6 +194,19 @@ void HumanDetectorNode::on_synced_frames(
   const sensor_msgs::msg::Image::ConstSharedPtr & depth_msg,
   const sensor_msgs::msg::CameraInfo::ConstSharedPtr & info_msg)
 {
+  // Aligned depth must use RGB pixels and the same optical frame. Refuse a
+  // raw depth stream accidentally mapped to the aligned topic.
+  if (color_msg->header.frame_id.empty() ||
+      color_msg->header.frame_id != depth_msg->header.frame_id ||
+      color_msg->header.frame_id != info_msg->header.frame_id ||
+      color_msg->width != depth_msg->width || color_msg->height != depth_msg->height ||
+      color_msg->width != info_msg->width || color_msg->height != info_msg->height ||
+      depth_msg->is_bigendian)
+  {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+      "Expected aligned little-endian depth and matching color CameraInfo");
+    return;
+  }
   received_synced_frame_.store(true);
   CameraIntrinsics intrinsics{
     info_msg->k[0], info_msg->k[4], info_msg->k[2], info_msg->k[5]};
@@ -216,6 +230,8 @@ void HumanDetectorNode::on_synced_frames(
   PendingFrame next;
   next.stamp = rclcpp::Time(color_msg->header.stamp);
   next.camera_frame_id = color_msg->header.frame_id;
+  next.color_msg = color_msg;
+  next.depth_msg = depth_msg;
   next.rgb = std::move(rgb);
   next.depth = std::move(depth);
   next.intrinsics = intrinsics;
@@ -309,7 +325,19 @@ void HumanDetectorNode::process_frame(PendingFrame && frame)
   out_msg.camera_frame_id = frame.camera_frame_id;
   out_msg.detections.reserve(humans.size());
 
-  bool tf_warned = false;
+  // All people share one exposure. Bound the TF wait once per frame.
+  std::optional<geometry_msgs::msg::TransformStamped> to_odom;
+  if (std::any_of(humans.begin(), humans.end(), [](const auto & h) {return h.has_depth;})) {
+    try {
+      to_odom = tf_buffer_->lookupTransform(
+        odom_frame_, frame.camera_frame_id, frame.stamp,
+        rclcpp::Duration::from_seconds(std::max(0.0, tf_timeout_s_)));
+    } catch (const tf2::TransformException & ex) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000, "TF %s -> %s unavailable at stamp: %s",
+        frame.camera_frame_id.c_str(), odom_frame_.c_str(), ex.what());
+    }
+  }
   for (const auto & h : humans) {
     dynamuhsim_perception_msgs::msg::HumanDetection det_msg;
     det_msg.class_name = class_label_;
@@ -326,24 +354,9 @@ void HumanDetectorNode::process_frame(PendingFrame && frame)
     det_msg.valid_depth_samples = static_cast<std::uint32_t>(h.valid_depth_samples);
     det_msg.has_odom_pose = false;
 
-    if (h.has_depth && !frame.camera_frame_id.empty()) {
-      geometry_msgs::msg::PointStamped cam_pt;
-      cam_pt.header.stamp = frame.stamp;
-      cam_pt.header.frame_id = frame.camera_frame_id;
-      cam_pt.point = det_msg.position_camera;
-      try {
-        const auto odom_pt = tf_buffer_->transform(
-          cam_pt, odom_frame_, tf2::durationFromSec(std::max(0.0, tf_timeout_s_)));
-        det_msg.position_odom = odom_pt.point;
-        det_msg.has_odom_pose = true;
-      } catch (const tf2::TransformException & ex) {
-        if (!tf_warned) {
-          tf_warned = true;
-          RCLCPP_WARN_THROTTLE(
-            get_logger(), *get_clock(), 2000, "TF %s -> %s unavailable at stamp: %s",
-            frame.camera_frame_id.c_str(), odom_frame_.c_str(), ex.what());
-        }
-      }
+    if (h.has_depth && to_odom) {
+      tf2::doTransform(det_msg.position_camera, det_msg.position_odom, *to_odom);
+      det_msg.has_odom_pose = true;
     }
     out_msg.detections.push_back(det_msg);
   }

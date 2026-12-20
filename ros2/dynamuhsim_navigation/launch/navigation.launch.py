@@ -53,6 +53,14 @@ def _validate_command_owner(context):
     return []
 
 
+def _align_camera_depth(enable_visual_odom):
+    return PythonExpression([
+        "'true' if '", enable_visual_odom, "' == 'true' or ('",
+        LaunchConfiguration("social_mode"), "' != 'off' and '",
+        LaunchConfiguration("social_source"), "' == 'yolo_rgbd') else 'false'",
+    ])
+
+
 def _validate_drive_mode(context):
     mode = LaunchConfiguration("drive_mode").perform(context)
     resolve_drive_mode(mode, LaunchConfiguration("allow_strafe").perform(context).lower() == "true")
@@ -136,6 +144,9 @@ def _nav2_bringup_setup(context, *args, **kwargs):
                 PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social_depth.launch.py")),
                 launch_arguments={
                     "social_mode": mode,
+                    "social_source": LaunchConfiguration("social_source"),
+                    "social_start_yolo": LaunchConfiguration("social_start_yolo"),
+                    "yolo_engine_path": LaunchConfiguration("yolo_engine_path"),
                     "social_backend": LaunchConfiguration("social_backend", default="tensorrt"),
                     "use_sim_time": "false",
                     "rviz": "false",
@@ -214,7 +225,7 @@ def generate_launch_description():
         default_value=PythonExpression([
             "'true' if '", LaunchConfiguration("social_mode"), "' != 'off' else 'false'",
         ]),
-        description="Start the D435i for social depth by default. Set false for an existing driver. "
+        description="Start the D435i for social forecasting by default. Set false for an existing driver. "
                     "Depth costmap, traversability and visual odometry still require the driver.",
     )
     use_depth_costmap_arg = DeclareLaunchArgument(
@@ -296,7 +307,7 @@ def generate_launch_description():
                     "use_lidar": LaunchConfiguration("use_lidar"),
                     "use_camera": need_camera,
                     "enable_camera_pointcloud": "false",
-                    "align_camera_depth": enable_visual_odom,
+                    "align_camera_depth": _align_camera_depth(enable_visual_odom),
                     "use_visual_odom": enable_visual_odom,
                     "use_odom": use_wheel_ekf,
                     "use_ekf": use_wheel_ekf,
@@ -399,8 +410,17 @@ def generate_launch_description():
         params_arg,
         DeclareLaunchArgument(
             "social_mode", default_value="off", choices=["off", "shadow", "mppi"],
-            description="D435i raw depth + Social-STGCNN. Only mppi adds SocialGridCritic.",
+            description="Social-STGCNN. Only mppi adds SocialGridCritic.",
         ),
+        DeclareLaunchArgument(
+            "social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "depth"],
+            description="YOLO person + aligned depth, or unclassified raw depth geometry.",
+        ),
+        DeclareLaunchArgument(
+            "social_start_yolo", default_value="true", choices=["true", "false"],
+            description="Set false to reuse an external /perception/human_detections publisher.",
+        ),
+        DeclareLaunchArgument("yolo_engine_path", default_value="~/.dynamuhsim/models/yolo26n_fp16.engine"),
         DeclareLaunchArgument(
             "social_weight", default_value="6.0",
             description="Non-negative MPPI social cost weight. Zero disables its contribution.",

@@ -1,4 +1,4 @@
-"""Full52 Social-STGCNN inference on depth tracks in odom."""
+"""Full52 Social-STGCNN inference on metric tracks in odom."""
 
 import hashlib
 import os
@@ -63,14 +63,23 @@ class Predictor:
         delta = params[0, :2].transpose(2, 1, 0)
         return h[:, -1:] + delta.cumsum(axis=1) / SCALE
 
+    def raster(self, center, paths, *, with_mask=True):
+        if self.backend == "tensorrt" and len(paths):
+            return self.net.raster(center, paths, with_mask=with_mask)
+        # An empty scene needs only a zero grid, with no GPU work.
+        return raster(center, paths, with_mask=with_mask)
+
     def close(self):
         if self.backend == "tensorrt":
             self.net.close()
 
 
-def raster(center, paths):
+def raster(center, paths, *, with_mask=True):
     """Thirteen contiguous time planes. Zero cost is not a free-space claim."""
     origin = (np.floor(center / RESOLUTION) - SIZE // 2) * RESOLUTION
+    if len(paths) == 0:
+        empty = np.zeros((13, SIZE, SIZE), np.uint8)
+        return origin, empty, empty if with_mask else None
     d2 = np.full((13, SIZE, SIZE), np.inf, np.float32)
     cols = np.arange(SIZE) + 0.5
     margin = max(RADIUS, 4 * SIGMA) / RESOLUTION + 1
@@ -84,7 +93,7 @@ def raster(center, paths):
         dy = ((cols[None, j:v] - xy[:, 1:2]).astype("f") * RESOLUTION)[:, :, None]
         area = d2[:, j:v, i:u]
         np.minimum(area, dx**2 + dy**2, out=area)
-    occupied = (d2 <= RADIUS**2).astype(np.uint8) * 100
+    occupied = (d2 <= RADIUS**2).astype(np.uint8) * 100 if with_mask else None
     costs = np.rint(100 * np.exp(-d2 / (2 * SIGMA**2))).astype(np.uint8)
     return origin, costs, occupied
 

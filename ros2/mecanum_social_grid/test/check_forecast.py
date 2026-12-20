@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import Point, TransformStamped
+from dynamuhsim_perception_msgs.msg import HumanDetection, HumanDetectionArray
 from rclpy.qos import ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Header
@@ -19,7 +20,7 @@ TEST_BACKEND = os.environ.get("DYNAMUHSIM_TEST_BACKEND", "cpu")
 sys.path.insert(0, str(PKG / "scripts"))
 from depth_geometry import read_depth, transform
 from stgcnn_core import STEP_NS, Predictor, forecast, graph, raster
-from stgcnn_node import SocialDepth
+from stgcnn_node import SocialForecast, human_points
 from tracking import Tracker, assign
 from markers import markers
 from demo_node import observations
@@ -128,10 +129,11 @@ class DepthTests(unittest.TestCase):
 
     def make_node(self):
         # Exercise the subscriber callbacks with a controlled clock and TF buffer.
-        node = SocialDepth.__new__(SocialDepth)
+        node = SocialForecast.__new__(SocialForecast)
         node.reset_stream()
         node.last_now = 0
         node.rejected = 0
+        node.source = "depth"
         node.dilate = True
         node.mode = "shadow"
         node.predict = MagicMock(backend="cpu")
@@ -145,6 +147,82 @@ class DepthTests(unittest.TestCase):
         ]
         node.tf = MagicMock()
         return node
+
+    def rgbd(self, i=0):
+        header = Header(frame_id="odom")
+        header.stamp.sec, header.stamp.nanosec = divmod(10**9 + i * STEP_NS, 10**9)
+        det = HumanDetection(class_id=0, class_name="person", confidence=0.8,
+                             position_odom=Point(x=1.5, y=0.05 * i, z=0.8),
+                             depth_m=1.5, valid_depth_samples=42, has_odom_pose=True)
+        return HumanDetectionArray(header=header, camera_frame_id="camera_color_optical_frame",
+                                   detections=[det], inference_time_ms=4.0, processing_time_ms=8.0)
+
+    def test_only_valid_people_in_odom_are_tracked(self):
+        msg = self.rgbd()
+        msg.header.frame_id = "map"
+        with self.assertRaises(ValueError):
+            human_points(msg)
+        for attr, value in [("class_id", 1), ("class_name", "chair"), ("confidence", float("nan")),
+                            ("depth_m", 0.0), ("valid_depth_samples", 0),
+                            ("has_odom_pose", False), ("position_odom", Point(x=float("nan")))]:
+            msg = self.rgbd()
+            setattr(msg.detections[0], attr, value)
+            with self.assertRaises(ValueError):
+                human_points(msg)
+            msg.detections.append(self.rgbd().detections[0])
+            self.assertEqual(human_points(msg), [(1.5, 0.0)])
+
+    def test_rgbd_to_forecast_uses_only_base_tf_and_original_stamp(self):
+        node = self.make_node()
+        node.source = "yolo_rgbd"
+        node.humans = MagicMock()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.mask.get_subscription_count.return_value = 0
+        node.predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        for i in range(9):
+            msg = self.rgbd(i)
+            node.get_clock().now().nanoseconds = 10**9 + i * STEP_NS + 45_000_000
+            node.receive(msg)
+        self.assertTrue(all(call.args[:2] == ("odom", "base_footprint")
+                            for call in node.tf.lookup_transform.call_args_list))
+        grid = node.grid.publish.call_args.args[0]
+        self.assertEqual(grid.header, msg.header)
+        self.assertEqual(max(grid.data), 100)
+        node.mask.publish.assert_not_called()
+        state = json.loads(node.status.publish.call_args.args[0].data)
+        self.assertEqual(state["source"], "yolo_rgbd")
+        self.assertEqual(state["age_ms"], 45.0)
+        self.assertEqual(state["sensors"]["yolo_rgbd"]["inference_ms"], 4.0)
+        track, = state["tracks"]
+        self.assertFalse(track["held"])
+        self.assertEqual(track["id"], "1")
+        self.assertEqual(len(track["nn"]), 12)
+        self.assertGreater(track["nn"][-1][1], track["xy"][1])
+        self.assertIn("YOLO", node.paths.publish.call_args.args[0].markers[1].text)
+        empty = self.rgbd(9)
+        empty.detections = []
+        node.get_clock().now().nanoseconds += STEP_NS
+        node.receive(empty)
+        self.assertFalse(any(node.grid.publish.call_args.args[0].data))
+        self.assertEqual(json.loads(node.status.publish.call_args.args[0].data)["tracks"], [])
+
+    def test_rgbd_rejects_missing_pose_stale_duplicate_and_multiple_publishers(self):
+        node = self.make_node()
+        node.source = "yolo_rgbd"
+        node.humans = MagicMock()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.get_clock().now().nanoseconds = 1_400_000_000
+        node.receive(self.rgbd(0))
+        invalid = self.rgbd(2)
+        invalid.detections[0].has_odom_pose = False
+        node.receive(invalid)
+        node.receive(self.rgbd(2))
+        node.count_publishers.return_value = 2
+        node.receive(self.rgbd(3))
+        self.assertEqual(node.rejected, 4)
+        node.grid.publish.assert_not_called()
+        node.predict.assert_not_called()
 
     def test_camera_qos_changes(self):
         node = self.make_node()
@@ -258,6 +336,31 @@ class DepthTests(unittest.TestCase):
         self.assertEqual(mask[12, 60, 60], 0)
         self.assertEqual(costs[12, 60, 84], 100)
         self.assertFalse(raster(np.zeros(2), [])[1].any())
+
+    def test_grid_backend_matches_cpu_costs_and_exact_occupancy(self):
+        predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(predict.close)
+        rng = np.random.default_rng(42)
+        center = np.array([1.23, -0.4])
+        # Exercise dynamic track counts, clipping and exact cell/radius boundaries.
+        edge = np.tile([1.225, -0.375], (13, 1))
+        for n in (0, 1, 4, 12, 2):
+            for _ in range(5):
+                paths = [rng.uniform(-4, 4, size=(13, 2)) + center for _ in range(n)]
+                if n:
+                    paths[-1] = edge
+                origin, costs, mask = raster(center, paths)
+                actual_origin, actual_costs, actual_mask = predict.raster(center, paths)
+                np.testing.assert_array_equal(origin, actual_origin)
+                np.testing.assert_array_equal(mask, actual_mask)
+                # expf and NumPy exp may round to opposite sides of half a cost unit.
+                self.assertLessEqual(int(np.abs(costs.astype(np.int16) - actual_costs).max()), 1)
+                _, plain, no_mask = predict.raster(center, paths, with_mask=False)
+                np.testing.assert_array_equal(plain, actual_costs)
+                self.assertIsNone(no_mask)
+        for invalid in (np.zeros((12, 2)), np.full((13, 2), np.nan)):
+            with self.assertRaises(ValueError):
+                predict.raster(center, [invalid])
 
     def test_demo_scenarios_use_real_model(self):
         predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)

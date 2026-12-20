@@ -1,18 +1,27 @@
-# D435i Depth + Social-STGCNN cho E09
+# D435i RGB-D, YOLO26n và Social-STGCNN cho E09
 
-Nhánh `codex/e09-depth-stgcnn-mppi` tách trực tiếp từ `feat/e09-dynamic-perception`
-tại `41a5a3e`. [Node dự báo](../ros2/mecanum_social_grid/scripts/stgcnn_node.py)
-dùng ảnh depth đã chỉnh hình học và CameraInfo cùng camera. Ảnh chỉ thấy phần
-dưới cơ thể vẫn có thể tạo quỹ đạo. Phân cụm theo hình học cũng có thể bắt ghế,
-xe đẩy hoặc các vật có kích thước tương tự. Hãy kiểm tra bằng ảnh và ID thực tế.
+Khi bật social, nguồn mặc định là `social_source:=yolo_rgbd`. Một driver D435i
+phát ảnh màu và depth căn chỉnh theo màu. YOLO chỉ nhận ảnh RGB. Node C++ lấy
+mẫu depth trong vùng thân người mà YOLO phát hiện, lọc ngoại lai, tính vị trí
+3D theo CameraInfo màu rồi đổi sang `odom` tại thời điểm chụp.
+
+| Bước | Đầu vào và đầu ra | Điều kiện |
+|---|---|---|
+| D435i | RGB8, Z16 đã align, CameraInfo màu ở 640×480, 15 FPS | Cùng kích thước và frame quang học, chênh thời gian tối đa 40 ms |
+| YOLO26n TensorRT | `/perception/human_detections`, kiểu `HumanDetectionArray` | Lớp person, mặc định tin cậy ≥ 0,45. Depth 0,25–8 m, ít nhất 12 mẫu trong vùng đo |
+| Tracker | Tọa độ XY theo mét trong `odom`, tối đa 12 ID | Chỉ nhận vị trí hữu hạn, có depth và TF. Bỏ ảnh cũ, sai frame hoặc trùng timestamp |
+| Social-STGCNN | 8 mẫu lịch sử cách 0,1 giây → 12 vị trí tương lai | Dùng timestamp ảnh RGB xuyên suốt. Mất quan sát quá 0,2 giây thì tạo ID mới |
+| MPPI | `/social/grid` khi chọn `mppi`, `/shadow/grid` khi quan sát | Best effort, hàng đợi 1. Critic bỏ lưới quá 250 ms và tiếp tục dùng các critic nền |
+
+Khi không phát hiện người, node phát lưới chi phí bằng 0. Nếu có phát hiện nhưng
+không có vị trí 3D hợp lệ, node bỏ khung đó. Không có dự báo không có nghĩa là
+đường đi an toàn. Costmap LiDAR và Collision Monitor vẫn cần thiết.
+
+Chọn `social_source:=depth` khi cần đối chứng hình học, ví dụ camera đặt thấp
+chỉ thấy chân. Chế độ này không chạy YOLO và có thể bắt cả ghế hoặc xe đẩy.
+Hai chế độ dùng chung tracker, model và critic. Không tự đổi nguồn khi lỗi.
 
 ## Lấy mã và cài đặt
-
-Từ thư mục gốc repo phần cứng trên máy phát triển, đẩy nhánh khi sẵn sàng.
-
-```bash
-git push -u origin codex/e09-depth-stgcnn-mppi
-```
 
 Trên Jetson, dừng phiên navigation cũ. Mở terminal mới trong môi trường ROS 2
 Jazzy của đội và vào thư mục checkout `DynamuhSim-Hardware` hiện có.
@@ -30,13 +39,24 @@ TensorRT/CUDA sẵn có của JetPack và cài [các thư viện Python](../ros2
 bằng pip. Cần mạng để tải wheel lần đầu. Repo đã chứa [model ONNX Full52](../ros2/mecanum_social_grid/model/stgcnn.onnx)
 và [plugin MPPI](../ros2/mecanum_social_grid/src/critic.cpp). Setup tự build engine
 TensorRT GPU FP32 (tối đa 12 track), kiểm tra đầu ra GPU so với CPU rồi build ROS.
-Không cần PyTorch, ONNX Runtime GPU wheel, chạy YOLO hay tải dataset.
-Build engine có thể mất vài phút; không chạy navigation đồng thời lúc build.
+Để chạy camera RGB-D cần JetPack có CUDA Toolkit (`nvcc`), TensorRT và
+engine YOLO26n. Mặc định dùng `~/.dynamuhsim/models/yolo26n_fp16.engine`.
+Đổi bằng `yolo_engine_path:=/path/model.engine`. Nếu chưa có engine, dùng
+ONNX YOLO26n của dự án và `trtexec` trên chính Jetson.
+
+```bash
+bash ros2/dynamuhsim_perception/scripts/build_yolo_trt_engine.sh "$HOME/yolo26_demo/yolo26n.onnx"
+```
+
+Build engine có thể mất vài phút. Dừng navigation trước khi build.
 
 Script build tuần tự các package đến `dynamuhsim_navigation` trong
 `~/dynamuhsim_ros2_ws`, cùng workspace mà [start_web_nav.sh](../start_web_nav.sh)
-nạp. Giữ nguyên vị trí repo sau khi build vì dùng symlink. Hai package perception
-E09 độc lập với đường depth này. Không cần chạy `dynamic_perception.launch.py`.
+nạp. Giữ nguyên vị trí repo sau khi build vì dùng symlink. Setup kiểm tra cả
+ROS message binding và tạo lại nếu còn mã cũ từ nhánh khác.
+Launch tự chạy riêng `human_detector_node`. Không chạy thêm
+`dynamic_perception.launch.py`. Nếu đã có node YOLO riêng đang phát
+`/perception/human_detections`, chọn `social_start_yolo:=false`.
 Khi chuyển giữa các nhánh dùng cùng tên package `mecanum_social_grid`, dừng
 phiên cũ, chạy lại setup và mở terminal mới trước khi tiếp tục.
 
@@ -58,10 +78,17 @@ chỉ tính từ lịch sử XY đã có tới lưới. Script không khởi đ�
 
 ## GPU TensorRT và giảm tải CPU
 
-Mặc định tất cả đường chạy (demo độc lập, synthetic, launch social và Website
-navigation) dùng `social_backend:=tensorrt`. Bản cũ ép ONNX Runtime
-`CPUExecutionProvider`; bản mới dùng TensorRT GPU, pinned host buffers và CUDA
-Graph riêng cho từng số track 1–12 để giảm chi phí CPU gửi kernel. Chờ GPU qua
+[Node YOLO](../ros2/dynamuhsim_perception/src/human_detector_node.cpp) giữ
+buffer ROS của ảnh đang xử lý, chỉ xếp một khung tiếp theo và tra TF một lần
+cho mọi người trong ảnh. [Kernel CUDA](../ros2/dynamuhsim_perception/src/yolo_preprocess.cu)
+đọc RGB8 từ vùng nhớ mapped của Jetson, ghép padding, đổi sang NCHW và chuẩn hóa
+thẳng vào tensor GPU. Ảnh 640×480 vào engine 640×640 chỉ cần padding.
+TensorRT chạy bằng CUDA Graph. CPU chờ bằng blocking event và chỉ nhận kết quả
+nhỏ. Vẫn có một lần chép RGB từ ROS vào buffer mapped. Ảnh debug chỉ được vẽ
+khi có người xem. Python nhận vị trí người, không nhận thêm ảnh raw depth.
+
+`social_backend:=tensorrt` điều khiển riêng Social-STGCNN. Model này dùng
+TensorRT GPU, pinned host buffers và CUDA Graph riêng cho từng số track 1–12 để giảm chi phí CPU gửi kernel. Chờ GPU qua
 blocking event, tái sử dụng buffer và không thêm người giả để padding.
 FP32 giữ đầu ra gần bản tham chiếu; setup kiểm tra sai số với `rtol/atol=2e-4`.
 
@@ -83,11 +110,16 @@ Log và bảng RViz ghi rõ `backend=tensorrt` / `TensorRT GPU`;
 `/social/tracks` (hoặc `/demo/social/tracks`) cũng có `backend: "tensorrt"`.
 Chỉ chọn `social_backend:=cpu` khi cần đối chứng; môi trường không có GPU
 có thể chạy setup bằng `DYNAMUHSIM_SOCIAL_BACKEND=cpu bash setup_social.sh`.
-Gỡ biến môi trường đó hoặc chọn lại `social_backend:=tensorrt` trên Jetson.
+Bản setup CPU bỏ qua gói detector CUDA. Dùng `social_source:=depth social_backend:=cpu`
+hoặc `--synthetic social_backend:=cpu` trên máy không có JetPack. YOLO luôn cần GPU.
 
 OpenCV được giới hạn 1 worker (máy kiểm tra mặc định mở 6 worker), và RViz
-demo giới hạn 10 FPS để giảm tranh chấp CPU với Nav2. Depth geometry, tracking,
-raster lưới và Nav2 vẫn chạy CPU. Chuyển model sang GPU không đồng nghĩa tổng
+demo giới hạn 10 FPS để giảm tranh chấp CPU với Nav2. Khâu lấy mẫu depth
+trong khung người, TF, tracking và Nav2 vẫn chạy CPU.
+[Kernel dựng lưới](../ros2/mecanum_social_grid/src/raster.cu) tính 13 lớp chi phí
+trên CUDA cùng stream với STGCNN. Khi không có người, CPU chỉ tạo lưới rỗng.
+Mặt nạ chiếm chỗ chỉ được tính khi có subscriber. Setup đối chiếu với NumPy,
+yêu cầu mặt nạ giống hệt và mỗi ô chi phí chênh tối đa 1 trên thang 0–100. Chuyển model sang GPU không đồng nghĩa tổng
 tải máy luôn thấp; cần đo cùng camera/goal khi đánh giá tải toàn stack.
 
 Kiểm tra GPU độc lập, không chạy robot, trong terminal đã source ROS:
@@ -115,11 +147,35 @@ warm-up, mỗi lượt gồm graph đầu vào + model + đổi đầu ra thành
 Demo ROS tổng hợp cũng xác nhận `backend=tensorrt`, 2 track × 12 điểm tương
 lai và không có publisher motor. Chưa đo tổng CPU của phiên robot di chuyển.
 
+### Kết quả kiểm tra trên Jetson của dự án
+
+Trên Orin Nano, so cùng engine YOLO26n và một ảnh RGB 640×480 lặp lại 120 lần
+sau 15 lượt làm nóng. Bốn khung người và confidence giữ nguyên. Bảng dưới
+đo thời gian CPU của từng hàm. Lưới dùng quỹ đạo tổng hợp, 100 lượt mỗi cấu
+hình, không có subscriber mặt nạ. Các giá trị không đại diện tổng tải robot.
+
+| Công đoạn | Trước | Sau |
+|---|---:|---:|
+| Chuẩn bị RGB, YOLO TensorRT, giải mã | 5,40 ms | 0,41–0,48 ms |
+| Dựng lưới 1 track | 2,31 ms | 0,18 ms |
+| Dựng lưới 4 track | 3,15 ms | 0,18 ms |
+| Dựng lưới 12 track | 5,29 ms | 0,23 ms |
+
+Khi phát lại `school_corridor_roundtrip` từ giây 190 trong 20 giây ở chế độ
+shadow, một lượt đo có 442 lượt phát hiện, 439 vị trí trong `odom`, 196 lưới
+khớp timestamp và 82 khung marker có dự báo chuyển động. P95 của YOLO là
+5,34 ms. P95 tuổi lưới khi phát là 158,38 ms theo clock của bag. Có khung
+bị bỏ do độ trễ hoặc thiếu TF. Số liệu thay đổi theo lần phát lại.
+
+Kiểm tra với controller ở trạng thái inactive đã xác nhận MPPI đăng ký
+`/social/grid` cho cả hai kiểu truyền động. Có lượt thử ảnh mẫu bị gián đoạn
+quá 250 ms. Khi đó critic bỏ lưới hết hạn. Đo lại trên camera thật bằng
+`social_check.py` và kiểm tra `grid_expirations` trước khi dùng thử có giám sát.
+
 ## Demo độc lập không cần Website
 
 [start_social_demo.sh](../start_social_demo.sh) là điểm chạy riêng cho chức năng
-mới của dự án: camera depth → tracking → Social-STGCNN → dự báo → chi phí MPPI
-→ RViz. Script không gọi Website, backend HTTP hoặc `~/pbl6-web-bridge`.
+mới của dự án. RViz hiển thị người từ YOLO + depth, ID, dự báo và chi phí MPPI. Script không gọi Website, backend HTTP hoặc `~/pbl6-web-bridge`.
 Script tự source ROS 2 và các overlay đã cài. Mặc định dùng map
 `~/maps/corridor_ktx109.yaml`, DiffDrive và mở RViz.
 
@@ -248,8 +304,8 @@ số track đang dự báo/đứng yên/đang gom lịch sử, tuổi ảnh và 
 
 | Hiển thị | Ý nghĩa |
 |---|---|
-| Đường xám | 8 quan sát thật, cách nhau 0,1 giây, phủ 0,7 giây lịch sử |
-| Chấm xanh + ID | Vị trí hiện tại của track hình học depth |
+| Đường xám | 8 mẫu nội suy từ quan sát thật, phủ 0,7 giây lịch sử |
+| Chấm xanh + ID | Vị trí người trong `odom` hoặc cụm hình học nếu chọn `depth` |
 | Đường cam + 12 chấm | Vị trí AI dự báo, từ +0,1 đến +1,2 giây |
 | Nhãn +0,3 / +0,6 / +0,9 / +1,2 s | Mốc thời gian trên đúng đường dùng để tạo lưới |
 | Đĩa mờ | Bán kính chiếm chỗ 0,30 m, không phải khoảng tin cậy xác suất |
@@ -308,7 +364,8 @@ bash start_web_nav.sh social_mode:=shadow
 ```
 
 - Nếu đã có driver D435i và TF từ `odom` tới `base_footprint` và frame quang học,
-  chỉ khởi chạy node dự báo. Cách này không khởi động driver, Nav2 hay bridge.
+  bật `align_depth.enable:=true` trên driver đó rồi chạy YOLO và dự báo.
+  Launch này không tự thay tham số camera ngoài, khởi động driver, Nav2 hay bridge.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -333,11 +390,15 @@ ros2 run mecanum_social_grid social_check.py --mode shadow --seconds 30
 | `controller_subscribed` | `false` ở shadow, `true` khi ghép MPPI. |
 | `moving_frames_by_id` | Số khung có dự báo chuyển động theo ID. Đối chiếu với số người và số lần ra khỏi trường nhìn. |
 | `age_p95_ms`, `compute_p95_ms` | Tuổi lưới phía nhận tính từ stamp ảnh và thời gian xử lý tại node sau khi có TF. |
-| `grid_expirations`, `continuous_after_first_grid` | Mong đợi 0 và `true`. Nếu lưới cũ hết hạn trước khi có lưới mới, MPPI có lúc chỉ dùng các critic gốc. Xem thêm `max_between_grids_ms` và `stale_or_invalid`. |
-| `camera_height_tf_m` | Cao độ frame quang học so với `base_footprint` theo TF. Cần so với số đo thật. |
+| `grid_expirations`, `continuous_after_first_grid` | Mong đợi 0 và `true`. Nếu lưới cũ hết hạn trước khi có lưới mới, MPPI có lúc chỉ dùng các critic gốc. So sánh `max_between_rgbd_ms` với `max_between_grids_ms` và xem `stale_or_invalid` để tìm đoạn bị gián đoạn. |
+| `inference_backends`, `grid_backends` | STGCNN mặc định là `tensorrt`. Khi có người, lưới dùng `cuda`. Lưới rỗng dùng `cpu`. |
+| `people.boxes`, `people.poses_odom` | Tổng số lượt nhận diện và lượt có tọa độ 3D. Một người có thể xuất hiện trong nhiều ảnh. |
+| `yolo_p95_ms`, `rgbd_with_tf_p95_ms` | Thời gian nhận diện và tổng xử lý detector gồm depth và TF. Hai giá trị đã lồng nhau. |
+| `camera_height_tf_m` | Chỉ có khi dùng `social_source:=depth` và kiểm tra với `--source depth`. |
 
 Khi có màn hình, xem [cấu hình RViz](../ros2/mecanum_social_grid/rviz/social_depth.rviz)
-ở terminal đã source. Lớp Image cho biết phần cơ thể còn nằm trong ảnh. Marker
+ở terminal đã source. Bật lớp **YOLO + depth** để xem khung người và khoảng
+cách. Ảnh debug và raw depth tắt mặc định để tiết kiệm CPU và băng thông. Marker
 hiển thị ID, lịch sử, đường dự báo và vùng chiếm chỗ. Lớp Map hiển thị chi phí
 tại +0,6 giây. Có thể tắt RViz khi đo tải Jetson.
 
@@ -376,28 +437,48 @@ camera. Với driver đang chạy ngoài, đặt `use_camera:=false` khi không 
 depth costmap, traversability hoặc visual odometry. Những tính năng này vẫn có
 thể tự mở driver theo logic E09. Bật social riêng không thay đổi các cờ đó.
 
+## Kiểm tra qua ROS bằng dữ liệu đã ghi
+
+Dùng một ROS domain thử nghiệm riêng, không có driver hoặc tiến trình robot.
+Bài thử chỉ phát lại RGB, aligned depth, CameraInfo màu và TF. Chạy hai model
+GPU trong chế độ shadow, kiểm tra timestamp, lưới và marker. Cờ
+`--require-motion` yêu cầu có dự báo chuyển động. Bỏ cờ này khi kiểm tra đoạn
+không người. Chỉ dùng đường dẫn bag có trên máy.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/dynamuhsim_ros2_ws/install/local_setup.bash
+ROS_DOMAIN_ID=120 /usr/bin/python3 ros2/mecanum_social_grid/test/check_rgbd_ros.py \
+  --bag "$HOME/bags/school_corridor_roundtrip" --start 190 --seconds 20 --require-motion
+```
+
+Với ảnh thử có người, thay đối số từ `--bag` trở đi bằng `--image /path/person.jpg`.
+Bài thử dịch ảnh trên mặt phẳng độ sâu giả lập 1,6 m và TF giả lập. Không có
+Nav2, goal, lệnh vận tốc hay driver trong hai bài thử này.
+
 ## Kiểm tra khi thiếu dự báo
 
 ```bash
-ros2 topic info -v /camera/camera/depth/image_rect_raw
-ros2 topic info -v /camera/camera/depth/camera_info
-ros2 run tf2_ros tf2_echo base_footprint camera_depth_optical_frame
+ros2 topic info -v /camera/camera/color/image_raw
+ros2 topic info -v /camera/camera/color/camera_info
+ros2 topic info -v /camera/camera/aligned_depth_to_color/image_raw
+ros2 topic info -v /perception/human_detections
+ros2 topic echo /perception/human_detections --once
+ros2 run tf2_ros tf2_echo odom camera_color_optical_frame
 ros2 run tf2_ros tf2_echo odom base_footprint
 ros2 topic echo /social/tracks --once
 ```
 
-Dừng từng lệnh `tf2_echo` bằng Ctrl+C. Dùng frame thực trong header nếu khác.
-Cần ảnh rectified cùng frame và kích thước với CameraInfo. [Cấu hình E09](../ros2/dynamuhsim_bringup/config/d435i.yaml)
-đặt Z16 640×480 ở 15 FPS. Node đọc `16UC1` theo mm và `32FC1` theo m. Không
-cần align sang màu. Node tự chọn RELIABLE nếu nguồn ảnh hỗ trợ và tiếp nhận
-BEST_EFFORT khi nguồn chỉ cung cấp chế độ này. Nếu lưới bị ngắt, kiểm tra QoS,
-tải CPU, tần số ảnh, TF đúng thời điểm chụp và đồng hồ. Dùng chính Jetson để đo.
+Dừng từng lệnh `tf2_echo` bằng Ctrl+C. Kiểm tra mỗi topic chỉ có một nguồn
+phát. Với cấu hình mặc định, nguồn ảnh cần cung cấp QoS reliable. Khi có
+khung người nhưng thiếu `has_odom_pose`, kiểm tra `depth_m`, `valid_depth_samples`
+và TF đúng lúc chụp. Camera đặt thấp có thể chỉ thấy chân nên YOLO bỏ sót.
+Khi chạy thử `social_source:=depth`, đổi lệnh đo sang
+`ros2 run mecanum_social_grid social_check.py --source depth --mode shadow --seconds 30`.
 
-- [Xử lý depth](../ros2/mecanum_social_grid/scripts/depth_geometry.py) chiếu điểm về
-  `odom`, lọc dải cao 0,09–1,20 m so với `base_footprint`, phân cụm XY và ghép
-  các cụm chân gần nhau. [Tracker](../ros2/mecanum_social_grid/scripts/tracking.py)
-  dùng Kalman và Hungarian để nối ID, lấy tối đa 12 cụm gần robot. Chỉ dùng quan
-  sát thật để nội suy 8 điểm cách 0,1 giây. Mất quan sát quá 0,20 giây thì bỏ ID.
+- [Xử lý hình học](../ros2/mecanum_social_grid/scripts/depth_geometry.py) chỉ
+  chạy khi chọn `depth`. [Tracker](../ros2/mecanum_social_grid/scripts/tracking.py)
+  dùng Kalman và Hungarian cho cả hai nguồn.
 - Khi chưa đủ lịch sử hoặc độ dịch chuyển dưới 8 cm, lưới giữ vị trí hiện tại.
   [Social-STGCNN](../ros2/mecanum_social_grid/scripts/stgcnn_core.py) sinh 12 vị trí
   tương lai. `/social/tracks` chứa cả dự báo thô và cờ `held`. `/social/paths` và
@@ -416,8 +497,8 @@ các số đo 0,210 m và 0,230 m trước khi đổi TF. Không thêm TF tĩnh 
 [Velocity smoother của E09](../ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml)
 cho phép trục Y trong chế độ mecanum; chế độ DiffDrive khóa trục Y ở cả MPPI
 và smoother. Giữ nguyên các giới hạn hiện có khi so sánh hai chế độ.
-Các thử nghiệm offline dùng cảm biến hoặc quan sát tổng hợp. Chưa xác nhận
-độ ổn định ID, tải xử lý hay khả năng tránh người trên robot thật.
+Các thử nghiệm offline dùng rosbag và dữ liệu tổng hợp. Cần kiểm tra lại
+độ ổn định ID, tải xử lý và khả năng tránh người trên robot đang di chuyển.
 
 Chi phí dự báo không thay thế costmap, Collision Monitor và dừng khẩn cấp.
 Node không phát vận tốc. Trước khi cấp quyền điều khiển, kiểm tra quy trình

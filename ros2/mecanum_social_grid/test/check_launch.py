@@ -51,6 +51,34 @@ class LaunchTests(unittest.TestCase):
         LAUNCH["_validate_drive_mode"](context)
         return context.launch_configurations
 
+    def test_alignment_only_when_required(self):
+        self.assertEqual(self.drive_context()["social_source"], "yolo_rgbd")
+        for mode in ("off", "shadow", "mppi"):
+            for source in ("depth", "yolo_rgbd"):
+                for vo in ("true", "false"):
+                    context = LaunchContext()
+                    context.launch_configurations.update(social_mode=mode, social_source=source)
+                    align = LAUNCH["_align_camera_depth"](vo).perform(context)
+                    expected = vo == "true" or (mode != "off" and source == "yolo_rgbd")
+                    self.assertEqual(align, str(expected).lower())
+
+    def test_detector_launch_selection(self):
+        share = Path(get_package_share_directory("mecanum_social_grid"))
+        launch = runpy.run_path(str(share / "launch/social_depth.launch.py"))
+        context = LaunchContext()
+        context.launch_configurations.update(social_source="depth", social_start_yolo="true",
+                                             yolo_engine_path="/missing.engine")
+        self.assertEqual(launch["detector"](context), [])
+        context.launch_configurations.update(social_source="yolo_rgbd", social_start_yolo="false")
+        self.assertEqual(launch["detector"](context), [])
+        context.launch_configurations.update(social_start_yolo="true")
+        with self.assertRaises(FileNotFoundError):
+            launch["detector"](context)
+        with tempfile.NamedTemporaryFile() as engine:
+            context.launch_configurations.update(yolo_engine_path=engine.name)
+            with patch.dict(launch["detector"].__globals__, {"get_package_share_directory": lambda _: str(share)}):
+                self.assertEqual(len(launch["detector"](context)), 1)
+
     def test_drive_selection_and_legacy_flag(self):
         for options, expected in [
             ({}, ("mecanum", "true")),

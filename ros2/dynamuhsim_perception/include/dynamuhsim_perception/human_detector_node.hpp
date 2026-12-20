@@ -44,6 +44,9 @@ private:
   {
     rclcpp::Time stamp;
     std::string camera_frame_id;
+    // Keep the ROS buffers alive while read-only Mat views are used on the worker.
+    sensor_msgs::msg::Image::ConstSharedPtr color_msg;
+    sensor_msgs::msg::Image::ConstSharedPtr depth_msg;
     cv::Mat rgb;
     cv::Mat depth;
     CameraIntrinsics intrinsics;

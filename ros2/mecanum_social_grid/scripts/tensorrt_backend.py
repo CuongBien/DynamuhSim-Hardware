@@ -32,6 +32,7 @@ class CudaRuntime:
             "cudaMalloc": ([ct.POINTER(ct.c_void_p), ct.c_size_t], ct.c_int),
             "cudaFree": ([ct.c_void_p], ct.c_int),
             "cudaHostAlloc": ([ct.POINTER(ct.c_void_p), ct.c_size_t, ct.c_uint], ct.c_int),
+            "cudaHostGetDevicePointer": ([ct.POINTER(ct.c_void_p), ct.c_void_p, ct.c_uint], ct.c_int),
             "cudaFreeHost": ([ct.c_void_p], ct.c_int),
             "cudaStreamCreateWithFlags": ([ct.POINTER(ct.c_void_p), ct.c_uint], ct.c_int),
             "cudaStreamDestroy": ([ct.c_void_p], ct.c_int),
@@ -136,6 +137,7 @@ class TensorRTEngine:
     def __init__(self, model):
         from stgcnn_core import MAX_TRACKS
 
+        self.raster_kernel = None
         self.buffers = {}
         self.contexts, self.graphs = {}, {}
         self.host_pointers, self.inputs = [], {}
@@ -179,14 +181,53 @@ class TensorRTEngine:
             self.close()
             raise
 
-    def pinned(self, shape):
+    def pinned(self, shape, element=ct.c_float, *, mapped=False):
         size = int(np.prod(shape))
         pointer = ct.c_void_p()
-        self.cuda.check(self.cuda.lib.cudaHostAlloc(ct.byref(pointer), size * 4, 0))
+        flags = 2 if mapped else 0  # cudaHostAllocMapped on Jetson shared DRAM
+        self.cuda.check(self.cuda.lib.cudaHostAlloc(ct.byref(pointer), size * ct.sizeof(element), flags))
         self.host_pointers.append(pointer)
-        view = np.ctypeslib.as_array(ct.cast(pointer, ct.POINTER(ct.c_float)), shape=(size,)).reshape(shape)
+        view = np.ctypeslib.as_array(ct.cast(pointer, ct.POINTER(element)), shape=(size,)).reshape(shape)
         view.fill(0)
-        return view
+        if not mapped:
+            return view
+        device = ct.c_void_p()
+        self.cuda.check(self.cuda.lib.cudaHostGetDevicePointer(ct.byref(device), pointer, 0))
+        return view, device
+
+    def prepare_raster(self):
+        from ament_index_python.packages import get_package_prefix
+        from stgcnn_core import MAX_TRACKS, SIZE
+
+        path = Path(get_package_prefix("mecanum_social_grid")) / "lib/libsocial_raster_cuda.so"
+        if not path.is_file():
+            raise RuntimeError(f"Missing CUDA raster library {path}. Rebuild with bash setup_social.sh.")
+        kernel = ct.CDLL(str(path)).social_raster
+        kernel.argtypes = [ct.c_void_p, ct.c_int, ct.c_int, ct.c_int, ct.c_float, ct.c_float,
+                           ct.c_float, ct.c_void_p, ct.c_void_p, ct.c_void_p]
+        kernel.restype = ct.c_int
+        self.xy, self.d_xy = self.pinned((13 * MAX_TRACKS, 2), ct.c_double, mapped=True)
+        self.cost, self.d_cost = self.pinned((13, SIZE, SIZE), ct.c_ubyte, mapped=True)
+        self.mask, self.d_mask = self.pinned((13, SIZE, SIZE), ct.c_ubyte, mapped=True)
+        self.raster_kernel = kernel
+
+    def raster(self, center, paths, *, with_mask):
+        from stgcnn_core import MAX_TRACKS, RADIUS, RESOLUTION, SIGMA, SIZE
+
+        n = len(paths)
+        values = np.asarray(paths, dtype=np.float64)
+        if not 1 <= n <= MAX_TRACKS or values.shape != (n, 13, 2) or not np.isfinite(values).all():
+            raise ValueError("Expected 1..12 finite paths with 13 XY points")
+        if self.raster_kernel is None:
+            self.prepare_raster()
+        origin = (np.floor(center / RESOLUTION) - SIZE // 2) * RESOLUTION
+        self.xy[:13 * n] = ((values - origin) / RESOLUTION).transpose(1, 0, 2).reshape(-1, 2)
+        self.cuda.check(self.raster_kernel(
+            self.d_xy, n, 13, SIZE, RESOLUTION, RADIUS**2, 2 * SIGMA**2,
+            self.d_cost, self.d_mask if with_mask else None, self.stream))
+        self.wait()
+        # The returned arrays can outlive this frame and its mapped scratch space.
+        return origin, self.cost.copy(), self.mask.copy() if with_mask else None
 
     def copy_inputs(self, n):
         for name, value in self.inputs[n].items():
@@ -260,6 +301,7 @@ class TensorRTEngine:
         self.contexts.clear()
         self.inputs.clear()
         self.outputs = {}
+        self.raster_kernel = self.xy = self.cost = self.mask = None
         for pointer in self.host_pointers:
             self.cuda.lib.cudaFreeHost(pointer)
         self.host_pointers.clear()

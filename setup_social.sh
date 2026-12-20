@@ -31,14 +31,38 @@ if [[ "$backend" == tensorrt ]]; then
 fi
 mkdir -p "$ws"
 cd "$ws"
-# Depth needs neither the TensorRT detector nor the E09 LiDAR tracker.
+# The CPU-only reference can still build geometry/synthetic on hosts without JetPack.
+build_options=()
+if [[ "$backend" == cpu ]]; then
+    build_options+=(--packages-ignore dynamuhsim_perception)
+fi
 # Limit compilation parallelism on Orin Nano, including colcon's Makefile backend.
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
 export MAKEFLAGS="-j$CMAKE_BUILD_PARALLEL_LEVEL"
 colcon build --base-paths "$root/ros2" --symlink-install --executor sequential \
-    --packages-up-to dynamuhsim_navigation \
+    --packages-up-to dynamuhsim_navigation "${build_options[@]}" \
     --cmake-args -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3 -DBUILD_TESTING=ON
 source install/local_setup.bash
+# Branch changes can leave a generated rosidl module referring to deleted message
+# types. Importing the Python class alone does not exercise the native bindings.
+check_rgbd_bindings() {
+    "$venv/bin/python" -c 'from rclpy.type_support import check_is_valid_msg_type
+from dynamuhsim_perception_msgs.msg import HumanDetectionArray
+check_is_valid_msg_type(HumanDetectionArray)'
+}
+if ! check_rgbd_bindings; then
+    echo "Regenerating stale RGB-D ROS message bindings..." >&2
+    colcon build --base-paths "$root/ros2" --symlink-install --executor sequential \
+        --packages-select dynamuhsim_perception_msgs --cmake-clean-first \
+        --cmake-args -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3
+    check_rgbd_bindings
+fi
+if [[ "$backend" == tensorrt ]]; then
+    ctest --test-dir build/dynamuhsim_perception --output-on-failure --no-tests=error
+    if [[ ! -s "$HOME/.dynamuhsim/models/yolo26n_fp16.engine" ]]; then
+        echo "YOLO engine missing. Provide yolo_engine_path:=... or build it before the live RGB-D demo." >&2
+    fi
+fi
 ctest --test-dir build/mecanum_social_grid --output-on-failure --no-tests=error
 "$venv/bin/python" "$pkg/test/check_forecast.py"
 if [[ "$backend" == tensorrt ]]; then

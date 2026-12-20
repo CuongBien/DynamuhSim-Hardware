@@ -2,7 +2,13 @@
 Website/Jetson integration and the disabled-by-default single command owner are
 documented in [Website ROS integration](docs/website_ros_integration.md).
 
-## D435i Depth + Social-STGCNN trên Jetson Orin Nano
+## D435i RGB-D, YOLO26n và Social-STGCNN trên Jetson Orin Nano
+
+Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
+chỉnh cung cấp khoảng cách. Tracker nối các vị trí trong `odom` theo ID trước
+khi Social-STGCNN dự báo 1,2 giây tiếp theo. `social_mode:=mppi` đưa lưới dự báo
+vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụm hình học cũ.
+Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
 
 Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định map `corridor_ktx109`:
 
@@ -18,8 +24,9 @@ cũ trước khi demo camera thật. `--navigate` bật đầu ra motor và quy�
 bộ; chọn pose và goal trong RViz. Xem thêm `bash start_social_demo.sh --help`
 và [quy trình demo độc lập](docs/E09_DEPTH_STGCNN.md#demo-độc-lập-không-cần-website).
 
-AI mặc định chạy **TensorRT GPU**, dùng CUDA Graph và buffer tái sử dụng để
-giảm chi phí CPU; setup tự build engine trên Jetson. RViz hiển thị `TensorRT GPU`.
+Cả hai model mặc định chạy **TensorRT GPU** với CUDA Graph. Setup build engine
+STGCNN trên Jetson. YOLO dùng engine có sẵn ở `~/.dynamuhsim/models/yolo26n_fp16.engine`.
+Bật lớp **YOLO + depth** trong RViz khi cần xem khung và khoảng cách từng người.
 GPU không sẵn sàng sẽ báo lỗi, không tự chuyển CPU. Xem [cấu hình GPU và đo tải](docs/E09_DEPTH_STGCNN.md#gpu-tensorrt-và-giảm-tải-cpu).
 
 Xem [hướng dẫn cài đặt, kiểm tra và ghép MPPI](docs/E09_DEPTH_STGCNN.md).

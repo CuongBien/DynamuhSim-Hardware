@@ -1,8 +1,8 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.18)
 project(dynamuhsim_perception)
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  add_compile_options(-Wall -Wextra -Wpedantic)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
 endif()
 
 find_package(ament_cmake REQUIRED)
@@ -19,7 +19,16 @@ find_package(tf2_ros REQUIRED)
 find_package(visualization_msgs REQUIRED)
 
 find_library(NVINFER_LIB nvinfer REQUIRED)
-find_library(CUDART_LIB cudart HINTS /usr/local/cuda/lib64 REQUIRED)
+# Jetson Orin. The build can run without access to the GPU.
+set(CMAKE_CUDA_ARCHITECTURES 87 CACHE STRING "Target GPU architectures")
+if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+  find_program(CMAKE_CUDA_COMPILER nvcc HINTS /usr/local/cuda/bin REQUIRED)
+endif()
+enable_language(CUDA)
+find_package(CUDAToolkit REQUIRED)
+add_library(yolo_preprocess STATIC src/yolo_preprocess.cu)
+set_target_properties(yolo_preprocess PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+target_link_libraries(yolo_preprocess PUBLIC CUDA::cudart)
 
 add_library(${PROJECT_NAME}_core STATIC
   src/human_localizer.cpp
@@ -57,11 +66,10 @@ add_executable(human_detector_node
   src/yolo_trt_engine.cpp
 )
 target_compile_features(human_detector_node PRIVATE cxx_std_17)
-target_include_directories(human_detector_node PRIVATE /usr/local/cuda/include)
 target_link_libraries(human_detector_node
   ${PROJECT_NAME}_core
   ${NVINFER_LIB}
-  ${CUDART_LIB}
+  yolo_preprocess
 )
 ament_target_dependencies(human_detector_node
   dynamuhsim_perception_msgs
@@ -95,6 +103,10 @@ install(DIRECTORY config launch rviz
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_yolo_preprocess test/test_yolo_preprocess.cpp)
+  if(TARGET test_yolo_preprocess)
+    target_link_libraries(test_yolo_preprocess ${PROJECT_NAME}_core yolo_preprocess)
+  endif()
   ament_add_gtest(test_dynamuhsim_perception
     test/test_human_localizer.cpp
     test/test_scan_processor.cpp

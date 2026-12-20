@@ -39,6 +39,7 @@ def test_live_camera_uses_local_owner_with_explicit_motor_gate(tmp_path, drive, 
     assert f"social_mode:={'mppi' if navigate else 'shadow'}" in cmd
     assert "rviz:=true" in cmd
     assert "social_backend:=tensorrt" in cmd
+    assert "social_source:=yolo_rgbd" in cmd
 
 
 def test_synthetic_needs_no_map_and_never_starts_navigation():
@@ -58,7 +59,7 @@ def test_reserved_overrides_cannot_bypass_demo_modes(arg):
 
 @pytest.mark.parametrize("args", [("--synthetic", "--navigate"), ("drive_mode:=typo",),
                                   ("social_mode:=typo",), ("rviz:=typo",),
-                                  ("social_backend:=typo",),
+                                  ("social_backend:=typo",), ("social_source:=typo",),
                                   ("--synthetic", "scenario:=typo"), ("--unknown",),
                                   ("map:=/missing.yaml",)])
 def test_invalid_options_fail_without_starting_anything(args):
@@ -84,6 +85,7 @@ def test_baseline_and_external_driver_options_are_forwarded(tmp_path):
     map_yaml.touch()
     cmd = command(invoke(f"map:={map_yaml}", "--navigate", "social_mode:=off", "use_camera:=false", "rviz:=false"))
     assert "social_mode:=off" in cmd
+    assert "use_camera:=true" not in cmd
     assert "rviz:=false" in cmd
     # ROS launch takes the last occurrence, allowing existing external drivers.
     assert [arg for arg in cmd if arg.startswith("use_camera:=")][-1] == "use_camera:=false"
@@ -91,3 +93,12 @@ def test_baseline_and_external_driver_options_are_forwarded(tmp_path):
 
 def test_cpu_reference_requires_explicit_selection():
     assert "social_backend:=cpu" in command(invoke("--synthetic", "social_backend:=cpu"))
+
+
+def test_only_live_mode_accepts_explicit_geometry(tmp_path):
+    map_yaml = tmp_path / "ktx.yaml"
+    map_yaml.touch()
+    cmd = command(invoke(f"map:={map_yaml}", "social_source:=depth"))
+    assert "social_source:=depth" in cmd
+    assert "social_source:=yolo_rgbd" not in cmd
+    assert invoke("--synthetic", "social_source:=yolo_rgbd").returncode == 2

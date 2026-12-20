@@ -1,8 +1,13 @@
 #include "dynamuhsim_perception/yolo_trt_engine.hpp"
 
+#include "yolo_preprocess.hpp"
+
 #include <NvInfer.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <cstddef>
 #include <fstream>
 #include <numeric>
@@ -75,11 +80,82 @@ struct YoloTrtEngine::Impl
   std::size_t output_elems{0U};
   std::size_t output_bytes{0U};
 
-  std::vector<float> h_input;
-  std::vector<float> h_output;
+  unsigned char * h_rgb{nullptr};
+  unsigned char * mapped_rgb{nullptr};
+  std::size_t rgb_capacity{0U};
+  float * h_output{nullptr};
+  cudaEvent_t done{nullptr};
+  cudaGraphExec_t inference{nullptr};
+
+  void stage_rgb(const cv::Mat & image)
+  {
+    const auto bytes = image.total() * image.elemSize();
+    if (bytes > rgb_capacity) {
+      if (h_rgb) {
+        check_cuda(cudaFreeHost(h_rgb), "free RGB staging");
+        h_rgb = nullptr;
+        rgb_capacity = 0;
+      }
+      check_cuda(cudaHostAlloc(&h_rgb, bytes, cudaHostAllocMapped), "allocate mapped RGB");
+      check_cuda(cudaHostGetDevicePointer(&mapped_rgb, h_rgb, 0), "map RGB");
+      rgb_capacity = bytes;
+    }
+    // One RGB8 copy from DDS into shared DRAM. No host FP32 canvas or FP32 H2D copy.
+    if (image.isContinuous()) {
+      std::memcpy(h_rgb, image.data, bytes);
+    } else {
+      const auto row_bytes = image.cols * image.elemSize();
+      for (int y = 0; y < image.rows; ++y) {
+        std::memcpy(h_rgb + y * row_bytes, image.ptr(y), row_bytes);
+      }
+    }
+  }
+
+  void enqueue()
+  {
+    if (!context->enqueueV3(stream)) {
+      throw std::runtime_error("TensorRT enqueueV3 failed");
+    }
+    check_cuda(cudaMemcpyAsync(h_output, d_output, output_bytes, cudaMemcpyDeviceToHost, stream),
+      "copy YOLO results");
+  }
+
+  void wait()
+  {
+    check_cuda(cudaEventRecord(done, stream), "record YOLO event");
+    check_cuda(cudaEventSynchronize(done), "wait for YOLO");
+  }
+
+  void prepare_graph()
+  {
+    check_cuda(cudaMemsetAsync(d_input, 0, input_bytes, stream), "initialize YOLO input");
+    enqueue();
+    wait();
+    // Fixed tensor shapes and addresses. Capture only the engine and result copy,
+    // leaving camera size and mapped source free to change between calls.
+    check_cuda(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "start YOLO capture");
+    cudaGraph_t graph = nullptr;
+    try {
+      enqueue();
+    } catch (...) {
+      cudaStreamEndCapture(stream, &graph);
+      if (graph) {cudaGraphDestroy(graph);}
+      throw;
+    }
+    check_cuda(cudaStreamEndCapture(stream, &graph), "end YOLO capture");
+    const auto result = cudaGraphInstantiateWithFlags(&inference, graph, 0);
+    cudaGraphDestroy(graph);
+    check_cuda(result, "instantiate YOLO graph");
+  }
 
   ~Impl()
   {
+    if (stream) {cudaStreamSynchronize(stream);}
+    if (inference) {cudaGraphExecDestroy(inference);}
+    context.reset();
+    if (done) {cudaEventDestroy(done);}
+    if (h_rgb) {cudaFreeHost(h_rgb);}
+    if (h_output) {cudaFreeHost(h_output);}
     if (d_input != nullptr) {
       cudaFree(d_input);
     }
@@ -191,10 +267,11 @@ YoloTrtEngine::YoloTrtEngine(const Config & config)
   const std::size_t input_elems = element_count(in_dims);
   impl_->input_bytes = input_elems * sizeof(float);
   impl_->output_bytes = impl_->output_elems * sizeof(float);
-  impl_->h_input.resize(input_elems);
-  impl_->h_output.resize(impl_->output_elems);
-
-  check_cuda(cudaStreamCreate(&impl_->stream), "cudaStreamCreate");
+  check_cuda(cudaHostAlloc(&impl_->h_output, impl_->output_bytes, cudaHostAllocDefault),
+    "allocate pinned YOLO results");
+  check_cuda(cudaStreamCreateWithFlags(&impl_->stream, cudaStreamNonBlocking), "create YOLO stream");
+  check_cuda(cudaEventCreateWithFlags(&impl_->done, cudaEventBlockingSync | cudaEventDisableTiming),
+    "create blocking YOLO event");
   check_cuda(cudaMalloc(reinterpret_cast<void **>(&impl_->d_input), impl_->input_bytes),
              "cudaMalloc input");
   check_cuda(cudaMalloc(reinterpret_cast<void **>(&impl_->d_output), impl_->output_bytes),
@@ -205,35 +282,28 @@ YoloTrtEngine::YoloTrtEngine(const Config & config)
   {
     throw std::runtime_error("Failed to bind TensorRT I/O device pointers");
   }
+  impl_->prepare_graph();
 }
 
 YoloTrtEngine::~YoloTrtEngine() = default;
 
 std::vector<RawBboxDetection> YoloTrtEngine::infer(const cv::Mat & rgb_image)
 {
-  LetterboxInfo letterbox;
-  letterbox_and_normalize_rgb(
-    rgb_image, input_width_, input_height_, impl_->h_input, letterbox);
-
-  check_cuda(
-    cudaMemcpyAsync(
-      impl_->d_input, impl_->h_input.data(), impl_->input_bytes,
-      cudaMemcpyHostToDevice, impl_->stream),
-    "cudaMemcpyAsync H2D");
-
-  if (!impl_->context->enqueueV3(impl_->stream)) {
-    throw std::runtime_error("TensorRT enqueueV3 failed");
+  if (rgb_image.empty() || rgb_image.type() != CV_8UC3) {
+    throw std::invalid_argument("Expected non-empty CV_8UC3 RGB image");
   }
-
-  check_cuda(
-    cudaMemcpyAsync(
-      impl_->h_output.data(), impl_->d_output, impl_->output_bytes,
-      cudaMemcpyDeviceToHost, impl_->stream),
-    "cudaMemcpyAsync D2H");
-  check_cuda(cudaStreamSynchronize(impl_->stream), "cudaStreamSynchronize");
+  const auto letterbox = compute_letterbox(
+    rgb_image.cols, rgb_image.rows, input_width_, input_height_);
+  const auto rw = std::clamp(int(std::round(rgb_image.cols * letterbox.scale)), 1, input_width_);
+  const auto rh = std::clamp(int(std::round(rgb_image.rows * letterbox.scale)), 1, input_height_);
+  impl_->stage_rgb(rgb_image);
+  check_cuda(preprocess_rgb(impl_->mapped_rgb, rgb_image.cols, rgb_image.rows, rw, rh,
+      input_width_, input_height_, impl_->d_input, impl_->stream), "CUDA RGB preprocessing");
+  check_cuda(cudaGraphLaunch(impl_->inference, impl_->stream), "launch YOLO graph");
+  impl_->wait();
 
   return decode_yolo_detections(
-    impl_->h_output.data(), impl_->output_shape,
+    impl_->h_output, impl_->output_shape,
     config_.target_class_id, config_.conf_threshold, config_.nms_iou_threshold,
     letterbox, rgb_image.cols, rgb_image.rows);
 }
