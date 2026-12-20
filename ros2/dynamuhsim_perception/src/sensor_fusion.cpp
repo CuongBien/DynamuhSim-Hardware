@@ -463,15 +463,18 @@ void SensorFusion::maintain_lifecycle(
       const double since_cam_s = std::max(0.0, timestamp_s - track.last_camera_stamp_s);
       if (since_cam_s > config_.camera_fov_decay_grace_s) {
         const bool in_fov = camera_fov ? camera_fov->contains(track.x, track.y) : false;
-        const double rate = in_fov ?
+        double rate = in_fov ?
           config_.camera_fov_decay_rate_per_s :
           config_.camera_out_fov_decay_rate_per_s;
+        if (!in_fov && track.motion_state == MotionState::STATIC) {
+          rate = std::max(rate, 0.06);
+        }
         const double dt_decay = std::min(0.25, since_cam_s - config_.camera_fov_decay_grace_s);
         // Only apply gentle proportional decay per maintenance step when no fresh camera hit.
         if (!cam_fresh) {
           track.semantic_confidence = std::max(
             0.0, track.semantic_confidence - rate * std::min(0.15, std::max(0.02, dt_decay * 0.15)));
-          if (in_fov && track.semantic_confidence < config_.semantic_demote_threshold) {
+          if (track.semantic_confidence < config_.semantic_demote_threshold) {
             track.class_id = SemanticClass::UNKNOWN;
           }
         }

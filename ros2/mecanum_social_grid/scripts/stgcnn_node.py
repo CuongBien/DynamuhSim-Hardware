@@ -61,15 +61,15 @@ FUSED_TOPIC = "/perception/fused_objects"
 
 
 def fused_points(msg):
-    """Extract confirmed/coasted fused people and moving dynamic obstacles in odom."""
+    """Extract confirmed/coasted fused people (CLASS_PERSON with live semantic confidence) in odom."""
     if msg.header.frame_id != "odom":
         raise ValueError("Expected fused objects in odom")
     points = []
     for obj in msg.objects:
-        # TRACKING_TENTATIVE=0; CLASS_PERSON=1; MOTION_DYNAMIC=2
+        # TRACKING_TENTATIVE=0; CLASS_PERSON=1
         if obj.tracking_state == 0:
             continue
-        if obj.class_id != 1 and obj.motion_state != 2:
+        if obj.class_id != 1 or obj.semantic_confidence < 0.25:
             continue
         p = obj.position
         if all(map(math.isfinite, (p.x, p.y))):

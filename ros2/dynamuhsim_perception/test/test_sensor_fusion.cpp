@@ -258,6 +258,17 @@ TEST(SensorFusionTest, MaintainsIdAndPersonClassWhenLeavingCameraFov)
   EXPECT_EQ(state.front().class_id, SemanticClass::PERSON);
   EXPECT_EQ(state.front().source_mask, kSourceLidar);
   EXPECT_EQ(state.front().tracking_state, TrackingState::CONFIRMED);
+
+  // If a static LiDAR object remains outside camera FOV long enough for semantic_confidence
+  // to decay below semantic_demote_threshold, it must demote back to UNKNOWN (no 0% zombie PERSON).
+  for (int k = 26; k <= 400; ++k) {
+    const double t = 0.1 * static_cast<double>(k);
+    state = fusion.ingest_lidar(
+      {make_lidar(7U, 2.0, 2.20, 0.0, 0.0, TrackingState::CONFIRMED, MotionState::STATIC)},
+      t);
+  }
+  ASSERT_EQ(state.size(), 1U);
+  EXPECT_EQ(state.front().class_id, SemanticClass::UNKNOWN);
 }
 
 TEST(SensorFusionTest, CoastsAndExpiresWhenBothSensorsLoseObject)
