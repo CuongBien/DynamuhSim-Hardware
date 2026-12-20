@@ -120,6 +120,32 @@ class LaunchTests(unittest.TestCase):
                     action.execute(context)
             self.assertEqual(context.launch_configurations["use_camera"], expected)
 
+    def test_room_webcam_is_independent_of_realsense_and_nav2(self):
+        default = self.drive_context()
+        self.assertEqual(default["rooms_file"], "auto")
+        self.assertEqual(default["use_goal_snapshot"], "false")
+        for mode in ("off", "shadow", "mppi"):
+            config = self.drive_context(social_mode=mode, use_goal_snapshot="true")
+            self.assertEqual(config["use_camera"], default["use_camera"] if mode == "off" else "true")
+            self.assertEqual(
+                runtime(social_mode=mode, rviz="true"),
+                runtime(social_mode=mode, rviz="true", use_goal_snapshot="true", rooms_file="auto"),
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            context = LaunchContext()
+            context.launch_configurations.update(
+                self.drive_context(map=str(Path(directory) / "e2.yaml"), use_goal_snapshot="true")
+            )
+            self.assertEqual(len(LAUNCH["_goal_snapshot_setup"](context)), 1)
+            self.assertEqual(len(LAUNCH["_semantic_rooms_setup"](context)), 1)  # info only
+            Path(directory, "e2_rooms.yaml").write_text(
+                "map: e2.yaml\nrooms: {E2.104: {x: 1, y: 2, yaw: 0}}\n"
+            )
+            self.assertEqual(len(LAUNCH["_semantic_rooms_setup"](context)), 2)
+            context.launch_configurations.update(rooms_file="none", use_goal_snapshot="false")
+            self.assertEqual(LAUNCH["_semantic_rooms_setup"](context), [])
+            self.assertEqual(LAUNCH["_goal_snapshot_setup"](context), [])
+
     def test_modes_preserve_controller_and_safety(self):
         for opts in [
             {},

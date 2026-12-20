@@ -22,6 +22,7 @@ from dynamuhsim_control.keepout import (
 from dynamuhsim_control.ros_node import load_control_owner_config
 from dynamuhsim_control.motion_config import apply_flat_floor_limits, apply_strafe_policy, resolve_drive_mode
 from dynamuhsim_control.social import add_social_critic
+from dynamuhsim_control.semantic_map import rooms_path_for_map, validate_rooms_file
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -39,6 +40,48 @@ def _validate_keepout(context):
     if requested:
         context.launch_configurations["keepout_mask"] = validate_mask(requested)
     return []
+
+
+def _semantic_rooms_setup(context):
+    """E10: show semantic rooms and allow click-to-go. rooms_file:=auto picks <map>_rooms.yaml."""
+    requested = LaunchConfiguration("rooms_file").perform(context).strip()
+    map_yaml = os.path.expanduser(LaunchConfiguration("map").perform(context))
+    if requested.lower() in ("", "none", "false"):
+        return []
+    if requested.lower() == "auto":
+        requested = rooms_path_for_map(map_yaml)
+        if not Path(requested).exists():
+            return [LogInfo(msg=f"No semantic rooms file next to the map ({requested}); room goals disabled.")]
+    rooms_file, warnings = validate_rooms_file(requested, map_yaml)
+    actions = [LogInfo(msg=f"WARNING semantic rooms: {text}") for text in warnings]
+    actions.append(LogInfo(msg=f"Semantic rooms: {rooms_file}. "
+                               "Click a room in RViz or run: ros2 run dynamuhsim_navigation navigate_to_room.py"))
+    actions.append(Node(
+        package="dynamuhsim_navigation",
+        executable="room_marker_node.py",
+        name="room_marker_node",
+        parameters=[{"rooms_file": rooms_file, "map_yaml": map_yaml, "mode": "navigate", "frame_id": "map"}],
+        output="screen",
+    ))
+    return actions
+
+
+def _goal_snapshot_setup(context):
+    """Reach goal -> one photo -> web server (room recognition runs on the server)."""
+    if LaunchConfiguration("use_goal_snapshot").perform(context).lower() != "true":
+        return []
+    nav_share = get_package_share_directory("dynamuhsim_navigation")
+    overrides = {"map_name": Path(LaunchConfiguration("map").perform(context)).name}
+    url = LaunchConfiguration("snapshot_upload_url").perform(context).strip()
+    if url:
+        overrides["upload_url"] = url
+    return [Node(
+        package="dynamuhsim_navigation",
+        executable="goal_snapshot_node.py",
+        name="goal_snapshot_node",
+        parameters=[os.path.join(nav_share, "config", "goal_snapshot.yaml"), overrides],
+        output="screen",
+    )]
 
 
 def _validate_command_owner(context):
@@ -238,6 +281,20 @@ def generate_launch_description():
         "keepout_mask", default_value="",
         description="Path to the surveyed binary keepout mask YAML in the existing map frame.",
     )
+    rooms_file_arg = DeclareLaunchArgument(
+        "rooms_file", default_value="auto",
+        description="Semantic rooms YAML. auto = <map>_rooms.yaml if it exists; none disables.",
+    )
+    goal_snapshot_args = [
+        DeclareLaunchArgument(
+            "use_goal_snapshot", default_value="false", choices=["true", "false"],
+            description="Upload one photo from the dedicated USB webcam per successful Nav2 goal.",
+        ),
+        DeclareLaunchArgument(
+            "snapshot_upload_url", default_value="",
+            description="e.g. http://<PC_LAN_IP>:8000/api/robot/room-captures (token: ~/.dynamuhsim/room_capture.token)",
+        ),
+    ]
     odom_source_arg = DeclareLaunchArgument(
         "odom_source",
         default_value="lidar",
@@ -458,6 +515,8 @@ def generate_launch_description():
         ),
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
+        rooms_file_arg,
+        *goal_snapshot_args,
         odom_source_arg,
         use_agent_arg,
         use_lidar_arg,
@@ -481,6 +540,8 @@ def generate_launch_description():
         motor_arg,
         auto_nav_arg,
         OpaqueFunction(function=_validate_command_owner),
+        OpaqueFunction(function=_semantic_rooms_setup),
+        OpaqueFunction(function=_goal_snapshot_setup),
         robot_launch,
         depth_cloud_filter,
         icp_odom_node,

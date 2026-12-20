@@ -20,3 +20,6 @@ include/config/network_secrets.h
 *.log
 /core
 /core.*
+
+# Large model weights (room OCR now runs on the web server): keep out of git
+/models/

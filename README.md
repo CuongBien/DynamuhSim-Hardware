@@ -1,3 +1,6 @@
+# Quét bản đồ và chạy Nav2 trên Jetson
+
+[Hướng dẫn từ lúc clone đến khi robot tới phòng và gửi ảnh cho server OCR](HUONG_DAN_MAP_NAV2.md)
 
 Website/Jetson integration and the disabled-by-default single command owner are
 documented in [Website ROS integration](docs/website_ros_integration.md).

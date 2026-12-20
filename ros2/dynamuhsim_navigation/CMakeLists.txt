@@ -51,6 +51,10 @@ install(
            scripts/run_offline_slam_eval.py
            scripts/evaluate_slam_runs.py
            scripts/evaluate_traversability_bag.py
+           scripts/room_marker_node.py
+           scripts/mark_room.py
+           scripts/navigate_to_room.py
+           scripts/goal_snapshot_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -1,0 +1,21 @@
+# Reach Nav2 goal -> one dedicated USB webcam photo -> web server.
+# The upload token is NOT a parameter: put it in token_file (chmod 600) or $PBL6_ROOM_CAPTURE_TOKEN.
+goal_snapshot_node:
+  ros__parameters:
+    upload_url: ""                 # http://<PC_LAN_IP>:8000/api/robot/room-captures (set by launch arg)
+    token_file: "~/.dynamuhsim/room_capture.token"
+    token_env: "PBL6_ROOM_CAPTURE_TOKEN"
+    robot_name: "PBL6-01"
+    map_name: ""                   # default: taken from /semantic_map/rooms
+    camera_name: "Wed Camera: Wed Camera"  # full V4L2 card name, rediscovered at each capture
+    status_topic: "/navigate_to_pose/_action/status"
+    map_frame: "map"
+    base_frame: "base_footprint"
+    settle_s: 1.0                  # delay after SUCCEEDED before opening the webcam
+    capture_timeout_s: 5.0         # includes discovery, camera startup and JPEG encoding
+    jpeg_quality: 92
+    room_match_m: 1.0              # expected_room hint = nearest marked room within this distance
+    upload_attempts: 3             # immediate retries (2 s, 4 s backoff)
+    upload_timeout_s: 10.0
+    retry_interval_s: 30.0         # outbox re-send period while the server is unreachable
+    outbox_dir: "~/.dynamuhsim/room_captures"
