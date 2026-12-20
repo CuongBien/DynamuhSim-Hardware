@@ -57,6 +57,24 @@ def pose(tf):
 
 DEPTH_TOPIC = "camera/camera/depth/image_rect_raw"
 HUMAN_TOPIC = "/perception/human_detections"
+FUSED_TOPIC = "/perception/fused_objects"
+
+
+def fused_points(msg):
+    """Extract confirmed/coasted fused people and moving dynamic obstacles in odom."""
+    if msg.header.frame_id != "odom":
+        raise ValueError("Expected fused objects in odom")
+    points = []
+    for obj in msg.objects:
+        # TRACKING_TENTATIVE=0; CLASS_PERSON=1; MOTION_DYNAMIC=2
+        if obj.tracking_state == 0:
+            continue
+        if obj.class_id != 1 and obj.motion_state != 2:
+            continue
+        p = obj.position
+        if all(map(math.isfinite, (p.x, p.y))):
+            points.append((float(p.x), float(p.y)))
+    return points
 
 
 def human_points(msg):
@@ -82,8 +100,8 @@ class SocialForecast(Node):
         self.predict = predict
         self.mode = self.declare_parameter("social_mode", "shadow").value
         self.source = self.declare_parameter("social_source", "yolo_rgbd").value
-        if self.source not in ("yolo_rgbd", "depth"):
-            raise ValueError("social_source must be yolo_rgbd or depth")
+        if self.source not in ("yolo_rgbd", "fused", "depth"):
+            raise ValueError("social_source must be yolo_rgbd, fused or depth")
         self.last_center = [0.0, 0.0]
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
@@ -101,6 +119,13 @@ class SocialForecast(Node):
 
             self.humans = self.create_subscription(
                 HumanDetectionArray, HUMAN_TOPIC, self.receive, 1
+            )
+            topic = self.humans.topic_name
+        elif self.source == "fused":
+            from dynamuhsim_perception_msgs.msg import FusedObjectArray
+
+            self.humans = self.create_subscription(
+                FusedObjectArray, FUSED_TOPIC, self.receive, 1
             )
             topic = self.humans.topic_name
         else:
@@ -128,7 +153,11 @@ class SocialForecast(Node):
         if not self.paths.get_subscription_count():
             return
         header = Header(stamp=self.get_clock().now().to_msg(), frame_id="odom")
-        waiting = "YOLO + aligned depth + odom TF" if self.source == "yolo_rgbd" else "depth + CameraInfo + odom TF"
+        waiting = (
+            "LiDAR + YOLO-RGBD EKF fusion + odom TF" if self.source == "fused"
+            else "YOLO + aligned depth + odom TF" if self.source == "yolo_rgbd"
+            else "depth + CameraInfo + odom TF"
+        )
         state = {
             "source": self.source,
             "base_xy": self.last_center, "tracks": [], "mode": self.mode,
@@ -191,7 +220,7 @@ class SocialForecast(Node):
     def receive(self, msg):
         now = self.now_ns()
         if (
-            (self.source == "yolo_rgbd" and msg.header.frame_id != "odom")
+            (self.source in ("yolo_rgbd", "fused") and msg.header.frame_id != "odom")
             or not msg.header.frame_id
             or msg.header.frame_id.startswith("/")
             or msg.header.stamp.sec < 0
@@ -200,13 +229,14 @@ class SocialForecast(Node):
             self.reject("Malformed observation frame or timestamp")
             return
         stamp = Time.from_msg(msg.header.stamp).nanoseconds
-        if stamp <= 0 or not 0 <= now - stamp <= MAX_AGE_NS:
-            self.reject("Expected fresh observations in the ROS clock (age 0..250 ms)")
+        max_age = 400_000_000 if self.source == "fused" else MAX_AGE_NS
+        if stamp <= 0 or not 0 <= now - stamp <= max_age:
+            self.reject("Expected fresh observations in the ROS clock")
             return
         if stamp <= self.last_stamp:
             self.reject("Duplicate or out-of-order observation timestamp")
             return
-        inputs = (self.humans,) if self.source == "yolo_rgbd" else (self.images, self.calibration)
+        inputs = (self.humans,) if self.source in ("yolo_rgbd", "fused") else (self.images, self.calibration)
         if any(self.count_publishers(sub.topic_name) > 1 for sub in inputs):
             self.reset_stream()
             self.reject("Multiple observation publishers. Run only one detector and camera driver.")
@@ -217,7 +247,8 @@ class SocialForecast(Node):
 
     def process(self):
         now = self.now_ns()
-        while self.pending and now - self.pending[0][0] > MAX_AGE_NS:
+        max_age = 400_000_000 if self.source == "fused" else MAX_AGE_NS
+        while self.pending and now - self.pending[0][0] > max_age:
             self.pending.popleft()
             self.reject("Observation expired. Check sensor streams and odom TF at image time.")
         if not self.pending or (self.source == "depth" and self.info is None):
@@ -250,6 +281,10 @@ class SocialForecast(Node):
                 p = base.transform.translation
                 center = np.array([p.x, p.y])
                 points = human_points(msg)
+            elif self.source == "fused":
+                p = base.transform.translation
+                center = np.array([p.x, p.y])
+                points = fused_points(msg)
             else:
                 from depth_geometry import read_depth
 
@@ -267,7 +302,8 @@ class SocialForecast(Node):
         header = Header(stamp=msg.header.stamp, frame_id="odom")
         grid = grid_message(header, origin, costs)
         age = self.get_clock().now().nanoseconds - stamp
-        if not 0 <= age <= MAX_AGE_NS:
+        max_age = 400_000_000 if self.source == "fused" else MAX_AGE_NS
+        if not 0 <= age <= max_age:
             self.reject("Forecast expired during computation")
             return
         self.grid.publish(grid)
@@ -295,6 +331,13 @@ class SocialForecast(Node):
                     "inference_ms": msg.inference_time_ms if math.isfinite(msg.inference_time_ms) else None,
                     "processing_ms": msg.processing_time_ms if math.isfinite(msg.processing_time_ms) else None,
                 }}
+            elif self.source == "fused":
+                heights = {}
+                sensors = {"fused": {
+                    "frame": msg.header.frame_id,
+                    "total_objects": len(msg.objects),
+                    "forecast_candidates": len(points),
+                }}
             else:
                 height = float(optical[0][2] - robot[2])
                 heights = {msg.header.frame_id: height}
@@ -310,7 +353,7 @@ class SocialForecast(Node):
                 "mode": self.mode,
                 "raster_backend": "cuda" if paths and self.predict.backend == "tensorrt" else "cpu",
                 "source": self.source,
-                "detector": "yolo26n" if self.source == "yolo_rgbd" else "geometry",
+                "detector": "lidar+yolo_fusion" if self.source == "fused" else "yolo26n" if self.source == "yolo_rgbd" else "geometry",
                 "field": "isotropic",
                 "frame": "odom",
                 "stamp": stamp * 1e-9,

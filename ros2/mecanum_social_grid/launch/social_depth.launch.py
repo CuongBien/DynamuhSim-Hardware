@@ -12,27 +12,58 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def detector(context):
-    if (LaunchConfiguration("social_source").perform(context) != "yolo_rgbd"
-            or LaunchConfiguration("social_start_yolo").perform(context) != "true"):
+    source = LaunchConfiguration("social_source").perform(context)
+    if source not in ("yolo_rgbd", "fused"):
         return []
-    engine = Path(LaunchConfiguration("yolo_engine_path").perform(context)).expanduser()
-    if not engine.is_file():
-        raise FileNotFoundError(f"Missing YOLO TensorRT engine {engine}. Set yolo_engine_path:=... or build it first.")
     share = Path(get_package_share_directory("dynamuhsim_perception"))
-    # Launch only the human detector. The E09 LiDAR tracker and second RViz
-    # from dynamic_perception.launch.py are not inputs to this pipeline.
-    return [Node(
-        package="dynamuhsim_perception", executable="human_detector_node",
-        name="human_detector_node", output="screen",
-        parameters=[
-            str(share / "config/dynamic_perception.yaml"),
-            {
-                "engine_path": str(engine),
-                "auto_enable_align_depth": False,
-                "use_sim_time": ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool),
-            },
-        ],
-    )]
+    params_file = str(share / "config/dynamic_perception.yaml")
+    use_sim_time = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
+    nodes = []
+    if LaunchConfiguration("social_start_yolo").perform(context) == "true":
+        engine = Path(LaunchConfiguration("yolo_engine_path").perform(context)).expanduser()
+        if not engine.is_file():
+            raise FileNotFoundError(
+                f"Missing YOLO TensorRT engine {engine}. Set yolo_engine_path:=... or build it first."
+            )
+        nodes.append(Node(
+            package="dynamuhsim_perception", executable="human_detector_node",
+            name="human_detector_node", output="screen",
+            parameters=[
+                params_file,
+                {
+                    "engine_path": str(engine),
+                    "auto_enable_align_depth": False,
+                    "use_sim_time": use_sim_time,
+                },
+            ],
+        ))
+    if source == "fused":
+        # E09.1/E09.4: 360-deg LiDAR static/dynamic tracker + semantic/geometric EKF fusion.
+        nodes.append(Node(
+            package="dynamuhsim_perception", executable="dynamic_perception_node",
+            name="dynamic_perception_node", output="screen",
+            parameters=[
+                params_file,
+                {
+                    "scan_topic": "/scan",
+                    "odom_frame": "odom",
+                    "base_frame": "base_footprint",
+                    "use_sim_time": use_sim_time,
+                },
+            ],
+        ))
+        nodes.append(Node(
+            package="dynamuhsim_perception", executable="sensor_fusion_node",
+            name="sensor_fusion_node", output="screen",
+            parameters=[
+                params_file,
+                {
+                    "odom_frame": "odom",
+                    "use_sim_time": use_sim_time,
+                },
+            ],
+        ))
+    return nodes
 
 
 def generate_launch_description():
@@ -42,7 +73,7 @@ def generate_launch_description():
     ])
     return LaunchDescription([
         DeclareLaunchArgument("social_mode", default_value="shadow", choices=["shadow", "mppi"]),
-        DeclareLaunchArgument("social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "depth"]),
+        DeclareLaunchArgument("social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"]),
         DeclareLaunchArgument("social_start_yolo", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("yolo_engine_path", default_value="~/.dynamuhsim/models/yolo26n_fp16.engine"),
         DeclareLaunchArgument("use_sim_time", default_value="false", choices=["true", "false"]),

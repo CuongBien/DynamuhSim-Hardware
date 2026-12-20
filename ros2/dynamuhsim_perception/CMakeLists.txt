@@ -1,11 +1,16 @@
 cmake_minimum_required(VERSION 3.18)
 project(dynamuhsim_perception)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(dynamuhsim_perception_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(message_filters REQUIRED)
@@ -35,6 +40,7 @@ add_library(${PROJECT_NAME}_core STATIC
   src/scan_processor.cpp
   src/object_detector.cpp
   src/object_tracker.cpp
+  src/sensor_fusion.cpp
 )
 target_compile_features(${PROJECT_NAME}_core PUBLIC cxx_std_17)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
@@ -57,6 +63,22 @@ ament_target_dependencies(dynamic_perception_node
   std_msgs
   tf2
   tf2_geometry_msgs
+  tf2_ros
+  visualization_msgs
+)
+
+add_executable(sensor_fusion_node
+  src/sensor_fusion_node.cpp
+)
+target_compile_features(sensor_fusion_node PRIVATE cxx_std_17)
+target_link_libraries(sensor_fusion_node ${PROJECT_NAME}_core)
+ament_target_dependencies(sensor_fusion_node
+  builtin_interfaces
+  dynamuhsim_perception_msgs
+  geometry_msgs
+  rclcpp
+  std_msgs
+  tf2
   tf2_ros
   visualization_msgs
 )
@@ -84,10 +106,16 @@ ament_target_dependencies(human_detector_node
   visualization_msgs
 )
 
+set(PERCEPTION_TARGETS
+  dynamic_perception_node
+  sensor_fusion_node
+  human_detector_node
+)
+
 install(TARGETS ${PROJECT_NAME}_core
   ARCHIVE DESTINATION lib
 )
-install(TARGETS dynamic_perception_node human_detector_node
+install(TARGETS ${PERCEPTION_TARGETS}
   DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
@@ -112,6 +140,7 @@ if(BUILD_TESTING)
     test/test_scan_processor.cpp
     test/test_object_detector.cpp
     test/test_object_tracker.cpp
+    test/test_sensor_fusion.cpp
   )
   if(TARGET test_dynamuhsim_perception)
     target_compile_features(test_dynamuhsim_perception PRIVATE cxx_std_17)

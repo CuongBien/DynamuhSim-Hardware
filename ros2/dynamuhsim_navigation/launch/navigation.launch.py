@@ -100,7 +100,7 @@ def _align_camera_depth(enable_visual_odom):
     return PythonExpression([
         "'true' if '", enable_visual_odom, "' == 'true' or ('",
         LaunchConfiguration("social_mode"), "' != 'off' and '",
-        LaunchConfiguration("social_source"), "' == 'yolo_rgbd') else 'false'",
+        LaunchConfiguration("social_source"), "' in ('yolo_rgbd', 'fused')) else 'false'",
     ])
 
 
@@ -504,8 +504,8 @@ def generate_launch_description():
             description="Social-STGCNN. Only mppi adds SocialGridCritic.",
         ),
         DeclareLaunchArgument(
-            "social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "depth"],
-            description="YOLO person + aligned depth, or unclassified raw depth geometry.",
+            "social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"],
+            description="YOLO person + aligned depth, E09.4 LiDAR+RGB-D semantic fusion (fused), or raw depth geometry.",
         ),
         DeclareLaunchArgument(
             "social_start_yolo", default_value="true", choices=["true", "false"],

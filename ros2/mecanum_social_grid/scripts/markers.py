@@ -44,6 +44,8 @@ def markers(header, state, radius):
     source = ""
     if state.get("source") == "yolo_rgbd":
         source = f"YOLO + aligned depth | 3D people: {state.get('detections', 0)}\n"
+    elif state.get("source") == "fused":
+        source = f"LiDAR + YOLO-RGBD EKF Fusion | active tracks: {state.get('detections', 0)}\n"
     elif state.get("source") == "depth":
         source = "Depth geometry | unclassified objects\n"
     caption = (

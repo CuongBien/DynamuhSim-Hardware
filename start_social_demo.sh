@@ -95,7 +95,7 @@ else
     fail "flat_floor_demo cần use_traversability_safety:=true để giữ kiểm tra mép sàn."
   fi
   social_source="${social_source:-yolo_rgbd}"
-  [[ "$social_source" == yolo_rgbd || "$social_source" == depth ]] || fail "social_source phải là yolo_rgbd hoặc depth."
+  [[ "$social_source" == yolo_rgbd || "$social_source" == fused || "$social_source" == depth ]] || fail "social_source phải là yolo_rgbd, fused hoặc depth."
   [[ -n "$social_mode" ]] || { if [[ "$navigate" == true ]]; then social_mode=mppi; else social_mode=shadow; fi; }
   [[ "$social_mode" == off || "$social_mode" == shadow || "$social_mode" == mppi ]] || fail "social_mode phải là off, shadow hoặc mppi."
   [[ -f "$map_yaml" ]] || fail "Không tìm thấy map: $map_yaml. Dùng map:=/đường/dẫn/map.yaml."

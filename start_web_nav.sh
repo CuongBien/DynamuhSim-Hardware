@@ -8,7 +8,7 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_mode:=off         Baseline navigation (default)
   social_mode:=shadow      Show AI predictions without feeding MPPI
   social_mode:=mppi        Feed AI predictions into MPPI for either drive mode
-  social_source:=yolo_rgbd YOLO + aligned depth (default), or depth for geometry only
+  social_source:=yolo_rgbd YOLO + aligned depth (default), fused (LiDAR+RGB-D EKF), or depth
   rviz:=true              Open prediction demo view when social is enabled
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
 USAGE
@@ -16,11 +16,14 @@ USAGE
 fi
 unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH
 source /opt/ros/jazzy/setup.bash
-source "$HOME/dynamuhsim_uros_agent_ws/install/local_setup.bash"
-source "$HOME/dynamuhsim_agent_ws/install/local_setup.bash"
-source "$HOME/ydlidar_ros2_ws/install/local_setup.bash"
-source "$HOME/sllidar_ros2_ws/install/local_setup.bash"
-source "$HOME/dynamuhsim_ros2_ws/install/local_setup.bash"
+for ws in dynamuhsim_uros_agent_ws dynamuhsim_agent_ws ydlidar_ros2_ws sllidar_ros2_ws; do
+  if [[ -f "$HOME/$ws/install/local_setup.bash" ]]; then
+    source "$HOME/$ws/install/local_setup.bash"
+  fi
+done
+ROBOT_WS="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_rooms_ws}"
+[[ -f "$ROBOT_WS/install/local_setup.bash" ]] || ROBOT_WS="$HOME/dynamuhsim_ros2_ws"
+source "$ROBOT_WS/install/local_setup.bash"
 
 DEFAULT_MAP="$HOME/maps/school_integrated_01.yaml"
 if [[ $# -ge 1 && "$1" != *":="* ]]; then
