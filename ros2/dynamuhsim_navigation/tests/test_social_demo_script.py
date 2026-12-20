@@ -92,6 +92,20 @@ def test_baseline_and_external_driver_options_are_forwarded(tmp_path):
     assert [arg for arg in cmd if arg.startswith("use_camera:=")][-1] == "use_camera:=false"
 
 
+def test_floor_supervisor_can_be_disabled_independently_of_depth(tmp_path):
+    map_yaml = tmp_path / "ktx.yaml"
+    map_yaml.touch()
+    args = ("--navigate", f"map:={map_yaml}")
+    cmd = command(invoke(*args, "use_traversability_safety:=false"))
+    assert [arg for arg in cmd if arg.startswith("use_traversability_safety:=")] == [
+        "use_traversability_safety:=false",
+    ]
+    assert "use_depth_costmap:=true" in cmd
+    assert "use_traversability_costmap:=true" in cmd
+    assert "use_camera:=true" in cmd
+    assert invoke(*args, "use_traversability_safety:=false", "flat_floor_demo:=true").returncode == 2
+
+
 def test_cpu_reference_requires_explicit_selection():
     assert "social_backend:=cpu" in command(invoke("--synthetic", "social_backend:=cpu"))
 

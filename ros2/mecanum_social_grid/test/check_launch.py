@@ -169,7 +169,7 @@ class LaunchTests(unittest.TestCase):
                 {
                     "enabled": True,
                     "topic": "/social/grid",
-                    "max_age": 0.25,
+                    "max_age": 0.60,
                     "cost_weight": 3.0,
                 },
             )
@@ -210,8 +210,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_flat_floor_demo_limits_both_drive_modes_and_keeps_sensor_chain(self):
         for strafe, limits, reverse, iterations in (
-            ("false", [.16, 0., .65], -.10, 2),
-            ("true", [.22, .15, .75], -.12, 1),
+            ("false", [.16, 0., .65], 0.0, 2),
+            ("true", [.22, .15, .75], 0.0, 1),
         ):
             _, cfg = runtime(flat_floor_demo="true", allow_strafe=strafe,
                              use_traversability_costmap="true", use_traversability_safety="true")
@@ -226,8 +226,8 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(controller["iteration_count"], iterations)
             self.assertEqual(controller["batch_size"], 400)
             self.assertEqual(controller["time_steps"], 35)
-            self.assertEqual(controller["PathAngleCritic"]["mode"], 1)
-            self.assertEqual(controller["PreferForwardCritic"]["cost_weight"], 1.0)
+            self.assertEqual(controller["PathAngleCritic"]["mode"], 0)
+            self.assertEqual(controller["PreferForwardCritic"]["cost_weight"], 8.0)
             self.assertEqual(monitor["observation_sources"], ["scan", "depth_points"])
             self.assertTrue(monitor["enable_stamped_cmd_vel"])
         with self.assertRaisesRegex(ValueError, "requires the local CommandOwner"):

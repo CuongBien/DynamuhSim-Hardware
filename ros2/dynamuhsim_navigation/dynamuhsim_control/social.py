@@ -28,5 +28,5 @@ def add_social_critic(params, weight):
         "enabled": True,
         "topic": "/social/grid",
         "cost_weight": weight,
-        "max_age": 0.25,
+        "max_age": 0.60,
     }

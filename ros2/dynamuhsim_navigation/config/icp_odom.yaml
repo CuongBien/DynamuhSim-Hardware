@@ -23,6 +23,7 @@ icp_odometry:
     Icp/MaxRotation: "0.78"
     Icp/CorrespondenceRatio: "0.1"
     Icp/Iterations: "30"
+    Odom/ResetCountdown: "1"
     Odom/ScanKeyFrameThr: "0.9"
     OdomF2M/ScanSubtractRadius: "0.05"
     OdomF2M/ScanMaxSize: "2000"

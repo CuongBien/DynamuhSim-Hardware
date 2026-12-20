@@ -7,6 +7,8 @@
 namespace Drivers {
 namespace {
 constexpr int expectedId = 0xEA;
+constexpr int bmi088GyroId = 0x0F;
+constexpr int bmi088AccId = 0x1E;
 
 struct IdentityRead {
   int pointerCode;
@@ -28,6 +30,45 @@ IdentityRead readIdentity(uint8_t address) {
   const int id = received == 1 && Wire.available() == 1 ? Wire.read() : -1;
   while (Wire.available()) Wire.read();
   return {pointer, received, id};
+}
+
+bool bmiWriteReg(uint8_t addr, uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(addr);
+  if (Wire.write(reg) != 1 || Wire.write(val) != 1) {
+    Wire.endTransmission(true);
+    return false;
+  }
+  return Wire.endTransmission(true) == 0;
+}
+
+int bmiReadBytes(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len) {
+  Wire.beginTransmission(addr);
+  if (Wire.write(reg) != 1) {
+    Wire.endTransmission(true);
+    return 1;
+  }
+  const int tx = Wire.endTransmission(false);
+  if (tx != 0) return tx;
+  const size_t got = Wire.requestFrom(addr, len, true);
+  if (got != len) {
+    while (Wire.available()) Wire.read();
+    return -2;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    if (!Wire.available()) return -3;
+    buf[i] = uint8_t(Wire.read());
+  }
+  return 0;
+}
+
+uint8_t probeBmi088Accel() {
+  for (uint8_t addr : {uint8_t(0x18), uint8_t(0x19)}) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() != 0) continue;
+    const auto res = readIdentity(addr);
+    if (res.pointerCode == 0 && res.id == bmi088AccId) return addr;
+  }
+  return 0;
 }
 }  // namespace
 
@@ -140,15 +181,37 @@ bool ImuDriver::startSixAxis() {
          configureFilter();
 }
 
+bool ImuDriver::configureBmi088() {
+  const auto gid = readIdentity(imuAddress);
+  const auto aid = readIdentity(bmiAccAddress);
+  if (gid.pointerCode != 0 || gid.id != bmi088GyroId) return false;
+  if (aid.pointerCode != 0 || aid.id != bmi088AccId) return false;
+  // Bosch BMI088 accel power-on sequence: active mode -> accel enable -> wait >= 50 ms.
+  if (!bmiWriteReg(bmiAccAddress, 0x7C, 0x00)) return false;  // ACC_PWR_CONF: active
+  delay(5);
+  if (!bmiWriteReg(bmiAccAddress, 0x7D, 0x04)) return false;  // ACC_PWR_CTRL: accel on
+  delay(50);
+  if (!bmiWriteReg(bmiAccAddress, 0x40, 0x98)) return false;  // ACC_CONF: OSR2 @ 100 Hz (~23 Hz BW)
+  if (!bmiWriteReg(bmiAccAddress, 0x41, 0x00)) return false;  // ACC_RANGE: +/-3g
+  // Gyroscope: +/-500 deg/s, 100 Hz ODR / 32 Hz BW, normal mode.
+  if (!bmiWriteReg(imuAddress, 0x0F, 0x02)) return false;     // GYRO_RANGE: +/-500 dps
+  if (!bmiWriteReg(imuAddress, 0x10, 0x07)) return false;     // GYRO_BANDWIDTH: 100 Hz / 32 Hz
+  if (!bmiWriteReg(imuAddress, 0x11, 0x00)) return false;     // GYRO_LPM1: normal
+  uint8_t accPwr = 0, gyroRange = 0;
+  if (bmiReadBytes(bmiAccAddress, 0x7D, &accPwr, 1) != 0 || accPwr != 0x04) return false;
+  if (bmiReadBytes(imuAddress, 0x0F, &gyroRange, 1) != 0 || gyroRange != 0x02) return false;
+  return true;
+}
+
 void ImuDriver::probeImu() {
   lastProbe = millis();
   const bool logErrors = !errorLogged || uint32_t(millis() - lastErrorLog) >= Config::IMU_ERROR_LOG_MS;
   if (logErrors) { errorLogged = true; lastErrorLog = millis(); }
   imuInitialized = sampleValid = magValid = magAvailable = false;
   settling = false;
-  identityKnown = failurePending = false;
+  identityKnown = failurePending = isBmi088 = false;
   readStatus = "INITIALIZING";
-  imuAddress = 0;
+  imuAddress = bmiAccAddress = 0;
   const char *probeFailure = "PROBE_NACK_ADDR";
   const char *identityFailure = nullptr;
   for (uint8_t address : {0x68, 0x69}) {
@@ -178,21 +241,55 @@ void ImuDriver::probeImu() {
       if (!tryDirect) continue;
       const auto direct = readIdentity(address);
       startup.directIds[index] = direct.id < 0 ? -2 : direct.id;
-      if (direct.id != expectedId) continue;
+      if (direct.id != expectedId && direct.id != bmi088GyroId) continue;
     }
-    // Confirm a real WHO_AM_I before allowing library initialization/reset.
-    // Raw bank access ends here; begin invalidates the library's bank cache.
+    // Confirm a real WHO_AM_I / CHIP_ID before allowing library initialization/reset.
     Wire.beginTransmission(address);
     const bool queued = Wire.write(uint8_t(0x7F)) == 1 && Wire.write(uint8_t(0)) == 1;
     const auto bankStatus = Wire.endTransmission(true);
     startup.bankCodes[index] = queued ? bankStatus : 1;
-    if (startup.bankCodes[index] != 0) { identityFailure = "BANK0_TX_ERR"; continue; }
-    const auto result = readIdentity(address);
+    IdentityRead result{-1, -1, -1};
+    if (startup.bankCodes[index] != 0) {
+      // BMI088 gyro may NACK writes to ICM-20948's bank register 0x7F (code 3).
+      if (startup.bankCodes[index] == 3) {
+        result = readIdentity(address);
+        if (result.pointerCode != 0 || result.id != bmi088GyroId) {
+          identityFailure = "BANK0_TX_ERR";
+          continue;
+        }
+      } else {
+        identityFailure = "BANK0_TX_ERR";
+        continue;
+      }
+    } else {
+      result = readIdentity(address);
+    }
     startup.pointerCodes[index] = result.pointerCode;
     startup.receivedBytes[index] = result.received;
     if (result.pointerCode != 0) { identityFailure = "WHOAMI_TX_ERR"; continue; }
     if (result.id < 0) { identityFailure = "WHOAMI_RX_ERR"; continue; }
     startup.identities[index] = result.id;
+    if (result.id == bmi088GyroId) {
+      const uint8_t accAddr = probeBmi088Accel();
+      if (accAddr == 0) {
+        identityFailure = "BMI088_NO_ACC";
+        if (logErrors) Serial.printf("[IMU][WARN] BMI088 gyro at 0x%02X but accel 0x18/0x19 missing\n", address);
+        continue;
+      }
+      isBmi088 = true;
+      imuAddress = address;
+      bmiAccAddress = accAddr;
+      identityKnown = true;
+      bmiWriteReg(imuAddress, 0x14, 0xB6);     // GYRO_SOFTRESET
+      bmiWriteReg(bmiAccAddress, 0x7E, 0xB6);  // ACC_SOFTRESET
+      readCode = 0;
+      startup.beginCode = 0;
+      if (logErrors) Serial.printf("[IMU][INFO] BMI088 detected gyro=0x%02X accel=0x%02X; settling 60 ms\n",
+                                  imuAddress, bmiAccAddress);
+      settling = true;
+      settledFrom = millis();
+      return;
+    }
     if (result.id != expectedId) {
       identityFailure = "WHOAMI_BAD_ID";
       if (logErrors) Serial.printf("[IMU][WARN] addr=0x%02X invalid WHO_AM_I=%d\n", address, result.id);
@@ -214,7 +311,49 @@ void ImuDriver::probeImu() {
   if (!startup.firstFailure) startup.firstFailure = readStatus;
   readError = true;
   readCode = int(ICM_20948_Stat_Err); // No valid identity; not a measured Wire error.
-  if (logErrors) Serial.println("[IMU][ERROR] ICM-20948 unavailable; retry every 2 s, error log every 10 s");
+  if (logErrors) Serial.println("[IMU][ERROR] IMU (BMI088/ICM-20948) unavailable; retry every 2 s, error log every 10 s");
+}
+
+void ImuDriver::updateBmi088(uint32_t now) {
+  if (hasSample && uint32_t(now - lastSample) < 10U) return;  // 100 Hz ODR ceiling
+  uint8_t abuf[6] = {}, gbuf[6] = {};
+  const int aCode = bmiReadBytes(bmiAccAddress, 0x12, abuf, sizeof(abuf));
+  if (aCode != 0) { readFailure("bmi_acc", aCode); return; }
+  const int gCode = bmiReadBytes(imuAddress, 0x02, gbuf, sizeof(gbuf));
+  if (gCode != 0) { readFailure("bmi_gyr", gCode); return; }
+  auto le16 = [](const uint8_t *p) -> int16_t {
+    return static_cast<int16_t>(uint16_t(p[0]) | (uint16_t(p[1]) << 8));
+  };
+  constexpr float BMI_ACC_3G_TO_MS2 = 3.0f * 9.80665f / 32768.0f;
+  constexpr float BMI_GYR_500_TO_DPS = 500.0f / 32768.0f;
+  const std::array<float, 6> next = {
+      le16(abuf + 0) * BMI_ACC_3G_TO_MS2,
+      le16(abuf + 2) * BMI_ACC_3G_TO_MS2,
+      le16(abuf + 4) * BMI_ACC_3G_TO_MS2,
+      le16(gbuf + 0) * BMI_GYR_500_TO_DPS,
+      le16(gbuf + 2) * BMI_GYR_500_TO_DPS,
+      le16(gbuf + 4) * BMI_GYR_500_TO_DPS,
+  };
+  for (float axis : next) {
+    if (!std::isfinite(axis)) {
+      readFailure("axes", -1);
+      readStatus = "INVALID_SAMPLE";
+      return;
+    }
+  }
+  const float accNormSq = next[0] * next[0] + next[1] * next[1] + next[2] * next[2];
+  if (accNormSq < 0.25f) {
+    readFailure("bmi_acc_zero", -4);
+    return;
+  }
+  for (size_t i = 0; i < next.size(); ++i) readings[i] = next[i];
+  lastSample = now;
+  if (!hasSample) startup.firstSampleMs = lastSample;
+  ++sampleSeq;
+  readStatus = "OK";
+  readCode = 0;
+  failurePending = readError = false;
+  sampleValid = hasSample = true;
 }
 
 void ImuDriver::update() {
@@ -224,6 +363,27 @@ void ImuDriver::update() {
   ++updates;
   logDiagnostics(); // Previous read result; bounded to once per 2 s, loop owns Serial.
   if (settling) {
+    if (isBmi088) {
+      if (uint32_t(millis() - settledFrom) < 60U) return;
+      settling = false;
+      imuInitialized = configureBmi088();
+      identityKnown = imuInitialized;
+      magAvailable = false;
+      readStatus = imuInitialized ? "WAITING_SAMPLE" : "SETTLE_CFG_FAIL";
+      readCode = imuInitialized ? 0 : -1;
+      startup.settleCode = readCode;
+      readError = !imuInitialized;
+      lastProbe = millis();
+      if (imuInitialized) {
+        initializedAt = millis();
+        Serial.printf("[IMU][INFO] BMI088 ready gyro=0x%02X accel=0x%02X (±3g, ±500dps, 100Hz)\n",
+                      imuAddress, bmiAccAddress);
+      } else {
+        if (!startup.firstFailure) startup.firstFailure = readStatus;
+        busReady = false;
+      }
+      return;
+    }
     if (uint32_t(millis() - settledFrom) < 250) return;
     settling = false;
     const uint8_t identity = imu.getWhoAmI();
@@ -258,6 +418,10 @@ void ImuDriver::update() {
       if (busReady) probeImu();
       else lastProbe = millis();
     }
+    return;
+  }
+  if (isBmi088) {
+    updateBmi088(now);
     return;
   }
   // SparkFun NoData means either DRDY=0 or a short I2C transaction. Read the

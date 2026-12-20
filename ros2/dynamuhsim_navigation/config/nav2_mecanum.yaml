@@ -93,6 +93,7 @@ controller_server:
 
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
+      open_loop: true
       time_steps: 35
       model_dt: 0.05
       batch_size: 400
@@ -100,22 +101,22 @@ controller_server:
       ax_min: -2.5
       ay_max: 1.5
       ay_min: -1.5
-      az_max: 4.0
-      vx_std: 0.22
+      az_max: 3.5
+      vx_std: 0.20
       vy_std: 0.12
       wz_std: 0.45
-      vx_max: 0.28
-      vx_min: -0.18
+      vx_max: 0.42
+      vx_min: 0.0
       vy_max: 0.2
-      wz_max: 1.0
+      wz_max: 1.6
       iteration_count: 2
       prune_distance: 1.5
       transform_tolerance: 0.2
-      temperature: 0.3
+      temperature: 0.30
       gamma: 0.015
       motion_model: "Omni"
       visualize: true
-      regenerate_noises: true
+      regenerate_noises: false
       TrajectoryVisualizer:
         trajectory_step: 5
         time_step: 3
@@ -135,12 +136,12 @@ controller_server:
       GoalAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.0
+        cost_weight: 2.5
         threshold_to_consider: 0.5
       PreferForwardCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
+        cost_weight: 8.0
         threshold_to_consider: 0.5
       CostCritic:
         enabled: true
@@ -155,25 +156,25 @@ controller_server:
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
+        cost_weight: 10.0
         max_path_occupancy_ratio: 0.05
         trajectory_point_step: 4
         threshold_to_consider: 0.5
-        offset_from_furthest: 20
+        offset_from_furthest: 15
         use_path_orientations: false
       PathFollowCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 16.0
-        offset_from_furthest: 35
+        cost_weight: 12.0
+        offset_from_furthest: 15
         threshold_to_consider: 1.0
       PathAngleCritic:
         enabled: true
         cost_power: 1
         cost_weight: 3.0
-        offset_from_furthest: 15
+        offset_from_furthest: 10
         threshold_to_consider: 0.5
-        max_angle_to_furthest: 0.78
+        max_angle_to_furthest: 0.85
         mode: 0
 
 local_costmap:
@@ -328,10 +329,10 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     # Match MPPI's Omni lateral envelope; zero here discards strafe commands.
-    max_velocity: [0.28, 0.20, 1.0]
-    min_velocity: [-0.18, -0.20, -1.0]
-    max_accel: [1.5, 1.5, 2.0]
-    max_decel: [-1.5, -1.5, -2.0]
+    max_velocity: [0.42, 0.20, 1.6]
+    min_velocity: [0.0, -0.20, -1.6]
+    max_accel: [1.8, 1.5, 2.5]
+    max_decel: [-1.8, -1.5, -2.5]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]

@@ -23,6 +23,8 @@ Options:
   scenario:=crossing|turning|standing           Kịch bản --synthetic
   rviz:=true|false                             Mặc định true
   flat_floor_demo:=true|false                  Demo chậm trên sàn phẳng đã kiểm tra (mặc định false)
+  use_traversability_safety:=true|false        Kiểm tra mặt sàn trước lệnh motor (mặc định true)
+                                              false vẫn giữ LiDAR + depth Collision Monitor cho Nav2
   camera_height_m:=0.21                        Cao độ tâm camera từ sàn, đơn vị mét
   camera_pitch_deg:=<góc đo được>               Độ, dương khi camera cúi xuống
   --dry-run                                   In lệnh, không source ROS/chạy node
@@ -46,6 +48,7 @@ social_backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
 scenario=crossing
 rviz=true
 flat_floor_demo=false
+traversability_safety=true
 navigate=false
 synthetic=false
 dry_run=false
@@ -65,6 +68,7 @@ for arg in "$@"; do
     scenario:=*) scenario="${arg#*:=}" ;;
     rviz:=*) rviz="${arg#*:=}" ;;
     flat_floor_demo:=*) flat_floor_demo="${arg#*:=}" ;;
+    use_traversability_safety:=*) traversability_safety="${arg#*:=}" ;;
     external_command_owner:=*|enable_motor_output:=*|auto_authorize_nav:=*|allow_strafe:=*|nav2_params_file:=*)
       fail "Dùng --navigate để bật motor và drive_mode để chọn truyền động; demo giữ CommandOwner và cấu hình Nav2 của dự án." ;;
     *:=*) extra_args+=("$arg") ;;
@@ -74,6 +78,7 @@ done
 [[ "$drive_mode" == diff_drive || "$drive_mode" == mecanum ]] || fail "drive_mode phải là diff_drive hoặc mecanum."
 [[ "$rviz" == true || "$rviz" == false ]] || fail "rviz phải là true hoặc false."
 [[ "$flat_floor_demo" == true || "$flat_floor_demo" == false ]] || fail "flat_floor_demo phải là true hoặc false."
+[[ "$traversability_safety" == true || "$traversability_safety" == false ]] || fail "use_traversability_safety phải là true hoặc false."
 [[ "$social_backend" == tensorrt || "$social_backend" == cpu ]] || fail "social_backend phải là tensorrt hoặc cpu."
 [[ "$scenario" == crossing || "$scenario" == turning || "$scenario" == standing ]] || fail "scenario phải là crossing, turning hoặc standing."
 
@@ -81,10 +86,14 @@ command=(ros2 launch)
 if [[ "$synthetic" == true ]]; then
   [[ "$navigate" == false ]] || fail "--synthetic không dùng cùng --navigate."
   [[ "$flat_floor_demo" == false ]] || fail "flat_floor_demo chỉ dùng với camera thật."
+  [[ "$traversability_safety" == true ]] || fail "use_traversability_safety chỉ dùng với camera thật."
   [[ -z "$social_mode" && -z "$social_source" && ${#extra_args[@]} -eq 0 ]] || fail "--synthetic chỉ dùng scenario và rviz; không nhận tham số navigation."
   command+=(mecanum_social_grid social_demo.launch.py "scenario:=$scenario" "rviz:=$rviz" "social_backend:=$social_backend")
   echo "DEMO TỔNG HỢP: tracker + ONNX thật; chỉ /demo/social/*; không camera/Nav2/motor."
 else
+  if [[ "$flat_floor_demo" == true && "$traversability_safety" == false ]]; then
+    fail "flat_floor_demo cần use_traversability_safety:=true để giữ kiểm tra mép sàn."
+  fi
   social_source="${social_source:-yolo_rgbd}"
   [[ "$social_source" == yolo_rgbd || "$social_source" == depth ]] || fail "social_source phải là yolo_rgbd hoặc depth."
   [[ -n "$social_mode" ]] || { if [[ "$navigate" == true ]]; then social_mode=mppi; else social_mode=shadow; fi; }
@@ -98,7 +107,7 @@ else
   command+=(dynamuhsim_navigation navigation.launch.py
     odom_source:=wheel_ekf use_agent:=true use_lidar:=true "use_camera:=$camera"
     use_depth_costmap:=true use_traversability_costmap:=true
-    use_traversability_safety:=true traversability_strict:=true use_visual_odom:=false
+    "use_traversability_safety:=$traversability_safety" traversability_strict:=true use_visual_odom:=false
     "${extra_args[@]}"
     "map:=$map_yaml" "drive_mode:=$drive_mode"
     "social_source:=$social_source" "social_mode:=$social_mode" "social_backend:=$social_backend" "rviz:=$rviz" external_command_owner:=false
@@ -112,7 +121,9 @@ else
   echo "DEMO | map: $map_yaml | drive: $drive_mode | social: $social_mode"
   if [[ "$social_mode" != off ]]; then echo "Nguồn dự báo: $social_source"; fi
   echo "Keepout: ${keepout_yaml:-không có mask đi kèm map}"
-  if [[ "$flat_floor_demo" == true ]]; then
+  if [[ "$traversability_safety" == false ]]; then
+    echo "Kiểm tra mặt sàn trước motor đã tắt; Nav2 vẫn qua Collision Monitor dùng LiDAR và depth."
+  elif [[ "$flat_floor_demo" == true ]]; then
     echo "DEMO SÀN PHẲNG: Nav2 chạy chậm trong vùng sàn đã kiểm tra; LiDAR, depth, mép nguy hiểm và Collision Monitor vẫn bật."
   else
     echo "Bảo vệ depth + mặt sàn bật; hướng chưa quan sát hoặc cảm biến lỗi sẽ chặn chuyển động."

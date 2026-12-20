@@ -340,6 +340,17 @@ MPPI có thể chọn đi lùi theo đường đi và vẫn ưu tiên nhẹ
 thấp nằm sẵn sát bánh xe trong vùng mù. Kiểm tra khoảng trống phía sau
 trước khi thử lùi vì D435i hướng về phía trước.
 
+Nếu log lặp `GROUND_UNKNOWN` rồi `Failed to make progress`, dùng cấu hình
+`flat_floor_demo:=true` cho lần chạy tiếp theo trên đoạn sàn đã kiểm tra.
+Chế độ này tính một đoạn dịch chuyển 12 cm là tiến triển với cấu hình Nav2
+mặc định. Nav2 vẫn báo lỗi nếu xe không tiến triển trong 12 giây.
+
+Để thử riêng lớp tránh vật cản của Nav2, dừng phiên cũ rồi thay
+`flat_floor_demo:=true` bằng `use_traversability_safety:=false` trong lệnh chạy.
+Nav2 vẫn qua Collision Monitor dùng `/scan` và `/camera/obstacles_cloud` và
+vẫn giữ depth costmap. Chế độ này bỏ kiểm tra mặt sàn ngay trước lệnh motor,
+nên chỉ thử trên đoạn sàn phẳng đã kiểm tra, cách xa bậc và mép sàn.
+
 Đối chứng AI trên cùng kiểu truyền động bằng cách khởi động lại với
 `--navigate social_mode:=off`, hoặc `--navigate social_mode:=shadow` để giữ
 tải AI nhưng không đưa chi phí social vào MPPI. Khi `off`, RViz dùng giao diện

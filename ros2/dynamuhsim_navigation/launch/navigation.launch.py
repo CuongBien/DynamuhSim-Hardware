@@ -299,7 +299,13 @@ def generate_launch_description():
         "odom_source",
         default_value="lidar",
         choices=["lidar", "wheel_ekf", "adaptive"],
-        description="Odometry source. wheel_ekf runs D1 in shadow; adaptive opts in to D1 authority.",
+        description="Odometry source. wheel_ekf disables D1 shadow by default (set adaptive_odom_shadow:=true to enable); adaptive opts in to D1 authority.",
+    )
+    adaptive_odom_shadow_arg = DeclareLaunchArgument(
+        "adaptive_odom_shadow",
+        default_value="false",
+        choices=["true", "false"],
+        description="Run D1 adaptive odometry and supervisor in shadow alongside wheel_ekf.",
     )
     use_agent_arg = DeclareLaunchArgument("use_agent", default_value="true")
     use_lidar_arg = DeclareLaunchArgument(
@@ -362,7 +368,8 @@ def generate_launch_description():
 
     use_wheel_ekf = PythonExpression(["'", LaunchConfiguration("odom_source"), "' in ('wheel_ekf', 'adaptive')"])
     adaptive_mode = PythonExpression([
-        "'active' if '", LaunchConfiguration("odom_source"), "' == 'adaptive' else 'shadow'"
+        "'active' if '", LaunchConfiguration("odom_source"), "' == 'adaptive' else ("
+        "'shadow' if '", LaunchConfiguration("adaptive_odom_shadow"), "'.lower() == 'true' else 'off')"
     ])
     use_lidar_odom = PythonExpression(["'", LaunchConfiguration("odom_source"), "' == 'lidar'"])
     enable_visual_odom = PythonExpression([
@@ -518,6 +525,7 @@ def generate_launch_description():
         rooms_file_arg,
         *goal_snapshot_args,
         odom_source_arg,
+        adaptive_odom_shadow_arg,
         use_agent_arg,
         use_lidar_arg,
         use_camera_arg,

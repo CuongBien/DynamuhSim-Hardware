@@ -27,7 +27,13 @@ def apply_strafe_policy(config, allow_strafe):
 
 def apply_flat_floor_limits(config):
     """Limit the supervised demo before the terrain and collision checks."""
-    controller = config["controller_server"]["ros__parameters"]["FollowPath"]
+    controller_params = config["controller_server"]["ros__parameters"]
+    controller = controller_params["FollowPath"]
+    # CAUTION deliberately reduces the speed near the blind area. Count smaller
+    # real advances as progress while keeping the deadline for a stopped robot.
+    progress = controller_params.get("progress_checker", {})
+    if "required_movement_radius" in progress:
+        progress["required_movement_radius"] = min(progress["required_movement_radius"], 0.12)
     if controller["motion_model"] == "Omni":
         controller["vx_max"] = min(controller["vx_max"], 0.22)
         controller["vx_min"] = max(controller["vx_min"], -0.12)

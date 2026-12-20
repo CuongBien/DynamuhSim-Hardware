@@ -38,10 +38,10 @@ camera:
   yaw: 0.0
 
 imu:
-  # Uncalibrated / unverified parameters preserved from baseline.
+  # ICM-20948 mounted on level 2 (+8 cm above previous level 1 height), original orientation.
   x: 0.005
   y: 0.000
-  z_from_floor: 0.060
+  z_from_floor: 0.140
   roll: 0.0
   pitch: 0.0
   yaw: 0.0

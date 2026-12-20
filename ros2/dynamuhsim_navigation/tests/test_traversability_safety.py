@@ -107,6 +107,17 @@ def test_visible_floor_ahead_never_certifies_unseen_space_around_robot(motion):
     assert policy().evaluate(ZERO, (POSE, motion), composed, (flat,)) == ("GROUND_UNKNOWN", ZERO)
 
 
+def test_flat_floor_start_allows_slow_motion_but_stops_for_observed_hazard():
+    supervisor = TraversabilityPolicy(FOOTPRINT, .8, strict=False, caution_scale=.65)
+    motion = (.12, 0., 0.)
+    flat = _d435i_like_grid()
+    state, limited = supervisor.evaluate(motion, (POSE, ZERO), flat)
+    assert state == "CAUTION"
+    assert limited == pytest.approx((.078, 0., 0.))
+    hazard = _d435i_like_grid(hazards=((.20, 0.),))
+    assert supervisor.evaluate(motion, (POSE, ZERO), flat, (hazard,)) == ("EDGE_DETECTED", ZERO)
+
+
 def test_ground_memory_uses_only_observed_floor_and_expires_it():
     mem = GroundMemory()
     observed = map_grid()

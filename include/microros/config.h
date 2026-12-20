@@ -53,10 +53,10 @@ inline constexpr EncoderCalibration ENCODER{
 struct PidConfig {
   bool enabled = true;
   uint32_t periodMs = 20;            // 50 Hz PID update inside 5 ms motorTask
-  double kp = 7.0;                   // Proportional gain: PWM per (rad/s) error
-  double ki = 35.0;                  // Integral gain: PWM per rad accumulated error
+  double kp = 10.0;                  // Proportional gain: PWM per (rad/s) error
+  double ki = 45.0;                  // Integral gain: PWM per rad accumulated error
   double kff = 7.0;                  // Slope feedforward gain: PWM per target (rad/s)
-  double coulombFfPwm = 55.0;        // Loaded kinetic friction offset FF when |target| > 0
+  double coulombFfPwm = 80.0;        // Loaded friction offset FF to break ~95 PWM stiction quickly
   double velAlpha = 0.45;            // EMA smoothing factor on measured velocity (0..1]
   double maxWheelRadPerSec = 29.3;   // Target clamp (~280 RPM)
   double maxIntegralOutput = 180.0;  // Anti-windup clamp on integral PWM contribution
