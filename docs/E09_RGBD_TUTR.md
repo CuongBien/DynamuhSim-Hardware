@@ -49,6 +49,30 @@ thi. Mô phỏng vòng kín với `controller_server` và `velocity_smoother` th
 
 Muốn đi ngang, dùng nhánh `feat/e09-mecanum-strafe-rgbd-tutr` (Omni + smoother Y mở).
 
+### Ma sát tĩnh: khi nào xe có thể đứng yên
+
+Lệnh Nav2 đã qua Collision Monitor (`nav_collision_checked: true`, mặc định với
+owner cục bộ của `navigation.launch.py`) **không** được nâng tốc. Từ trạng thái đứng
+yên, MPPI chỉ tăng `wz` mỗi chu kỳ `az_max × 0,05 = 0,2 rad/s`, dưới ngưỡng quay
+`0,55` của `control_owner.yaml`. Mô phỏng vòng kín, goal ngang 0,8 m (phải quay trước):
+
+| Mô hình bánh | Owner | Kết quả |
+|---|---|---|
+| Lệnh dưới ngưỡng không bao giờ quay (open-loop, không PID) | cục bộ | **đứng yên, ABORTED 12 s** |
+| Như trên | Website (`_shape_command`) | Đạt, 4,15 s |
+| PID tích phân bứt ma sát sau 0,8 s | cục bộ | Đạt, 5,6 s |
+
+Firmware có PID vòng kín (`coulombFfPwm 55`, `ki 35`, chống bão hòa 180 PWM) nên
+xe chỉ kẹt hẳn khi chạy open-loop. Kiểm tra trước khi chạy tự động:
+
+```bash
+ros2 topic echo /dynamuhsim/diagnostics --once | grep -A1 calibration
+# cần: verified_pid_closed_loop  (verified_open_loop = PID tắt)
+```
+
+Gia tốc MPPI (`ax ±2,5`, `az ±4,0`) cao hơn smoother (`±1,5`, `±2,0`). Lệch này
+không gây đứng xe, chỉ khiến xe chậm hơn quỹ đạo MPPI tính.
+
 ## 1. Cài đặt trên Jetson
 
 Dừng phiên navigation cũ. Trong thư mục repo:
