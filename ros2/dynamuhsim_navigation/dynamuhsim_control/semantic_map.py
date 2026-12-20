@@ -6,11 +6,6 @@ The rooms file is independent from the occupancy map and the keepout mask:
     frame_id: map
     rooms:
       "101": {x: 2.35, y: 1.25, yaw: 1.57}
-    proposed:                      # optional, written by room OCR (E11)
-      "E2.104": {x: 4.1, y: 0.9, yaw: 1.57, sign_x: 4.1, sign_y: 1.7, votes: 4.0, ...}
-
-Only `rooms` are navigation goals. `proposed` entries wait for an operator
-to confirm them (they then move to `rooms`) or reject them.
 
 This module has no ROS dependency so it can be unit tested and reused by the
 launch files, the marker node and the CLI tools.
@@ -89,30 +84,12 @@ def map_name_for_rooms(rooms_file: str) -> str:
     return ""
 
 
-@dataclass
-class Proposal:
-    pose: RoomPose
-    info: dict          # sign_x, sign_y, votes, goal_status, last_seen, ... (plain scalars)
-
-    def as_dict(self) -> dict:
-        data = self.pose.as_dict()
-        for key, value in self.info.items():
-            data[key] = round(value, 4) if isinstance(value, float) else value
-        return data
-
-
-def _sort_key(name):
-    return (0, int(name), name) if name.isdigit() else (1, 0, name)
-
-
 class SemanticMap:
     def __init__(self, map_name: str = "", frame_id: str = "map",
-                 rooms: Optional[Dict[str, RoomPose]] = None,
-                 proposed: Optional[Dict[str, Proposal]] = None):
+                 rooms: Optional[Dict[str, RoomPose]] = None):
         self.map_name = map_name
         self.frame_id = frame_id
         self.rooms: Dict[str, RoomPose] = dict(rooms or {})
-        self.proposed: Dict[str, Proposal] = dict(proposed or {})
 
     # ------------------------------------------------------------------ edit
     def set_room(self, name, x: float, y: float, yaw: float) -> str:
@@ -143,46 +120,17 @@ class SemanticMap:
         return self.rooms[name]
 
     def sorted_names(self):
-        return sorted(self.rooms, key=_sort_key)
-
-    # ------------------------------------------------------------ proposals
-    def propose(self, name, x: float, y: float, yaw: float, **info) -> str:
-        name = validate_room_name(name)
-        pose = RoomPose(_finite(x, "x", name), _finite(y, "y", name),
-                        normalize_yaw(_finite(yaw, "yaw", name)))
-        clean = {}
-        for key, value in info.items():
-            if isinstance(value, (bool, int, str)) or value is None:
-                clean[key] = value
-            elif isinstance(value, float) and math.isfinite(value):
-                clean[key] = value
-        self.proposed[name] = Proposal(pose, clean)
-        return name
-
-    def confirm_proposal(self, name) -> str:
-        name = str(name).strip()
-        if name not in self.proposed:
-            raise KeyError(f"No proposed room '{name}'")
-        pose = self.proposed.pop(name).pose
-        self.rooms[name] = pose
-        return name
-
-    def reject_proposal(self, name) -> bool:
-        return self.proposed.pop(str(name).strip(), None) is not None
-
-    def sorted_proposals(self):
-        return sorted(self.proposed, key=_sort_key)
+        def key(name):
+            return (0, int(name), name) if name.isdigit() else (1, 0, name)
+        return sorted(self.rooms, key=key)
 
     # ------------------------------------------------------------ serialise
     def to_dict(self) -> dict:
-        data = {
+        return {
             "map": self.map_name,
             "frame_id": self.frame_id,
             "rooms": {name: self.rooms[name].as_dict() for name in self.sorted_names()},
         }
-        if self.proposed:
-            data["proposed"] = {n: self.proposed[n].as_dict() for n in self.sorted_proposals()}
-        return data
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False)
@@ -202,14 +150,6 @@ class SemanticMap:
             if not isinstance(pose, dict):
                 raise ValueError(f"Room '{name}' must be a mapping with x, y, yaw")
             semantic.set_room(name, pose.get("x"), pose.get("y"), pose.get("yaw", 0.0))
-        proposed = data.get("proposed") or {}
-        if not isinstance(proposed, dict):
-            raise ValueError("'proposed' must be a mapping of room name -> {x, y, yaw, ...}")
-        for name, entry in proposed.items():
-            if not isinstance(entry, dict):
-                raise ValueError(f"Proposed room '{name}' must be a mapping")
-            extra = {k: v for k, v in entry.items() if k not in ("x", "y", "yaw")}
-            semantic.propose(name, entry.get("x"), entry.get("y"), entry.get("yaw", 0.0), **extra)
         return semantic
 
     @classmethod
@@ -254,11 +194,8 @@ def validate_rooms_file(path: str, map_yaml: str = ""):
     if semantic.frame_id != "map":
         raise ValueError(f"Rooms file frame_id must be 'map', got '{semantic.frame_id}'")
     warnings = []
-    if not semantic.rooms and not semantic.proposed:
+    if not semantic.rooms:
         warnings.append(f"Rooms file {file} contains no rooms")
-    if semantic.proposed:
-        warnings.append(f"{len(semantic.proposed)} OCR-proposed room(s) wait for confirmation: "
-                        + ", ".join(semantic.sorted_proposals()))
     if map_yaml and semantic.map_name and Path(map_yaml).name != semantic.map_name:
         warnings.append(
             f"Rooms file was recorded for map '{semantic.map_name}' but navigation uses "

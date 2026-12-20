@@ -169,18 +169,6 @@ Visualization Manager:
       Show Descriptions: false
       Show Visual Aids: false
       Value: true
-    - Class: rviz_default_plugins/MarkerArray
-      Enabled: true
-      Name: RoomOCRSigns
-      Namespaces:
-        {}
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /room_ocr/markers
-      Value: true
   Enabled: true
   Global Options:
     Background Color: 40; 44; 52

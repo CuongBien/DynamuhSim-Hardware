@@ -20,7 +20,6 @@
   <exec_depend>interactive_markers</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
-  <exec_depend>message_filters</exec_depend>
   <depend>nav_msgs</depend>
   <exec_depend>nav2_behaviors</exec_depend>
   <exec_depend>nav2_bringup</exec_depend>
@@ -54,6 +53,7 @@
   <exec_depend>rviz2</exec_depend>
   <depend>sensor_msgs</depend>
   <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <exec_depend>slam_toolbox</exec_depend>
   <depend>tf2_ros</depend>
   <exec_depend>unique_identifier_msgs</exec_depend>

@@ -54,8 +54,7 @@ install(
            scripts/room_marker_node.py
            scripts/mark_room.py
            scripts/navigate_to_room.py
-           scripts/room_ocr_node.py
-           scripts/room_ocr_image.py
+           scripts/goal_snapshot_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
