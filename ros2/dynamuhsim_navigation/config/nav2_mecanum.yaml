@@ -97,22 +97,22 @@ controller_server:
       time_steps: 35
       model_dt: 0.05
       batch_size: 400
-      ax_max: 2.5
-      ax_min: -2.5
-      ay_max: 1.5
-      ay_min: -1.5
-      az_max: 3.5
-      vx_std: 0.20
+      ax_max: 1.8
+      ax_min: -1.8
+      ay_max: 1.2
+      ay_min: -1.2
+      az_max: 2.2
+      vx_std: 0.24
       vy_std: 0.12
-      wz_std: 0.45
-      vx_max: 0.28
+      wz_std: 0.40
+      vx_max: 0.48
       vx_min: 0.0
       vy_max: 0.2
-      wz_max: 1.0
-      iteration_count: 2
+      wz_max: 1.45
+      iteration_count: 3
       prune_distance: 1.5
       transform_tolerance: 0.2
-      temperature: 0.30
+      temperature: 0.14
       gamma: 0.015
       motion_model: "Omni"
       visualize: true
@@ -123,7 +123,11 @@ controller_server:
       critics: [
         "ConstraintCritic", "CostCritic", "GoalCritic",
         "GoalAngleCritic", "PathAlignCritic", "PathFollowCritic",
-        "PathAngleCritic", "PreferForwardCritic"]
+        "PathAngleCritic", "PreferForwardCritic", "TwirlingCritic"]
+      TwirlingCritic:
+        enabled: true
+        twirling_cost_power: 1
+        twirling_cost_weight: 0.6
       ConstraintCritic:
         enabled: true
         cost_power: 1
@@ -156,25 +160,25 @@ controller_server:
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 10.0
+        cost_weight: 6.0
         max_path_occupancy_ratio: 0.05
         trajectory_point_step: 4
         threshold_to_consider: 0.5
-        offset_from_furthest: 15
+        offset_from_furthest: 20
         use_path_orientations: false
       PathFollowCritic:
         enabled: true
         cost_power: 1
         cost_weight: 12.0
-        offset_from_furthest: 15
+        offset_from_furthest: 20
         threshold_to_consider: 1.0
       PathAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.0
+        cost_weight: 18.0
         offset_from_furthest: 10
         threshold_to_consider: 0.5
-        max_angle_to_furthest: 0.85
+        max_angle_to_furthest: 0.78
         mode: 0
 
 local_costmap:
@@ -329,10 +333,10 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     # Match MPPI's Omni lateral envelope; zero here discards strafe commands.
-    max_velocity: [0.28, 0.20, 1.0]
-    min_velocity: [0.0, -0.20, -1.0]
-    max_accel: [1.0, 1.0, 1.8]
-    max_decel: [-1.0, -1.0, -1.8]
+    max_velocity: [0.48, 0.20, 1.45]
+    min_velocity: [0.0, -0.20, -1.45]
+    max_accel: [1.5, 1.2, 2.4]
+    max_decel: [-1.5, -1.2, -2.4]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
