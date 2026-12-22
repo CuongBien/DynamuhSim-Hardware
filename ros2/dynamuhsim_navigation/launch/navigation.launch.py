@@ -193,6 +193,7 @@ def _nav2_bringup_setup(context, *args, **kwargs):
                 PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social_depth.launch.py")),
                 launch_arguments={
                     "social_mode": mode,
+                    "social_profile": LaunchConfiguration("social_profile", default="full52"),
                     "social_source": LaunchConfiguration("social_source"),
                     "social_start_yolo": LaunchConfiguration("social_start_yolo"),
                     "yolo_engine_path": LaunchConfiguration("yolo_engine_path"),
@@ -502,6 +503,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "social_mode", default_value="off", choices=["off", "shadow", "mppi"],
             description="Social-STGCNN. Only mppi adds SocialGridCritic.",
+        ),
+        DeclareLaunchArgument(
+            "social_profile", default_value="full52", choices=["full52", "eth"],
+            description="Social-STGCNN checkpoint and prediction step: Full52 100 ms or ETH 400 ms.",
         ),
         DeclareLaunchArgument(
             "social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"],

@@ -9,7 +9,8 @@ documented in [Website ROS integration](docs/website_ros_integration.md).
 
 Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
 chỉnh cung cấp khoảng cách. Tracker nối các vị trí trong `odom` theo ID trước
-khi Social-STGCNN dự báo 1,2 giây tiếp theo. `social_mode:=mppi` đưa lưới dự báo
+khi Social-STGCNN dự báo 1,2 giây (Full52 mặc định) hoặc 4,8 giây
+(`social_profile:=eth`, cần 2,8 giây lịch sử). `social_mode:=mppi` đưa lưới dự báo
 vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụm hình học cũ.
 Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
 
@@ -20,6 +21,7 @@ bash start_social_demo.sh                              # camera thật, motor t�
 bash start_social_demo.sh --navigate drive_mode:=diff_drive  # gửi goal trong RViz
 bash start_social_demo.sh --navigate drive_mode:=mecanum     # đổi kiểu truyền động
 bash start_social_demo.sh --synthetic                  # không cần robot/camera
+bash start_social_demo.sh --synthetic social_profile:=eth  # checkpoint ETH chính thức
 ```
 
 Chạy `bash setup_social.sh` sau khi cập nhật mã. Dừng phiên robot/Website bridge

@@ -7,6 +7,9 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 from stgcnn_core import MAX_TRACKS, STEP_NS
 
+# Association uses camera timestamps, independent of the network's history stride.
+MAX_GAP_NS = 200_000_000
+
 
 def assign(a, b, gate):
     """Maximum cardinality within gate, then minimum sum of XY distances."""
@@ -41,12 +44,12 @@ class Track:
         self.cov = a @ p @ a.T + k @ r @ k.T
         self.samples.append((t, xy))
 
-    def history(self, t):
-        return resample(self.samples, t)
+    def history(self, t, step_ns):
+        return resample(self.samples, t, step_ns)
 
 
-def resample(samples, t):
-    query = np.arange(-7, 1) * STEP_NS
+def resample(samples, t, step_ns=STEP_NS):
+    query = np.arange(-7, 1) * step_ns
     stamps, xy = zip(*samples)
     if stamps[0] - t > query[0] or stamps[-1] != t:
         return None
@@ -57,7 +60,8 @@ def resample(samples, t):
 
 
 class Tracker:
-    def __init__(self):
+    def __init__(self, step_ns=STEP_NS):
+        self.step_ns = step_ns
         self.tracks = {}
         self.time = None
         self.counter = 0
@@ -76,7 +80,7 @@ class Tracker:
         order = np.argsort(np.linalg.norm(xy - center, axis=1), kind="stable")
         xy = xy[order[:MAX_TRACKS]]
         self.tracks = {
-            k: v for k, v in self.tracks.items() if t - v.samples[-1][0] <= 2 * STEP_NS
+            k: v for k, v in self.tracks.items() if t - v.samples[-1][0] <= MAX_GAP_NS
         }
         ids = list(self.tracks)
         estimates = [v.advance(t)[0][:2] for v in self.tracks.values()]
@@ -93,7 +97,7 @@ class Tracker:
                 self.tracks[str(self.counter)] = Track(t, p)
         histories, warm = {}, {}
         for k, v in self.tracks.items():
-            h = v.history(t)
+            h = v.history(t, self.step_ns)
             if h is not None:
                 histories[k] = h
             elif v.samples[-1][0] == t:

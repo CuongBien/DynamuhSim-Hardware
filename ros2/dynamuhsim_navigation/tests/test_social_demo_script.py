@@ -47,7 +47,19 @@ def test_live_camera_uses_local_owner_with_explicit_motor_gate(tmp_path, drive, 
 def test_synthetic_needs_no_map_and_never_starts_navigation():
     cmd = command(invoke("--synthetic", "map:=/missing.yaml", "scenario:=turning"))
     assert cmd == ["ros2", "launch", "mecanum_social_grid", "social_demo.launch.py",
-                   "scenario:=turning", "rviz:=true", "social_backend:=tensorrt"]
+                   "scenario:=turning", "rviz:=true", "social_backend:=tensorrt", "social_profile:=full52"]
+
+
+@pytest.mark.parametrize("mode", [("--synthetic",), (), ("--navigate",)])
+def test_eth_profile_forwarded_without_changing_mode(tmp_path, mode):
+    map_yaml = tmp_path / "map.yaml"
+    map_yaml.touch()
+    args = [*mode, f"map:={map_yaml}"]
+    full = command(invoke(*args))
+    eth = command(invoke(*args, "social_profile:=eth"))
+    assert "social_profile:=eth" in eth
+    assert eth == [s.replace("social_profile:=full52", "social_profile:=eth") for s in full]
+    assert invoke(*args, "social_profile:=typo").returncode == 2
 
 
 @pytest.mark.parametrize("arg", ["enable_motor_output:=true", "auto_authorize_nav:=true",

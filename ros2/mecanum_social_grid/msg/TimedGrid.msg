@@ -1,9 +1,11 @@
 # stamp = observation time, coordinates in local_costmap.global_frame.
-# 13 axis-aligned slices at +0.0, +0.1, ..., +1.2 s.
+# 13 axis-aligned slices. Slice k is at header.stamp + k * step_ns.
+# Full52: 100 ms (1.2 s). ETH: 400 ms (4.8 s).
 # Row-major [time][y][x], origin at the lower left corner of cell (0,0).
 # Decode soft cost = data[i] * cost_scale / 100. Masks always use scale 1.
 # Zero does not certify free space.
 std_msgs/Header header
+uint32 step_ns 100000000
 float64 origin_x
 float64 origin_y
 float32 resolution

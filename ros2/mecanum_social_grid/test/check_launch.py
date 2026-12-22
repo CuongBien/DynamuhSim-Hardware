@@ -41,6 +41,10 @@ class LaunchTests(unittest.TestCase):
             explicit = self.drive_context(social_backend="cpu")
         self.assertEqual(default["social_backend"], "tensorrt")
         self.assertEqual(explicit["social_backend"], "cpu")
+        self.assertEqual(default["social_profile"], "full52")
+        self.assertEqual(self.drive_context(social_profile="eth")["social_profile"], "eth")
+        for mode in ("shadow", "mppi"):
+            self.assertEqual(runtime(social_mode=mode), runtime(social_mode=mode, social_profile="eth"))
 
     def drive_context(self, **options):
         context = LaunchContext()
@@ -70,13 +74,14 @@ class LaunchTests(unittest.TestCase):
                                              yolo_engine_path="/missing.engine")
         self.assertEqual(launch["detector"](context), [])
         context.launch_configurations.update(social_source="yolo_rgbd", social_start_yolo="false")
-        self.assertEqual(launch["detector"](context), [])
-        context.launch_configurations.update(social_start_yolo="true")
-        with self.assertRaises(FileNotFoundError):
-            launch["detector"](context)
-        with tempfile.NamedTemporaryFile() as engine:
-            context.launch_configurations.update(yolo_engine_path=engine.name)
-            with patch.dict(launch["detector"].__globals__, {"get_package_share_directory": lambda _: str(share)}):
+        # CPU setup deliberately omits the Jetson-only perception package.
+        with patch.dict(launch["detector"].__globals__, {"get_package_share_directory": lambda _: str(share)}):
+            self.assertEqual(launch["detector"](context), [])
+            context.launch_configurations.update(social_start_yolo="true")
+            with self.assertRaises(FileNotFoundError):
+                launch["detector"](context)
+            with tempfile.NamedTemporaryFile() as engine:
+                context.launch_configurations.update(yolo_engine_path=engine.name)
                 self.assertEqual(len(launch["detector"](context)), 1)
 
     def test_drive_selection_and_legacy_flag(self):
@@ -209,8 +214,10 @@ class LaunchTests(unittest.TestCase):
             add_social_critic(cfg, 6.0)
 
     def test_flat_floor_demo_limits_both_drive_modes_and_keeps_sensor_chain(self):
+        _, baseline = runtime(allow_strafe="false")
+        diff_iterations = baseline["controller_server"]["ros__parameters"]["FollowPath"]["iteration_count"]
         for strafe, limits, reverse, iterations in (
-            ("false", [.16, 0., .65], 0.0, 2),
+            ("false", [.16, 0., .65], 0.0, diff_iterations),
             ("true", [.22, .15, .75], 0.0, 1),
         ):
             _, cfg = runtime(flat_floor_demo="true", allow_strafe=strafe,

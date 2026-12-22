@@ -53,7 +53,8 @@ public:
     const auto & traj = data.trajectories;
     const size_t steps = traj.x.shape(1);
     size_t used = 0;
-    while (used < steps && age + (used + 1) * data.model_dt <= 1.200001) {++used;}
+    const double limit = social_grid::horizon(*g) + 1.e-6;
+    while (used < steps && age + (used + 1) * data.model_dt <= limit) {++used;}
     if (!used) {return;}
     float low = g->cost_scale, high = 0.f;
     for (size_t b = 0; b < traj.x.shape(0); ++b) {

@@ -8,6 +8,7 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_mode:=off         Baseline navigation (default)
   social_mode:=shadow      Show AI predictions without feeding MPPI
   social_mode:=mppi        Feed AI predictions into MPPI for either drive mode
+  social_profile:=full52   Full52 1.2 s (default) or eth for 4.8 s forecasts
   social_source:=yolo_rgbd YOLO + aligned depth (default), fused (LiDAR+RGB-D EKF), or depth
   rviz:=true              Open prediction demo view when social is enabled
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
@@ -24,6 +25,15 @@ done
 ROBOT_WS="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_rooms_ws}"
 [[ -f "$ROBOT_WS/install/local_setup.bash" ]] || ROBOT_WS="$HOME/dynamuhsim_ros2_ws"
 source "$ROBOT_WS/install/local_setup.bash"
+for arg in "$@"; do
+  if [[ "$arg" == social_profile:=eth ]]; then
+    social_share="$(ros2 pkg prefix --share mecanum_social_grid)"
+    if [[ ! -s "$social_share/model/stgcnn_eth.onnx" ]]; then
+      echo "ETH is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
+      exit 1
+    fi
+  fi
+done
 
 DEFAULT_MAP="$HOME/maps/school_integrated_01.yaml"
 if [[ $# -ge 1 && "$1" != *":="* ]]; then

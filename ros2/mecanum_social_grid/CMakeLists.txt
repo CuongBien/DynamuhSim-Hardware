@@ -27,7 +27,7 @@ if(CMAKE_CUDA_COMPILER OR DEFINED ENV{CUDACXX})
 endif()
 install(DIRECTORY model launch rviz DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS scripts/social_stgcnn scripts/social_demo scripts/social_check.py DESTINATION lib/${PROJECT_NAME})
-install(FILES scripts/stgcnn_node.py scripts/stgcnn_core.py scripts/markers.py
+install(FILES scripts/stgcnn_node.py scripts/ros_predictor.py scripts/stgcnn_core.py scripts/markers.py
   scripts/depth_geometry.py scripts/tracking.py scripts/demo_node.py scripts/tensorrt_backend.py
   DESTINATION lib/${PROJECT_NAME})
 if(BUILD_TESTING)
