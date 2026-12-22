@@ -24,6 +24,10 @@ done
 ROBOT_WS="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_rooms_ws}"
 [[ -f "$ROBOT_WS/install/local_setup.bash" ]] || ROBOT_WS="$HOME/dynamuhsim_ros2_ws"
 source "$ROBOT_WS/install/local_setup.bash"
+# Keep DDS discovery on the Jetson: the website reaches ROS only through the HTTP bridge,
+# so nothing needs to cross the (2.4 GHz hotspot) Wi-Fi. Export SUBNET in *every* terminal
+# (robot stack and jetson_bridge) only when a remote ROS tool such as RViz must connect.
+export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
 
 DEFAULT_MAP="$HOME/maps/school_integrated_01.yaml"
 if [[ $# -ge 1 && "$1" != *":="* ]]; then

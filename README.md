@@ -5,6 +5,14 @@
 Website/Jetson integration and the disabled-by-default single command owner are
 documented in [Website ROS integration](docs/website_ros_integration.md).
 
+Độ tin cậy mạng Website ↔ Jetson (hotspot 2.4 GHz): `start_web_nav.sh` và
+`start_web_robot.sh` giữ DDS discovery trong Jetson (`ROS_AUTOMATIC_DISCOVERY_RANGE`
+mặc định `LOCALHOST`; export `SUBNET` ở mọi terminal nếu cần RViz từ laptop).
+Thứ tự chạy: `./start_web_nav.sh` → `bash ~/pbl6-web-bridge/jetson_bridge/start.sh`
+→ `./run.sh` trên laptop. Chẩn đoán: `bash ~/pbl6-web-bridge/jetson_bridge/diag_jetson.sh <IP_LAPTOP>`.
+Xem [docs/NETWORK_RELIABILITY_REPORT.md](docs/NETWORK_RELIABILITY_REPORT.md) và
+[docs/NETWORK_TROUBLESHOOTING.md](docs/NETWORK_TROUBLESHOOTING.md).
+
 ## D435i RGB-D, YOLO26n và Social-STGCNN trên Jetson Orin Nano
 
 Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
