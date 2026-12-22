@@ -1,7 +1,9 @@
 """Opt-in social scoring for the E09 Nav2 runtime configuration."""
 
 
-def add_social_critic(params, weight):
+def add_social_critic(params, weight, planning="grid"):
+    if planning not in ("grid", "predictive"):
+        raise ValueError("Bad social_planning")
     local = params["local_costmap"]["local_costmap"]["ros__parameters"]
     if (local["global_frame"], local["robot_base_frame"]) != ("odom", "base_footprint"):
         raise ValueError("Social grid requires odom and base_footprint")
@@ -30,3 +32,11 @@ def add_social_critic(params, weight):
         "cost_weight": weight,
         "max_age": 0.60,
     }
+    if planning == "predictive":
+        mppi["SocialGridCritic"].update(
+            predictive=True,
+            cruise_speed=float(mppi["vx_max"]),
+            lateral_speed=float(mppi["vy_max"]) if mppi["motion_model"] == "Omni" else 0.0,
+            separation=0.65,
+            deceleration=0.30,
+        )

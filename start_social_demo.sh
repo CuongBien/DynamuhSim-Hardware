@@ -16,6 +16,7 @@ Options:
   keepout_mask:=/path/mask.yaml                 Tự chọn <map>_keepout.yaml nếu tồn tại
   keepout_mask:=                               Bỏ keepout, kể cả khi có file tự chọn
   social_mode:=shadow|mppi|off                  Mặc định shadow; --navigate mặc định mppi
+  social_planning:=grid|predictive             V3 dùng predictive cùng full52 và mppi
   social_profile:=full52|eth                    Full52 +1,2 s (mặc định) hoặc ETH +4,8 s
   social_source:=yolo_rgbd|depth               YOLO + depth căn chỉnh (mặc định) hoặc hình học cũ
   social_start_yolo:=false                     Dùng node YOLO ngoài đang phát /perception/human_detections
@@ -45,6 +46,7 @@ keepout_yaml=""
 keepout_explicit=false
 social_mode=""
 social_profile=full52
+social_planning=grid
 social_source=""
 social_backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
 scenario=crossing
@@ -65,6 +67,7 @@ for arg in "$@"; do
     map:=*) map_yaml="${arg#*:=}" ;;
     keepout_mask:=*) keepout_yaml="${arg#*:=}"; keepout_explicit=true ;;
     social_mode:=*) social_mode="${arg#*:=}" ;;
+    social_planning:=*) social_planning="${arg#*:=}" ;;
     social_profile:=*) social_profile="${arg#*:=}" ;;
     social_source:=*) social_source="${arg#*:=}" ;;
     social_backend:=*) social_backend="${arg#*:=}" ;;
@@ -85,6 +88,7 @@ done
 [[ "$social_backend" == tensorrt || "$social_backend" == cpu ]] || fail "social_backend phải là tensorrt hoặc cpu."
 [[ "$scenario" == crossing || "$scenario" == turning || "$scenario" == standing ]] || fail "scenario phải là crossing, turning hoặc standing."
 
+[[ "$social_planning" == grid || "$social_planning" == predictive ]] || fail "social_planning phải là grid hoặc predictive."
 case "$social_profile" in
   full52) history=0,7; horizon=1,2 ;;
   eth) history=2,8; horizon=4,8 ;;
@@ -92,6 +96,7 @@ case "$social_profile" in
 esac
 command=(ros2 launch)
 if [[ "$synthetic" == true ]]; then
+  [[ "$social_planning" == grid ]] || fail "--synthetic không chạy MPPI V3."
   [[ "$navigate" == false ]] || fail "--synthetic không dùng cùng --navigate."
   [[ "$flat_floor_demo" == false ]] || fail "flat_floor_demo chỉ dùng với camera thật."
   [[ "$traversability_safety" == true ]] || fail "use_traversability_safety chỉ dùng với camera thật."
@@ -106,6 +111,9 @@ else
   [[ "$social_source" == yolo_rgbd || "$social_source" == fused || "$social_source" == depth ]] || fail "social_source phải là yolo_rgbd, fused hoặc depth."
   [[ -n "$social_mode" ]] || { if [[ "$navigate" == true ]]; then social_mode=mppi; else social_mode=shadow; fi; }
   [[ "$social_mode" == off || "$social_mode" == shadow || "$social_mode" == mppi ]] || fail "social_mode phải là off, shadow hoặc mppi."
+  if [[ "$social_planning" == predictive ]]; then
+    [[ "$social_mode" == mppi && "$social_profile" == full52 ]] || fail "V3 cần social_mode:=mppi và social_profile:=full52."
+  fi
   [[ -f "$map_yaml" ]] || fail "Không tìm thấy map: $map_yaml. Dùng map:=/đường/dẫn/map.yaml."
   if [[ "$keepout_explicit" == false && -f "${map_yaml%.yaml}_keepout.yaml" ]]; then
     keepout_yaml="${map_yaml%.yaml}_keepout.yaml"
@@ -118,7 +126,7 @@ else
     "use_traversability_safety:=$traversability_safety" traversability_strict:=true use_visual_odom:=false
     "${extra_args[@]}"
     "map:=$map_yaml" "drive_mode:=$drive_mode"
-    "social_source:=$social_source" "social_mode:=$social_mode" "social_backend:=$social_backend" "rviz:=$rviz" external_command_owner:=false
+    "social_planning:=$social_planning" "social_source:=$social_source" "social_mode:=$social_mode" "social_backend:=$social_backend" "rviz:=$rviz" external_command_owner:=false
     "flat_floor_demo:=$flat_floor_demo"
     "enable_motor_output:=$navigate" "auto_authorize_nav:=$navigate")
   # ros2 launch rejects name:= with no value. Omitting the optional argument
@@ -126,7 +134,7 @@ else
   if [[ -n "$keepout_yaml" ]]; then
     command+=("keepout_mask:=$keepout_yaml")
   fi
-  echo "DEMO | map: $map_yaml | drive: $drive_mode | social: $social_mode"
+  echo "DEMO | map: $map_yaml | drive: $drive_mode | social: $social_mode | planning: $social_planning"
   if [[ "$social_mode" != off ]]; then echo "Nguồn dự báo: $social_source"; fi
   echo "Keepout: ${keepout_yaml:-không có mask đi kèm map}"
   if [[ "$traversability_safety" == false ]]; then
@@ -184,6 +192,7 @@ if [[ "$synthetic" == true || "$social_mode" != off ]]; then
   [[ -x "$social_python" ]] || fail "Thiếu môi trường ONNX. Chạy bash setup_social.sh."
   social_share="$(ros2 pkg prefix --share mecanum_social_grid)" || fail "Chưa cài mecanum_social_grid. Chạy bash setup_social.sh."
   [[ -f "$social_share/launch/social_demo.launch.py" ]] || fail "Overlay cũ chưa có demo. Chạy lại bash setup_social.sh."
+  [[ "$social_planning" != predictive || -f "$social_share/msg/SocialDecision.msg" ]] || fail "Workspace $robot_ws chưa có V3. Chạy lại bash setup_social.sh."
   [[ "$social_profile" != eth || -s "$social_share/model/stgcnn_eth.onnx" ]] || fail "Workspace $robot_ws chưa có ETH. Chạy lại bash setup_social.sh."
 fi
 native_args=(--workspace "$robot_ws" --backend "$social_backend")

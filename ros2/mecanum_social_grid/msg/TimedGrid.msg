@@ -13,3 +13,5 @@ uint32 width
 uint32 height
 float32 cost_scale 1.0
 uint8[] data
+# Synchronized V3 input. Empty for grid-only mode and tracks still warming up.
+TrackForecast[<=12] forecasts

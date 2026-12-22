@@ -21,6 +21,9 @@ Chọn `social_source:=depth` khi cần đối chứng hình học, ví dụ cam
 chỉ thấy chân. Chế độ này không chạy YOLO và có thể bắt cả ghế hoặc xe đẩy.
 Hai chế độ dùng chung tracker, model và critic. Không tự đổi nguồn khi lỗi.
 
+[V3 Full52](SOCIAL_V3.md) thêm `social_planning:=predictive` khi chạy MPPI.
+Chế độ mặc định `grid` hỗ trợ cả hai checkpoint.
+
 ## Đổi thời gian dự báo giữa Full52 và ETH
 
 Chọn `social_profile` khi khởi chạy. Dừng phiên cũ bằng Ctrl+C trước khi đổi.
@@ -670,7 +673,7 @@ Khi chạy thử `social_source:=depth`, đổi lệnh đo sang
   `/social/slice` hiển thị kết quả dùng trong lưới. `/social/occupancy` là mặt nạ
   bán kính 0,30 m, chỉ phát khi có subscriber.
 - `/shadow/grid` hoặc `/social/grid` chứa 13 lớp 120×120 ô, 5 cm/ô. Critic
-  nội suy theo vị trí, `step_ns` và tuổi lưới. MPPI chấm đến hết quỹ đạo robot
+  nội suy theo vị trí, `step_ns` và tuổi lưới. Chế độ grid chấm đến hết quỹ đạo robot
   hoặc hết dự báo người tùy mốc nào đến trước. Giới hạn tuổi khi phát là
   250 ms (RGB-D/depth) hoặc 400 ms (fused), giới hạn khi chấm là 600 ms.
 

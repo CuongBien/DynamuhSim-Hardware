@@ -150,3 +150,15 @@ def test_demo_arguments_are_accepted_by_ros2_launch_parser(tmp_path, keepout):
     assert parsed["map"] == str(map_yaml)
     assert parsed["social_mode"] == "mppi"
     assert ("keepout_mask" in parsed) == (keepout in ("matching", "explicit"))
+
+
+def test_predictive_requires_live_full52_mppi(tmp_path):
+    path = tmp_path / "test.yaml"
+    path.touch()
+    args = [f"map:={path}", "social_planning:=predictive"]
+    cmd = command(invoke("--navigate", *args))
+    assert "social_planning:=predictive" in cmd and "social_profile:=full52" in cmd
+    assert "social_mode:=mppi" in cmd
+    for extra in [(), ("--synthetic",), ("--navigate", "social_profile:=eth"),
+                  ("--navigate", "social_mode:=off"), ("--navigate", "social_planning:=bad")]:
+        assert invoke(*args, *extra).returncode == 2

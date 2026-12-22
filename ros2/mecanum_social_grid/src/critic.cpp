@@ -1,21 +1,93 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include "nav2_costmap_2d/footprint_collision_checker.hpp"
 #include "nav2_mppi_controller/critic_function.hpp"
 #include "pluginlib/class_list_macros.hpp"
-#include "grid.hpp"
+#include "mecanum_social_grid/msg/social_decision.hpp"
+#include "predictive.hpp"
 
 namespace mppi::critics
 {
+namespace v3 = social_grid::v3;
+
 class SocialGridCritic : public CriticFunction
 {
   using Grid = social_grid::Grid;
+  using Decision = mecanum_social_grid::msg::SocialDecision;
   struct Cache {Grid::ConstSharedPtr grid;};
   std::shared_ptr<Cache> cache_ = std::make_shared<Cache>();
   rclcpp::Subscription<Grid>::SharedPtr sub_;
+  rclcpp::Publisher<Decision>::SharedPtr pub_;
   rclcpp::Clock::SharedPtr clock_;
   double weight_, max_age_;
-  bool reported_ = false;
+  bool reported_ = false, predictive_ = false;
+  v3::Config cfg_;
+  v3::Memory memory_;
+  int64_t last_report_ = 0;
+
+  bool clear(const v3::Reference & ref)
+  {
+    const auto footprint = costmap_ros_->getRobotFootprint();
+    if (footprint.size() < 3) {return false;}
+    nav2_costmap_2d::FootprintCollisionChecker<nav2_costmap_2d::Costmap2D *> checker(costmap_);
+    for (int i = 0; i <= v3::steps; ++i) {
+      const auto p = ref.xy[i], dir = ref.direction[i];
+      unsigned int x, y;
+      if (!costmap_->worldToMap(p.x, p.y, x, y) ||
+        costmap_->getCost(x, y) >= nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE ||
+        checker.footprintCostAtPose(p.x, p.y, std::atan2(dir.y, dir.x), footprint) >=
+        nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE) {return false;}
+    }
+    return true;
+  }
+
+  v3::Reference reference(
+    const CriticData & data, const std::vector<v3::Person> & people, double stamp)
+  {
+    const auto & pos = data.state.pose.pose.position;
+    std::vector<v3::Point> path{{pos.x, pos.y}};
+    const auto & route = data.path;
+    size_t first = 0;
+    double nearest = std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < route.x.size(); ++i) {
+      const v3::Point p{route.x(i), route.y(i)};
+      const double d = (p-path.front()).squared();
+      if (d < nearest) {first = i; nearest = d;}
+    }
+    for (size_t i = first; i < route.x.size(); ++i) {
+      const v3::Point p{route.x(i), route.y(i)};
+      if ((p-path.back()).squared() > 1.e-4) {path.push_back(p);}
+    }
+    const auto & v = data.state.speed.linear;
+    return v3::plan(path, std::hypot(v.x, v.y), people, cfg_, stamp, memory_,
+      [this](const auto & r) {return clear(r);});
+  }
+
+  void report(
+    const rclcpp::Time & now, const Grid * grid, double age,
+    const v3::Reference & ref, const char * action, double spread)
+  {
+    if (!pub_ || (now.nanoseconds() >= last_report_ &&
+      now.nanoseconds()-last_report_ < 50000000)) {return;}
+    last_report_ = now.nanoseconds();
+    Decision d;
+    d.header.frame_id = costmap_ros_->getGlobalFrameID();
+    d.header.stamp = now;
+    if (grid) {d.observation_stamp = grid->header.stamp;}
+    d.action = action;
+    const auto & c = ref.nominal;
+    d.track_id = c.id;
+    d.hypothesis = !c.id ? "none" : (c.neural ? "full52" : "velocity");
+    d.ttc_s = c.ttc;
+    d.tcpa_s = c.tcpa;
+    d.dcpa_m = c.id ? c.distance : -1.;
+    d.target_speed_mps = ref.speed;
+    d.lateral_offset_m = ref.offset;
+    d.grid_age_s = age;
+    d.weighted_spread = spread;
+    pub_->publish(d);
+  }
 
 public:
   void initialize() override
@@ -27,7 +99,17 @@ public:
     param(topic, "topic", std::string("social/grid"), ParameterType::Static);
     param(weight_, "cost_weight", 6.0, ParameterType::Static);
     param(max_age_, "max_age", 0.25, ParameterType::Static);
-    if (!(weight_ >= 0 && std::isfinite(weight_) && max_age_ > 0 && max_age_ < 1.2)) {
+    param(predictive_, "predictive", false, ParameterType::Static);
+    if (predictive_) {
+      param(cfg_.cruise, "cruise_speed", 0.48, ParameterType::Static);
+      param(cfg_.lateral, "lateral_speed", 0.0, ParameterType::Static);
+      param(cfg_.radius, "separation", 0.65, ParameterType::Static);
+      param(cfg_.decel, "deceleration", 0.30, ParameterType::Static);
+      pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
+      RCLCPP_INFO(logger_, "V3 Full52 predictive critic, 3.5 s, separation %.2f m", cfg_.radius);
+    }
+    if (!(weight_ >= 0 && std::isfinite(weight_) && max_age_ > 0 && max_age_ < 1.2 &&
+      cfg_.valid())) {
       throw std::invalid_argument("Invalid SocialGridCritic parameters");
     }
     sub_ = node->create_subscription<Grid>(
@@ -44,9 +126,12 @@ public:
   {
     if (!enabled_ || weight_ == 0.) {return;}
     const auto g = std::atomic_load(&cache_->grid);
-    const double age = g ? (clock_->now() - rclcpp::Time(
+    const auto now = clock_->now();
+    const double age = g ? (now - rclcpp::Time(
         g->header.stamp, clock_->get_clock_type())).seconds() : -1.;
     if (age < 0 || age > max_age_) {
+      memory_ = {};
+      report(now, g.get(), age, {}, "BASE", 0.);
       RCLCPP_WARN_THROTTLE(logger_, *clock_, 3000, "Social grid unavailable, using base critics only");
       return;
     }
@@ -55,19 +140,35 @@ public:
     size_t used = 0;
     const double limit = social_grid::horizon(*g) + 1.e-6;
     while (used < steps && age + (used + 1) * data.model_dt <= limit) {++used;}
-    if (!used) {return;}
-    float low = g->cost_scale, high = 0.f;
+    if (!used || !(data.model_dt > 0.) || !traj.x.shape(0)) {return;}
+    v3::Reference ref;
+    std::vector<v3::Person> people;
+    if (predictive_) {
+      people = v3::hypotheses(*g, age);
+      ref = reference(data, people, rclcpp::Time(g->header.stamp).seconds());
+    }
+    float low = std::numeric_limits<float>::infinity(), high = 0.f;
     for (size_t b = 0; b < traj.x.shape(0); ++b) {
-      float cost = 0.f;
+      float cost = 0.f, peak = 0.f;
       for (size_t s = 0; s < used; ++s) {
-        cost += social_grid::sample(
+        const float cell = social_grid::sample(
           *g, traj.x(b, s), traj.y(b, s), age + (s + 1) * data.model_dt);
+        cost += cell;
+        peak = std::max(peak, cell);
       }
       cost /= used;
+      if (ref.active) {
+        auto sample = [&](double t) {
+            const size_t s = std::clamp<size_t>(std::lround(t/data.model_dt), 1, steps)-1;
+            return v3::Point{traj.x(b, s), traj.y(b, s)};
+          };
+        cost += peak + v3::penalty(ref, people, cfg_, steps*data.model_dt, sample);
+      }
       data.costs(b) += static_cast<float>(weight_) * cost;
       low = std::min(cost, low);
       high = std::max(cost, high);
     }
+    report(now, g.get(), age, ref, people.empty() ? "GRID" : ref.action(), weight_*(high-low));
     if (!reported_ && high > low + 1.e-5f) {
       RCLCPP_INFO(logger_, "SocialGridCritic active, weighted spread %.6f", weight_ * (high-low));
       reported_ = true;

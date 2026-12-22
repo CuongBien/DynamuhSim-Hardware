@@ -103,3 +103,24 @@ class Tracker:
             elif v.samples[-1][0] == t:
                 warm[k] = v.samples[-1][1]
         return histories, warm
+
+
+def recent_motion(history):
+    """Fit observed Full52 positions in odom. React to turns without differencing two noisy frames."""
+    h = np.asarray(history, dtype=float)
+    if h.shape != (8, 2) or not np.isfinite(h).all():
+        raise ValueError("Expected eight finite Full52 observations")
+
+    def slope(points):
+        times = (np.arange(len(points)) - (len(points) - 1) / 2) * 0.1
+        return times @ points / (times @ times)
+
+    short, previous = slope(h[-5:]), slope(h[:4])
+    turning = bool(np.linalg.norm(short - previous) > 0.30)
+    velocity = short if turning else slope(h)
+    speed = np.linalg.norm(velocity)
+    # Suppress jitter, stopped tracks and implausible extrapolation after a bad match.
+    if (speed < 0.12 or speed > 3.0 or np.linalg.norm(np.ptp(h, axis=0)) < 0.08
+            or np.linalg.norm(np.ptp(h[-5:], axis=0)) < 0.06):
+        velocity = np.zeros(2)
+    return velocity, turning

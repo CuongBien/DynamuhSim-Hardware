@@ -184,16 +184,23 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         add_keepout_filters(base_cfg)
     social_actions = []
     mode = LaunchConfiguration("social_mode", default="off").perform(context)
+    planning = LaunchConfiguration("social_planning", default="grid").perform(context)
+    profile = LaunchConfiguration("social_profile", default="full52").perform(context)
+    if planning == "predictive" and (mode != "mppi" or profile != "full52"):
+        raise ValueError("V3 requires social_mode:=mppi and social_profile:=full52")
     if mode in ("shadow", "mppi"):
         if mode == "mppi":
-            add_social_critic(base_cfg, LaunchConfiguration("social_weight", default="6.0").perform(context))
+            add_social_critic(
+                base_cfg, LaunchConfiguration("social_weight", default="6.0").perform(context), planning,
+            )
         social_share = get_package_share_directory("mecanum_social_grid")
         social_actions.append(GroupAction(scoped=True, actions=[
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social_depth.launch.py")),
                 launch_arguments={
                     "social_mode": mode,
-                    "social_profile": LaunchConfiguration("social_profile", default="full52"),
+                    "social_profile": profile,
+                    "social_planning": planning,
                     "social_source": LaunchConfiguration("social_source"),
                     "social_start_yolo": LaunchConfiguration("social_start_yolo"),
                     "yolo_engine_path": LaunchConfiguration("yolo_engine_path"),
@@ -503,6 +510,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "social_mode", default_value="off", choices=["off", "shadow", "mppi"],
             description="Social-STGCNN. Only mppi adds SocialGridCritic.",
+        ),
+        DeclareLaunchArgument(
+            "social_planning", default_value="grid", choices=["grid", "predictive"],
+            description="V3 predictive conflict scoring requires Full52 and MPPI.",
         ),
         DeclareLaunchArgument(
             "social_profile", default_value="full52", choices=["full52", "eth"],

@@ -61,6 +61,23 @@ def markers(header, state, radius):
     text(0, "dashboard", [base[0], base[1] + 2.5], 0.4, caption,
          (1.0, 1.0, 1.0, 1.0) if health == "LIVE" else FUTURE, 0.13)
 
+    if state.get("social_planning") == "predictive":
+        d = state.get("decision")
+        label = "V3 | waiting for MPPI"
+        if d:
+            label = f"V3 {d['action']} | target {d['target_speed_mps']:.2f} m/s"
+            if d["track_id"]:
+                label += (f" | #{d['track_id']} {d['hypothesis']} | TTC {d['ttc_s']:.2f} s"
+                          f" | TCPA {d['tcpa_s']:.2f} s | DCPA {d['dcpa_m']:.2f} m")
+        text(0, "behavior", [base[0], base[1] + 1.9], 0.4, label, CURRENT)
+        positions = {int(row["id"]): row["xy"] for row in state["tracks"]}
+        for motion in state["motion"]:
+            xy = positions[motion["id"]]
+            line = create(motion["id"], "recent_velocity", Marker.LINE_STRIP,
+                          0.018, (0.3, 0.85, 1.0, 0.9))
+            line.points = [point(xy, 0.08), point(
+                [xy[0] + motion["vx"] * 3.5, xy[1] + motion["vy"] * 3.5], 0.08)]
+
     for row in state.get("warming_tracks", []):
         key, xy = row["id"], row["xy"]
         dot = create(key, "warming", Marker.SPHERE, 0.12, (1.0, 0.85, 0.1, 1.0))

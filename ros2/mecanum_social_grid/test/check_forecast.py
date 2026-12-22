@@ -21,7 +21,7 @@ sys.path.insert(0, str(PKG / "scripts"))
 from depth_geometry import read_depth, transform
 from stgcnn_core import ETH, FULL52, STEP_NS, Predictor, forecast, graph, raster
 from stgcnn_node import SocialForecast, human_points
-from tracking import Tracker, assign
+from tracking import Tracker, assign, recent_motion
 from markers import markers
 from demo_node import observations
 
@@ -131,6 +131,7 @@ class DepthTests(unittest.TestCase):
         # Exercise the subscriber callbacks with a controlled clock and TF buffer.
         node = SocialForecast.__new__(SocialForecast)
         node.profile = profile
+        node.planning = "grid"
         node.reset_stream()
         node.last_now = 0
         node.rejected = 0
@@ -207,6 +208,34 @@ class DepthTests(unittest.TestCase):
         node.receive(empty)
         self.assertFalse(any(node.grid.publish.call_args.args[0].data))
         self.assertEqual(json.loads(node.status.publish.call_args.args[0].data)["tracks"], [])
+
+    def test_predictive_grid_with_turn_and_warming_track(self):
+        node = self.make_node()
+        node.source, node.mode, node.planning = "yolo_rgbd", "mppi", "predictive"
+        node.humans = MagicMock()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        for i in range(8):
+            node.get_clock().now().nanoseconds = 10**9 + i*STEP_NS + 50_000_000
+            msg = self.rgbd(i)
+            p = msg.detections[0].position_odom
+            p.x, p.y = 1.2 + min(i-3, 0)*.05, -1.5 + max(i-3, 0)*.05
+            if i == 7:
+                msg.detections.append(self.rgbd(i).detections[0])
+            node.receive(msg)
+            grid = node.grid.publish.call_args.args[0]
+            self.assertEqual(len(grid.forecasts), int(i == 7))
+        f, = grid.forecasts
+        self.assertTrue(f.turning)
+        self.assertEqual(f.id, 1)
+        np.testing.assert_allclose([f.x[0], f.y[0], f.vx, f.vy], [1.2, -1.3, 0., .5], atol=1e-5)
+        state = json.loads(node.status.publish.call_args.args[0].data)
+        np.testing.assert_allclose(np.array([f.x, f.y]).T[1:], state["tracks"][0]["nn"])
+        self.assertEqual(state["warming"], 1)
+        self.assertIn("behavior", {m.ns for m in node.paths.publish.call_args.args[0].markers})
+        velocity, _ = recent_motion(np.ones((8, 2)))
+        np.testing.assert_equal(velocity, [0., 0.])
 
     def test_eth_rgbd_history_grid_and_markers(self):
         node = self.make_node(ETH)

@@ -14,6 +14,11 @@ khi Social-STGCNN dự báo 1,2 giây (Full52 mặc định) hoặc 4,8 giây
 vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụm hình học cũ.
 Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
 
+[V3 nhường đường sớm](docs/SOCIAL_V3.md) dùng Full52 với
+`social_mode:=mppi social_profile:=full52 social_planning:=predictive`.
+Mặc định `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
+sau khi đổi nhánh vì bản tin lưới đã thay đổi.
+
 Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định map `corridor_ktx109`:
 
 ```bash
