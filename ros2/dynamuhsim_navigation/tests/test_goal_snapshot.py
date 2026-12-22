@@ -2,6 +2,7 @@ from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -83,6 +84,15 @@ def test_upload_retries_and_classifies_errors(server):
     r = upload_with_retry("http://127.0.0.1:9/x", TOKEN, JPEG, metadata(), attempts=2,
                           timeout_s=1, sleep=lambda s: None)
     assert not r.ok and r.retryable and r.status is None
+
+
+def test_outbox_tied_timestamps_use_capture_id(tmp_path):
+    box = Outbox(str(tmp_path))
+    for letter, timestamp in [("c", 2), ("b", 2), ("d", 1)]:
+        box.put(JPEG, metadata(letter * 32))
+        path = box.pending / (letter * 32 + ".json")
+        os.utime(path, (timestamp, timestamp))
+    assert [p.stem for p in box.items()] == [letter * 32 for letter in "dbc"]
 
 
 def test_outbox_round_trip(tmp_path):

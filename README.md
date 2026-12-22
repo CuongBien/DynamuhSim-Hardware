@@ -2,6 +2,52 @@
 
 [Hướng dẫn từ lúc clone đến khi robot tới phòng và gửi ảnh cho server OCR](HUONG_DAN_MAP_NAV2.md)
 
+## Mạng khi chạy navigation trên Jetson
+
+`navigation.launch.py` mặc định dùng Fast DDS qua bộ nhớ chung và UDP
+`127.0.0.1`. Thiết lập áp dụng cho các tiến trình launcher mở, kể cả RViz
+trên Jetson và agent micro-ROS dùng serial. ROS Jazzy tự đặt `SUBNET` khi
+source. Launcher thay mặc định này và `LOCALHOST` bằng profile cục bộ có
+64 cổng dò peer, giữ nguyên `ROS_DOMAIN_ID`. Các cấu hình riêng như XML,
+static peers, discovery server, middleware khác và discovery OFF được giữ lại.
+
+Sau khi source ROS và workspace, dùng cùng profile ở terminal phụ (CLI,
+bridge hoặc RViz chạy riêng trên Jetson). Ví dụ với repo tại thư mục home
+
+```bash
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT
+export FASTRTPS_DEFAULT_PROFILES_FILE="$HOME/DynamuhSim-Hardware/ros2/dynamuhsim_navigation/config/fastdds_local.xml"
+ros2 node list --no-daemon --spin-time 3
+```
+
+Nếu cần RViz hoặc node ROS trên máy khác, dùng terminal mới không đặt profile
+cục bộ. Đặt `export DYNAMUHSIM_DDS_MODE=inherit` và
+`export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET` trước khi chạy launcher.
+Đồng bộ thiết lập ở các tiến trình chạy riêng, kể cả file môi trường bridge.
+Web qua HTTP không cần bật DDS qua LAN.
+
+Khi backend Docker và bridge native cùng chạy trên Jetson, dùng IP của
+`docker0` (kiểm tra bằng `ip -4 addr show docker0`) cho cả
+`PBL6_BRIDGE_HOST` của bridge và phần host của `PBL6_JETSON_BRIDGE_URL`
+trong backend. Giữ xác thực và cổng khớp nhau. Cách này chỉ dành cho
+backend cùng máy. Nếu mở web qua SSH, chuyển tiếp cổng 8080 về
+`127.0.0.1:8080` trên Jetson. Khi mất kết nối điều khiển, kiểm tra lại
+trạng thái và cấp quyền mới theo quy trình vận hành. Không tự phát lại goal.
+
+Khi mất mạng, so thời gian trong log ROS với các sự kiện sau
+
+```bash
+iw dev wlP1p1s0 link
+ip -4 route
+journalctl -b -u NetworkManager -u wpa_supplicant | grep -E 'DISCONNECTED|ssid-not-found|new lease'
+journalctl -k -b | grep -Ei 'MalfTLP|AER:|rtl88x2ce|Unhandled context fault'
+```
+
+Nếu IP đổi sau khi kết nối lại thì cần kiểm tra điểm phát và DHCP. Khi có
+`MalfTLP` kèm `rtl88x2ce ... can't recover`, lưu log kernel và kiểm tra
+lại bằng Ethernet hoặc adapter Wi-Fi khác khi robot đã dừng. Tách DDS
+không khôi phục được card PCIe bị lỗi. Không reset driver giữa phiên chạy.
+
 Website/Jetson integration and the disabled-by-default single command owner are
 documented in [Website ROS integration](docs/website_ros_integration.md).
 

@@ -152,8 +152,9 @@ class Outbox:
     def items(self) -> List[Path]:
         if not self.pending.is_dir():
             return []
-        return sorted((p for p in self.pending.glob("*.json")
-                       if p.with_suffix(".jpg").exists()), key=lambda p: p.stat().st_mtime)
+        # Multiple queued captures can share a filesystem timestamp.
+        entries = (p for p in self.pending.glob("*.json") if p.with_suffix(".jpg").exists())
+        return sorted(entries, key=lambda p: (p.stat().st_mtime_ns, p.name))
 
     def load(self, meta_path: Path) -> Tuple[bytes, dict]:
         return meta_path.with_suffix(".jpg").read_bytes(), json.loads(meta_path.read_text(encoding="utf-8"))

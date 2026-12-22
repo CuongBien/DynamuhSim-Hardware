@@ -11,13 +11,20 @@ ROOT=pathlib.Path(__file__).resolve().parents[2]
 
 def main(baseline):
     with tempfile.TemporaryDirectory(prefix='dynamuhsim-ros-test-') as directory:
-        binary=pathlib.Path(directory)/'policy'
-        subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-pedantic',
-                        '-DNDEBUG','-include',str(ROOT/'microros/ros_asserts.h'),
-                        '-I'+str(ROOT/'include'),str(ROOT/'microros/tests/control_test.cpp'),
-                        str(ROOT/'microros/src/control.cpp'),str(ROOT/'src/communication/command_lease.cpp'),
-                        '-o',str(binary)],check=True,timeout=20)
-        subprocess.run([str(binary)],check=True,timeout=5)
+        control = ['microros/src/control.cpp', 'src/communication/command_lease.cpp']
+        encoder = ['microros/src/encoder.cpp']
+        for name, sources in {
+            'control': control,
+            'encoder': encoder,
+            'pid': control + encoder + ['microros/src/wheel_pid.cpp'],
+            'telemetry': [],
+        }.items():
+            binary=pathlib.Path(directory)/name
+            subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-pedantic',
+                            '-DNDEBUG','-include',str(ROOT/'microros/ros_asserts.h'),
+                            '-I'+str(ROOT/'include'),str(ROOT/f'microros/tests/{name}_test.cpp'),
+                            *(str(ROOT/src) for src in sources),'-o',str(binary)],check=True,timeout=20)
+            subprocess.run([str(binary)],check=True,timeout=5)
     before=configparser.ConfigParser(interpolation=None)
     before.read_string(subprocess.check_output(['git','show',f'{baseline}:platformio.ini'],cwd=ROOT,text=True,timeout=5))
     after=configparser.ConfigParser(interpolation=None)
@@ -37,5 +44,5 @@ def main(baseline):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('--baseline', default='2c08c1d', help='Local revision to compare firmware isolation against')
+    parser.add_argument('--baseline', default='HEAD', help='Local revision to compare firmware isolation against')
     main(parser.parse_args().baseline)

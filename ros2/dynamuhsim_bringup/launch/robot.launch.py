@@ -69,7 +69,7 @@ def generate_launch_description():
         description="Online matcher and supervisor timing/health parameters.",
     )
     agent_port_arg = DeclareLaunchArgument("agent_port", default_value="/dev/dynamuhsim_base")
-    agent_baud_arg = DeclareLaunchArgument("agent_baud", default_value="115200")
+    agent_baud_arg = DeclareLaunchArgument("agent_baud", default_value="460800")
     rviz_arg = DeclareLaunchArgument("rviz", default_value="false")
 
     # When micro-ROS agent is off, publish static dummy wheel joints so RViz RobotModel renders wheels cleanly.

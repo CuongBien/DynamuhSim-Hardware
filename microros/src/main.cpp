@@ -17,6 +17,7 @@
 #include "microros/control.h"
 #include "microros/encoder.h"
 #include "microros/wheel_pid.h"
+#include "microros/telemetry.h"
 
 namespace {
 static_assert(MicroRosConfig::COMMAND_MS+Config::MOTOR_CONTROL_PERIOD_MS < 500, "Local deadman margin");
@@ -212,7 +213,7 @@ sensor_msgs__msg__Imu imuMessage{};
 sensor_msgs__msg__JointState jointMessage{};
 diagnostic_msgs__msg__DiagnosticArray diagMessage{};
 diagnostic_msgs__msg__DiagnosticStatus diagStatus{};
-constexpr size_t KV_COUNT=18;
+constexpr size_t KV_COUNT=20;
 diagnostic_msgs__msg__KeyValue kv[KV_COUNT]{};
 char kvKeys[KV_COUNT][32]{},kvValues[KV_COUNT][96]{};
 char imuFrame[]="imu_link",jointFrame[]="",diagFrame[]="",diagName[]="dynamuhsim_base",hardwareId[]="esp32-s3";
@@ -221,6 +222,8 @@ char jointNameBuf[Core::WHEEL_COUNT][32]{};
 double jointPos[Core::WHEEL_COUNT]{},jointVel[Core::WHEEL_COUNT]{};
 char diagText[96]{};
 bool synchronized=false;
+MicroRos::PublishHealth imuHealth, jointHealth, diagHealth;
+uint32_t pingErrors=0, syncErrors=0, sessions=0;
 uint32_t publishedSeq=0;
 bool havePublished=false;
 
@@ -256,7 +259,7 @@ void prepareMessages() {
   const char *keys[KV_COUNT]={"agent_connected","motor_enabled","stop_reason","calibration",
     "time_sync","imu_initialized","imu_status","imu_sample_seq","imu_age_ms","encoder_available",
     "applied_pwm_FL","applied_pwm_FR","applied_pwm_RL","applied_pwm_RR","transport",
-    "imu_startup","imu_first_sample_ms","imu_i2c_detail"};
+    "imu_startup","imu_first_sample_ms","imu_i2c_detail","publish_errors","link_stats"};
   for (size_t i=0;i<KV_COUNT;++i) {
     std::snprintf(kvKeys[i],sizeof(kvKeys[i]),"%s",keys[i]);
     bind(kv[i].key,kvKeys[i],sizeof(kvKeys[i]));
@@ -290,6 +293,10 @@ bool cleanup() {
   if (optionsOk) { ok=(rcl_init_options_fini(&options)==RCL_RET_OK)&&ok;optionsOk=false; }
   rcl_reset_error();zeroEntities();return ok;
 }
+void syncClock(int timeoutMs) {
+  synchronized=rmw_uros_sync_session(timeoutMs)==RMW_RET_OK && rmw_uros_epoch_synchronized();
+  if (!synchronized) ++syncErrors;
+}
 bool createEntities() {
   zeroEntities();allocator=rcl_get_default_allocator();
   if (rcl_init_options_init(&options,allocator)!=RCL_RET_OK) return false;
@@ -319,8 +326,10 @@ bool createEntities() {
   // Do not republish the last pre-reconnect physical sample as a new one.
   portENTER_CRITICAL(&mux);publishedSeq=reading.sampleSeq;portEXIT_CRITICAL(&mux);
   havePublished=true;cmdMessage={};
+  syncClock(100);
   encoders.resetVelocityBaseline(millis());
-  synchronized=rmw_uros_sync_session(100)==RMW_RET_OK && rmw_uros_epoch_synchronized();
+  imuHealth.consecutive=jointHealth.consecutive=diagHealth.consecutive=0;
+  ++sessions;
   return true;
 }
 bool stamp(builtin_interfaces__msg__Time &stamp,uint32_t ageMs) {
@@ -329,6 +338,12 @@ bool stamp(builtin_interfaces__msg__Time &stamp,uint32_t ageMs) {
   if (epoch<=0 || epoch/1000000000>INT32_MAX) return false;
   stamp.sec=static_cast<int32_t>(epoch/1000000000);
   stamp.nanosec=static_cast<uint32_t>(epoch%1000000000);return true;
+}
+// A dropped best-effort message is not by itself a lost session.
+bool publish(rcl_publisher_t &publisher, const void *message, MicroRos::PublishHealth &health) {
+  const bool success=rcl_publish(&publisher,message,nullptr)==RCL_RET_OK;
+  if (!success) rcl_reset_error();
+  return health.record(success);
 }
 bool publishImu() {
   portENTER_CRITICAL(&mux);
@@ -358,8 +373,9 @@ bool publishImu() {
   imuMessage.angular_velocity.x=MicroRos::degreesToRadians(sample.axes[3]-bias[0]);
   imuMessage.angular_velocity.y=MicroRos::degreesToRadians(sample.axes[4]-bias[1]);
   imuMessage.angular_velocity.z=MicroRos::degreesToRadians(sample.axes[5]-bias[2]);
-  if (rcl_publish(&imuPub,&imuMessage,nullptr)!=RCL_RET_OK) return false;
-  publishedSeq=sample.sampleSeq;havePublished=true;return true;
+  const bool keepSession=publish(imuPub,&imuMessage,imuHealth);
+  if (!imuHealth.consecutive) {publishedSeq=sample.sampleSeq;havePublished=true;}
+  return keepSession;
 }
 bool publishJointStates(uint32_t now) {
   if (!encoders.initialized() || !MicroRos::encoderCalibrated(MicroRosConfig::ENCODER)) return true;
@@ -370,7 +386,7 @@ bool publishJointStates(uint32_t now) {
     jointPos[i]=sample.positionRad[i];
     jointVel[i]=sample.velocityRadPerSec[i];
   }
-  return rcl_publish(&jointPub,&jointMessage,nullptr)==RCL_RET_OK;
+  return publish(jointPub,&jointMessage,jointHealth);
 }
 bool publishDiagnostics() {
   portENTER_CRITICAL(&mux);
@@ -387,6 +403,8 @@ bool publishDiagnostics() {
   const bool pidOn=MicroRos::pidConfigured(MicroRosConfig::PID) && encCalibrated;
   value(0,"%s",connected?"true":"false");value(1,"%s",enabled?"true":"false");value(2,"%s",reason);
   value(3,"%s",calibrated?(pidOn?"verified_pid_closed_loop":"verified_open_loop"):"UNCONFIGURED_MOVE_BLOCKED");
+  diagMessage.header.stamp={};
+  if (synchronized && !stamp(diagMessage.header.stamp,0)) synchronized=false;
   value(4,"%s",synchronized?"synced":"UNSYNCED_IMU_NOT_PUBLISHED");
   value(5,"%s",imuTaskReady && sample.initialized?"true":"false");
   value(6,"%s",sample.readStatus);value(7,"%lu",static_cast<unsigned long>(sample.sampleSeq));
@@ -416,16 +434,22 @@ bool publishDiagnostics() {
         boot.receivedBytes[0],boot.receivedBytes[1],
         sample.lastReadFailureStage?sample.lastReadFailureStage:"none",sample.lastReadFailureCode,
         boot.directIds[0],boot.directIds[1]);
-  diagStatus.level=(calibrated && encCalibrated && sample.initialized && sample.valid)?0:1;
+  value(18,"imu=%lu joint=%lu diag=%lu",static_cast<unsigned long>(imuHealth.errors),
+        static_cast<unsigned long>(jointHealth.errors),static_cast<unsigned long>(diagHealth.errors));
+  value(19,"baud=%lu sessions=%lu ping_errors=%lu sync_errors=%lu",
+        static_cast<unsigned long>(MicroRosConfig::BAUD),static_cast<unsigned long>(sessions),
+        static_cast<unsigned long>(pingErrors),static_cast<unsigned long>(syncErrors));
+  diagStatus.level=(synchronized && calibrated && encCalibrated && sample.initialized &&
+                    sample.valid && uint32_t(millis()-sample.lastUpdate)<Config::IMU_STALE_MS)?0:1;
   std::snprintf(diagText,sizeof(diagText),"%s",reason);diagStatus.message.size=std::strlen(diagText);
-  diagMessage.header.stamp={};
-  if (synchronized && !stamp(diagMessage.header.stamp,0)) synchronized=false;
-  return rcl_publish(&diagPub,&diagMessage,nullptr)==RCL_RET_OK;
+  return publish(diagPub,&diagMessage,diagHealth);
 }
 enum class State { WAIT_AGENT, CREATE, RUN, LOST, FAULT };
 void rosTask(void *) {
   State state=State::WAIT_AGENT;
-  uint32_t next=0,lastPing=0,lastImu=0,lastJoint=0,lastDiag=0,lastSync=0;
+  using Job=MicroRos::TelemetrySchedule::Job;
+  MicroRos::TelemetrySchedule schedule;
+  uint32_t next=millis();
   uint8_t pingFailures=0;
   for (;;) {
     const uint32_t now=millis();
@@ -438,24 +462,28 @@ void rosTask(void *) {
       disconnected("ENTITY_CREATION");
       if (createEntities()) {
         portENTER_CRITICAL(&mux);control.connect();portEXIT_CRITICAL(&mux);
-        lastPing=lastImu=lastJoint=lastDiag=lastSync=millis();pingFailures=0;state=State::RUN;
+        schedule.start(millis(),synchronized);pingFailures=0;state=State::RUN;
       } else { disconnected("ENTITY_CREATION_FAILED");state=State::LOST; }
     } else if (state==State::RUN) {
-      bool ok=true;
-      if (uint32_t(now-lastPing)>=500) {
-        lastPing=now;
-        if (rmw_uros_ping_agent(50,2)==RMW_RET_OK) pingFailures=0;
-        else if (++pingFailures>=3) ok=false;
-      }
+      // Service cmd_vel before each bounded transport operation.
+      const auto code=rclc_executor_spin_some(&executor,RCL_MS_TO_NS(2));
+      bool ok=code==RCL_RET_OK || code==RCL_RET_TIMEOUT;
       if (ok) {
-        const auto code=rclc_executor_spin_some(&executor,RCL_MS_TO_NS(5));
-        ok=code==RCL_RET_OK || code==RCL_RET_TIMEOUT;
-      }
-      if (ok && uint32_t(now-lastImu)>=MicroRosConfig::IMU_PUBLISH_MS) {lastImu=now;ok=publishImu();}
-      if (ok && uint32_t(now-lastJoint)>=MicroRosConfig::ENCODER.publishMs) {lastJoint=now;ok=publishJointStates(millis());}
-      if (ok && uint32_t(now-lastDiag)>=1000) {lastDiag=now;ok=publishDiagnostics();}
-      if (ok && uint32_t(now-lastSync)>=5000) {
-        lastSync=now;synchronized=rmw_uros_sync_session(100)==RMW_RET_OK && rmw_uros_epoch_synchronized();
+        const uint32_t tick=millis();
+        switch (schedule.take(tick)) {
+          case Job::Ping:
+            if (rmw_uros_ping_agent(25,1)==RMW_RET_OK) pingFailures=0;
+            else {++pingErrors;ok=++pingFailures<3;}
+            break;
+          case Job::Sync:
+            syncClock(25);
+            if (!synchronized) schedule.retrySync(millis());
+            break;
+          case Job::Imu: ok=publishImu();break;
+          case Job::Joint: ok=publishJointStates(tick);break;
+          case Job::Diagnostics: ok=publishDiagnostics();break;
+          case Job::Idle: break;
+        }
       }
       if (!ok) {disconnected("AGENT_OR_ROS_ERROR");synchronized=false;state=State::LOST;}
     } else if (state==State::LOST) {
@@ -464,7 +492,7 @@ void rosTask(void *) {
       else {disconnected("ENTITY_CLEANUP_FAILED_REBOOT_REQUIRED");state=State::FAULT;}
     }
     // FAULT stays stopped; never loop allocating more entities after failed cleanup.
-    vTaskDelay(pdMS_TO_TICKS(5));
+    vTaskDelay(pdMS_TO_TICKS(state==State::RUN ? 2 : 5));
   }
 }
 }
@@ -475,8 +503,11 @@ void setup() {
   for (auto &motor:motors) ready=motor.begin() && ready;
   if (ready) motorReady=xTaskCreate(motorTask,"ros-deadman",4096,nullptr,4,nullptr)==pdPASS;
   if (!motorReady) {for (auto &motor:motors) motor.stop();return;}
-  if (MicroRosConfig::USE_UART0) Serial0.begin(MicroRosConfig::BAUD);
-  else Serial.begin(MicroRosConfig::BAUD);
+  if (MicroRosConfig::USE_UART0) {
+    // Queue a full diagnostic frame without blocking cmd_vel handling on TX.
+    Serial0.setTxBufferSize(2048);
+    Serial0.begin(MicroRosConfig::BAUD);
+  } else Serial.begin(MicroRosConfig::BAUD);
   set_microros_serial_transports(serialStream());
   prepareMessages();
   encoders.begin(MicroRosConfig::ENCODER);

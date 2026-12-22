@@ -25,6 +25,32 @@ from dynamuhsim_control.social import add_social_critic
 from dynamuhsim_control.semantic_map import rooms_path_for_map, validate_rooms_file
 
 
+def _navigation_network(context):
+    """Keep local navigation independent of DHCP, including the native DDS agent."""
+    env = context.environment
+    # Jazzy setup.bash exports SUBNET even on a clean shell. LAN is opt-in.
+    if (env.get("DYNAMUHSIM_DDS_MODE") == "inherit"
+            or env.get("ROS_AUTOMATIC_DISCOVERY_RANGE", "") not in ("", "LOCALHOST", "SUBNET")
+            or env.get("ROS_LOCALHOST_ONLY", "")
+            or env.get("RMW_IMPLEMENTATION", "") not in ("", "rmw_fastrtps_cpp", "rmw_fastrtps_dynamic_cpp")
+            or any(env.get(key) for key in (
+                "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER", "FASTDDS_DEFAULT_PROFILES_FILE",
+                "FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_BUILTIN_TRANSPORTS",
+            ))):
+        return [LogInfo(msg="Nav2 DDS: keeping explicit ROS/DDS environment")]
+
+    profile = Path(__file__).resolve().parents[1] / "config" / "fastdds_local.xml"
+    if not profile.is_file():
+        raise RuntimeError(f"Missing local Fast DDS profile: {profile}. Rebuild dynamuhsim_navigation.")
+    # Jazzy LOCALHOST adds its own unrestricted UDP transport. Let XML configure
+    # both discovery and data sockets, also for non-rcl participants.
+    return [
+        SetEnvironmentVariable("ROS_AUTOMATIC_DISCOVERY_RANGE", "SYSTEM_DEFAULT"),
+        SetEnvironmentVariable("FASTRTPS_DEFAULT_PROFILES_FILE", str(profile)),
+        LogInfo(msg="Nav2 DDS: local shared memory and 127.0.0.1 only"),
+    ]
+
+
 def _deep_merge(base: dict, overlay: dict) -> dict:
     merged = dict(base)
     for key, val in overlay.items():
@@ -495,6 +521,7 @@ def generate_launch_description():
     nav2_launch = OpaqueFunction(function=_nav2_bringup_setup)
 
     return LaunchDescription([
+        OpaqueFunction(function=_navigation_network),
         display_env,
         xauth_env,
         map_arg,

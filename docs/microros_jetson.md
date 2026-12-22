@@ -6,13 +6,25 @@
 web mặc định vẫn là `esp32-s3-devkitc-1`. Không có hai nguồn lệnh đồng thời.
 Không upload hoặc chạy motor trong quá trình tạo bản tích hợp này.
 
-### Đường truyền IMU đã kiểm tra trên Jetson
+### Đường truyền IMU và chuyển sang 460800 baud
 
-Jetson `10.145.89.12` chạy ROS 2 Jazzy. Đường truyền hiện tại là ICM-20948 qua
-I²C (`SDA=GPIO16`, `SCL=GPIO17`, 100 kHz) tới ESP32-S3, rồi qua USB-UART ở
-115200 baud tới micro-ROS Agent trên Jetson. Agent mở `/dev/dynamuhsim_base`,
+Jetson `10.145.89.12` chạy ROS 2 Jazzy. IMU nối qua I²C
+(`SDA=GPIO16`, `SCL=GPIO17`, 100 kHz) tới ESP32-S3. Firmware micro-ROS mới
+dùng Serial0 qua USB-UART ở **460800 baud** tới micro-ROS Agent trên Jetson. Agent mở `/dev/dynamuhsim_base`,
 trỏ đến `/dev/ttyACM0` tại thời điểm kiểm tra. IP `10.145.89.12` là địa chỉ mạng
 của Jetson. Firmware USB không cần cấu hình IP đích.
+
+Thứ tự chuyển đổi trên robot
+
+1. Ngắt nguồn công suất motor, dừng các nguồn lệnh, launch, Agent và serial monitor.
+2. Từ thư mục gốc repo, kiểm tra `/dev/dynamuhsim_base` đúng là ESP32 rồi nạp
+   `~/.platformio/penv/bin/pio run -e esp32s3_microros -t upload --upload-port /dev/dynamuhsim_base`.
+3. Chạy một Agent với `-b 460800` hoặc dùng launch có bật Agent. Cả
+   `robot.launch.py` và `wheel_odom.launch.py` lấy mặc định `agent_baud:=460800`.
+   Nếu workspace ROS dùng bản sao, build lại `dynamuhsim_bringup` và source lại
+   workspace. Nếu đang dùng firmware cũ, tạm đặt `agent_baud:=115200` hoặc
+   `-b 115200` cho tới khi nạp bản mới.
+4. Kiểm tra ba topic theo phần dưới khi xe đứng yên. Không thay baud LiDAR.
 
 Ngày 14/12/2026, Jetson nhận `/dynamuhsim/diagnostics` với `agent_connected=true`
 và `time_sync=synced`. Firmware đang chạy báo `imu_initialized=false`,
@@ -161,7 +173,7 @@ domain ở init options của bản micro-ROS trước khi build, không chỉ �
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 docker run --rm -it --platform linux/arm64 --net=host --ipc=host \
   -e ROS_DOMAIN_ID --device "$ESP_PORT:/dev/ttyESP" \
-  "microros/micro-ros-agent:$ROS_DISTRO" serial --dev /dev/ttyESP -b 115200 -v4
+  "microros/micro-ros-agent:$ROS_DISTRO" serial --dev /dev/ttyESP -b 460800 -v4
 ```
 
 Cổng có thể đổi sau reset/flash; restart container khi device mapping thay đổi.
@@ -178,7 +190,7 @@ git clone -b "$ROS_DISTRO" https://github.com/micro-ROS/micro-ROS-Agent.git src/
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --packages-select micro_ros_agent
 source install/setup.bash
-ros2 run micro_ros_agent micro_ros_agent serial --dev "$ESP_PORT" -b 115200 -v4
+ros2 run micro_ros_agent micro_ros_agent serial --dev "$ESP_PORT" -b 460800 -v4
 ```
 
 Cần các công cụ colcon/rosdep và dependency tương ứng OS; kiểm tra rosdep đã init
@@ -200,9 +212,14 @@ Encoder và IMU có trạng thái riêng. Encoder báo `ready` vẫn có thể �
 `imu_initialized=false`. IMU dùng `frame_id=imu_link`, gyro °/s đổi sang rad/s
 một lần và accel tính bằng m/s². `orientation_covariance[0]=-1` báo không có
 ước lượng hướng. Stamp lấy epoch Agent trừ tuổi mẫu trên ESP32. Khi chưa
-đồng bộ, ESP32 dừng phát mẫu IMU và báo `UNSYNCED_IMU_NOT_PUBLISHED`.
-Polling cảm biến 20 ms; publish tối đa 20 Hz, lấy mẫu mới nhất chưa công bố để
-chừa băng thông cho diagnostics ở UART 115200 (Imu khoảng 320+ byte mỗi mẫu).
+đồng bộ, ESP32 tạm dừng cả IMU và joint states, báo `UNSYNCED_IMU_NOT_PUBLISHED`
+và thử đồng bộ lại sau khoảng 100 ms. Khi đã đồng bộ, chu kỳ sync là 5 giây.
+
+Task đọc IMU nghỉ 20 ms giữa các lần đọc. ESP32 gửi mẫu mới nhất hợp lệ.
+IMU và joint states cùng có mục tiêu 20 Hz, lệch nhau 25 ms. Mỗi vòng ROS xử lý
+`cmd_vel` trước, rồi thực hiện tối đa một việc trong số publish, ping và sync.
+Khi trễ, bỏ qua các lượt đã lỡ. Diagnostics gửi 1 Hz, sau một gói joint states.
+Bộ đệm TX UART0 2048 byte cho phép task quay lại xử lý lệnh khi UART còn phát.
 Diagnostics mất cùng Agent: Jetson phải xem việc topic ngừng cập nhật là mất
 kết nối, không thể nhận một gói “agent_connected=false” qua Agent đã chết.
 
@@ -213,7 +230,21 @@ ros2 topic info /dynamuhsim/cmd_vel --verbose
 ros2 topic echo /dynamuhsim/diagnostics --qos-reliability best_effort
 ros2 topic echo /dynamuhsim/imu/data_raw --qos-reliability best_effort
 ros2 topic hz /dynamuhsim/imu/data_raw
+ros2 topic hz /dynamuhsim/joint_states
+ros2 topic hz /dynamuhsim/diagnostics
 ```
+
+Theo dõi đồng thời trong các terminal riêng trong 30 phút. Kiểm tra tần số
+gần 20/20/1 Hz, `agent_connected=true`, `time_sync=synced`, `imu_sample_seq`
+tăng và `imu_age_ms` trong khoảng 0–299. Trong diagnostics, so sánh các bộ đếm
+từ khi khởi động ESP32 ở đầu và cuối phép đo.
+
+- `link_stats` phải có `baud=460800`. Nếu `sessions` tăng, ESP32 đã tạo lại phiên.
+  Xem thêm `ping_errors` và `sync_errors` để nhận biết timeout.
+- `publish_errors` đếm số lần `rcl_publish` trả lỗi cho IMU, joint states và
+  diagnostics. Best effort không xác nhận gói đã tới Jetson, nên vẫn cần đo Hz.
+- Nếu encoder và sync tốt nhưng IMU báo `PROBE_NACK_ADDR`, xem `imu_startup`,
+  `imu_i2c_detail` và kiểm tra dây, nguồn, địa chỉ cảm biến như phần I²C bên dưới.
 
 CLI ROS từng distro có thể khác option của `topic hz`; kiểm tra `ros2 topic hz --help`
 nếu không nhận QoS option. Subscriber diagnostics/sensor phải yêu cầu best_effort;
@@ -379,7 +410,10 @@ Gửi zero như trên để STOP và mở chốt trước lần MOVE mới. Th�
 STOP phải hoạt động độc lập executor/I²C; sau reconnect phải gửi zero mới.
 
 Motor task priority 4, chu kỳ 5 ms; callback chỉ kiểm tra/ghi mailbox, không GPIO,
-Serial hay cấp phát. Agent ping hữu hạn, lỗi ROS → STOP → cleanup → backoff 500 ms.
+Serial hay cấp phát. Trong phiên, ping mỗi 500 ms, timeout cho mỗi lần ping
+hoặc sync là 25 ms. Một lỗi executor, ba lần ping thất bại liên tiếp hoặc ba lần
+gửi lỗi liên tiếp trên cùng một publisher dẫn tới STOP, cleanup và chờ 500 ms.
+Một lần gửi thành công chỉ xóa chuỗi lỗi của chính publisher đó.
 Cleanup lỗi giữ FAULT/STOP và cần reboot, không cấp phát lặp gây leak. IMU lỗi
 không khóa PWM. Thay đổi generation/session web không liên quan bản ROS riêng.
 
