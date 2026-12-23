@@ -1,11 +1,11 @@
-"""Full52 Social-STGCNN inference on metric tracks in odom."""
+"""Social-STGCNN inference on metric tracks in odom."""
 
 import hashlib
 import os
+from dataclasses import dataclass
 
 import numpy as np
 
-DIGEST = "365263639e4182da7f622fed3ee737c27c3dd17093db6ca3a9db506d93aeaced"
 STEP_NS = 100_000_000
 MAX_AGE_NS = 250_000_000
 MAX_TRACKS = 12
@@ -13,15 +13,49 @@ SIZE = 120
 RESOLUTION = 0.05
 RADIUS = 0.30
 SIGMA = 0.45
-SCALE = 10.0  # decimetres, including during graph construction
 
 
-def graph(history):
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    filename: str
+    step_ns: int
+    units_per_metre: float
+    digest: str
+
+    def status(self):
+        return {"social_profile": self.name, "step_ns": self.step_ns,
+                "history_s": 7 * self.step_ns / 1e9, "horizon_s": 12 * self.step_ns / 1e9}
+
+
+FULL52 = Profile("full52", "stgcnn.onnx", STEP_NS, 10.0,
+                 "365263639e4182da7f622fed3ee737c27c3dd17093db6ca3a9db506d93aeaced")
+ETH = Profile("eth", "stgcnn_eth.onnx", 400_000_000, 1.0,
+              "7feb9555f816412e6763563b4f7b747984865b566a28e87faf926c3d920ff4a5")
+PROFILES = {p.name: p for p in (FULL52, ETH)}
+
+
+def checked_profile(path, data):
+    digest = hashlib.sha256(data).hexdigest()
+    for profile in PROFILES.values():
+        if path.name == profile.filename and digest == profile.digest:
+            return profile
+    raise ValueError(f"Unknown Social-STGCNN model or checksum mismatch: {path}")
+
+
+def preview_slice(costs, step_ns):
+    """Same +0.6 s RViz preview for both profiles, as interpolated by MPPI."""
+    if step_ns == STEP_NS:
+        return costs[6]
+    return np.rint((costs[1].astype(np.float32) + costs[2]) * .5).astype(np.uint8)
+
+
+def graph(history, scale=FULL52.units_per_metre):
     """Match the training seq_to_graph for one scene of N x 8 x 2 positions."""
     h = np.asarray(history, np.float32)
     if h.ndim != 3 or h.shape[1:] != (8, 2) or not len(h) or not np.isfinite(h).all():
         raise ValueError("Invalid STGCNN history")
-    v = np.diff(h, axis=1, prepend=h[:, :1]) * SCALE
+    v = np.diff(h, axis=1, prepend=h[:, :1]) * scale
     v = v.transpose(1, 0, 2)
     d = np.linalg.norm(v[:, :, None] - v[:, None, :], axis=-1)
     eye = np.eye(len(h), dtype=np.float32)
@@ -34,8 +68,7 @@ def graph(history):
 class Predictor:
     def __init__(self, path, backend=None):
         data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != DIGEST:
-            raise ValueError(f"Full52 ONNX checksum mismatch: {path}")
+        self.profile = checked_profile(path, data)
         self.backend = backend or os.environ.get("DYNAMUHSIM_SOCIAL_BACKEND", "tensorrt")
         if self.backend == "tensorrt":
             from tensorrt_backend import TensorRTEngine
@@ -56,12 +89,12 @@ class Predictor:
 
     def __call__(self, history):
         h = np.asarray(history, np.float32)
-        v, lap = graph(h)
+        v, lap = graph(h, self.profile.units_per_metre)
         params = self.net(v, lap) if self.backend == "tensorrt" else self.net.run(["params"], {"v": v, "a": lap})[0]
         if params.shape != (1, 5, 12, len(h)) or not np.isfinite(params).all():
             raise ValueError("Invalid STGCNN output")
         delta = params[0, :2].transpose(2, 1, 0)
-        return h[:, -1:] + delta.cumsum(axis=1) / SCALE
+        return h[:, -1:] + delta.cumsum(axis=1) / self.profile.units_per_metre
 
     def raster(self, center, paths, *, with_mask=True):
         if self.backend == "tensorrt" and len(paths):

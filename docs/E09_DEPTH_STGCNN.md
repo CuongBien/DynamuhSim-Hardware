@@ -10,8 +10,8 @@ mẫu depth trong vùng thân người mà YOLO phát hiện, lọc ngoại lai,
 | D435i | RGB8, Z16 đã align, CameraInfo màu ở 640×480, 15 FPS | Cùng kích thước và frame quang học, chênh thời gian tối đa 40 ms |
 | YOLO26n TensorRT | `/perception/human_detections`, kiểu `HumanDetectionArray` | Lớp person, mặc định tin cậy ≥ 0,45. Depth 0,25–8 m, ít nhất 12 mẫu trong vùng đo |
 | Tracker | Tọa độ XY theo mét trong `odom`, tối đa 12 ID | Chỉ nhận vị trí hữu hạn, có depth và TF. Bỏ ảnh cũ, sai frame hoặc trùng timestamp |
-| Social-STGCNN | 8 mẫu lịch sử cách 0,1 giây → 12 vị trí tương lai | Dùng timestamp ảnh RGB xuyên suốt. Mất quan sát quá 0,2 giây thì tạo ID mới |
-| MPPI | `/social/grid` khi chọn `mppi`, `/shadow/grid` khi quan sát | Best effort, hàng đợi 1. Critic bỏ lưới quá 250 ms và tiếp tục dùng các critic nền |
+| Social-STGCNN | 8 mẫu cách 0,1 giây (Full52) hoặc 0,4 giây (ETH) → 12 vị trí tương lai | Dùng timestamp ảnh RGB xuyên suốt. ID đủ lịch sử được ngoại suy tối đa 0,5 giây khi sót nhận diện, quá mức đó thì tạo ID mới |
+| MPPI | `/social/grid` khi chọn `mppi`, `/shadow/grid` khi quan sát | Best effort, hàng đợi 1. Launch đặt tuổi lưới tối đa cho critic là 600 ms |
 
 Khi không phát hiện người, node phát lưới chi phí bằng 0. Nếu có phát hiện nhưng
 không có vị trí 3D hợp lệ, node bỏ khung đó. Không có dự báo không có nghĩa là
@@ -21,15 +21,67 @@ Chọn `social_source:=depth` khi cần đối chứng hình học, ví dụ cam
 chỉ thấy chân. Chế độ này không chạy YOLO và có thể bắt cả ghế hoặc xe đẩy.
 Hai chế độ dùng chung tracker, model và critic. Không tự đổi nguồn khi lỗi.
 
+[V3 Full52](SOCIAL_V3.md) thêm `social_planning:=predictive` khi chạy MPPI.
+Đây là mặc định với `mppi` + `full52`. Chế độ `grid` hỗ trợ cả hai checkpoint.
+
+## Đổi thời gian dự báo giữa Full52 và ETH
+
+Chọn `social_profile` khi khởi chạy. Dừng phiên cũ bằng Ctrl+C trước khi đổi.
+Tham số chỉ đọc trong phiên, độc lập với `social_mode`, `social_backend` và `drive_mode`.
+
+| social_profile | Checkpoint | Bước | Khoảng từ mẫu đầu đến mẫu thứ 8 | 12 bước dự báo |
+|---|---|---|---|---|
+| `full52` (mặc định) | `stgcnn.onnx`, đầu vào đềximét | 100 ms | 0,7 s | 1,2 s |
+| `eth` | [ONNX ETH](../ros2/mecanum_social_grid/model/stgcnn_eth.onnx), đầu vào mét | 400 ms | 2,8 s | 4,8 s |
+
+Tracker vẫn nhận quan sát ở nhịp cảm biến. Khoảng 400 ms dùng để nội suy
+lịch sử và đặt mốc tương lai, không phải chu kỳ camera. Trong lúc thu lịch sử
+hoặc khi track bị giữ tĩnh, lưới lặp vị trí hiện tại. ETH cần giữ ID lâu hơn
+Full52 nên có thể bắt đầu dự báo muộn hơn. Cả hai dùng đường trung bình XY,
+không chọn mẫu tốt nhất dựa trên tương lai như lúc đánh giá benchmark.
+
+`TimedGrid.msg` có thêm `step_ns`. Build lại cả node phát và plugin MPPI,
+không trộn các workspace cũ và mới. Lưới vẫn rộng 6 × 6 m và có 13 lát.
+MPPI nội suy theo thời gian từng lát và tuổi ảnh. Với cấu hình hiện tại
+35 × 0,05 s, quỹ đạo ứng viên của robot chỉ dài 1,75 s kể cả khi ETH dự báo
+người đến 4,8 s. Các điểm nằm ngoài lưới vẫn được hiển thị trên RViz.
+
+Sau khi cài đặt, chọn một lệnh cho mỗi phiên.
+
+```bash
+bash start_social_demo.sh --synthetic social_profile:=eth
+bash start_social_demo.sh social_profile:=eth social_mode:=shadow
+bash start_social_demo.sh social_profile:=full52 social_mode:=shadow
+```
+
+Trong terminal đã source cùng workspace, dùng
+`ros2 topic echo /demo/social/tracks --once` cho demo tổng hợp hoặc
+`ros2 topic echo /social/tracks --once` cho camera. ETH phải có
+`social_profile=eth`, `step_ns=400000000`, `history_s=2.8`, `horizon_s=4.8`.
+Khi đã kiểm tra shadow, có thể thêm `social_profile:=eth` vào lệnh
+`start_social_demo.sh --navigate` hiện dùng hoặc chọn
+`bash start_web_nav.sh social_mode:=mppi social_profile:=eth`.
+[start_web_nav.sh](../start_web_nav.sh) mặc định chạy `mppi`, `fused` và V3. Thêm `social_mode:=off`
+để chạy nền. Launch trực tiếp cũng dùng các mặc định này. Quyền motor vẫn do Website cấp.
+
+### Nguồn checkpoint ETH
+
+[val_best.pth của tác giả](https://github.com/abduallahmohamed/Social-STGCNN/blob/333d3a57b4d2705e129b21aefefa09c79b2b9ae1/checkpoint/social-stgcnn-eth/val_best.pth)
+được giữ nguyên tại [tools/social-stgcnn-eth](../ros2/mecanum_social_grid/tools/social-stgcnn-eth/val_best.pth)
+với [giấy phép MIT](../ros2/mecanum_social_grid/model/LICENSE-Social-STGCNN).
+Đây là checkpoint cho bài đánh giá ETH. Robot chỉ tải bản ONNX hoặc engine TensorRT.
+Để tái tạo bản ONNX trên máy phát triển với PyTorch 2.13.0 CPU, ONNX 1.19.1
+và ONNX Runtime 1.31.0, dùng checkout của tác giả tại commit trên và chạy
+`python3 ros2/mecanum_social_grid/tools/export_eth.py /path/to/Social-STGCNN --output /tmp/stgcnn_eth.onnx`.
+Script xác minh mã nguồn, trọng số và đối chiếu PyTorch với ONNX cho 1–12 người.
+
 ## Lấy mã và cài đặt
 
 Trên Jetson, dừng phiên navigation cũ. Mở terminal mới trong môi trường ROS 2
 Jazzy của đội và vào thư mục checkout `DynamuhSim-Hardware` hiện có.
 
 ```bash
-git fetch origin
-git switch codex/e09-depth-stgcnn-mppi
-git pull --ff-only
+export DYNAMUHSIM_WS="$HOME/dynamuhsim_ros2_ws"
 bash setup_social.sh
 ```
 
@@ -45,14 +97,18 @@ engine YOLO26n. Mặc định dùng `~/.dynamuhsim/models/yolo26n_fp16.engine`.
 ONNX YOLO26n của dự án và `trtexec` trên chính Jetson.
 
 ```bash
-bash ros2/dynamuhsim_perception/scripts/build_yolo_trt_engine.sh "$HOME/yolo26_demo/yolo26n.onnx"
+CONVERT_PYTHON=/path/venv/bin/python bash ros2/dynamuhsim_perception/scripts/build_yolo_trt_engine.sh "$HOME/yolo26_demo/yolo26n.onnx"
 ```
+
+Bản FP16 được chuyển bằng NVIDIA ModelOpt AutoCast vì TensorRT 11 đã bỏ `--fp16`. Cách cài ModelOpt nằm ở đầu script. Nếu không có ModelOpt, thêm hai tham số cuối `"$HOME/.dynamuhsim/models/yolo26n_fp32.engine" fp32` rồi truyền `yolo_engine_path:=` tới file đó khi chạy.
 
 Build engine có thể mất vài phút. Dừng navigation trước khi build.
 
 Script build tuần tự các package đến `dynamuhsim_navigation` trong
-`~/dynamuhsim_ros2_ws`, cùng workspace mà [start_web_nav.sh](../start_web_nav.sh)
-nạp. Giữ nguyên vị trí repo sau khi build vì dùng symlink. Setup kiểm tra cả
+`~/dynamuhsim_ros2_ws` theo mặc định. Giữ cùng `DYNAMUHSIM_WS` khi mở terminal mới
+Khi không khai báo, [start_web_nav.sh](../start_web_nav.sh) chọn workspace đầu tiên đã build V3,
+xét `~/dynamuhsim_ros2_ws` rồi `~/dynamuhsim_rooms_ws`, và in đường dẫn đã chọn khi khởi động.
+Giữ nguyên vị trí repo sau khi build vì dùng symlink. Setup kiểm tra cả
 ROS message binding và tạo lại nếu còn mã cũ từ nhánh khác.
 Launch tự chạy riêng `human_detector_node`. Không chạy thêm
 `dynamic_perception.launch.py`. Nếu đã có node YOLO riêng đang phát
@@ -96,14 +152,15 @@ Engine được lưu trong `~/.cache/dynamuhsim/stgcnn/` (hoặc `XDG_CACHE_HOME
 tên chứa mã model, phiên bản TensorRT và kiến trúc GPU. Runtime chỉ nạp engine,
 không build trong callback hay âm thầm fallback CPU. GPU/CUDA/engine không sẵn
 sàng sẽ báo lỗi và hướng dẫn chạy lại setup. Có thể chỉ định engine đã build
-bằng `DYNAMUHSIM_SOCIAL_ENGINE=/path/stgcnn.engine`; không dùng engine từ nguồn
+bằng `DYNAMUHSIM_SOCIAL_ENGINE` cho Full52 và `DYNAMUHSIM_SOCIAL_ETH_ENGINE`
+cho ETH. Setup kiểm tra từng engine riêng. Không dùng engine từ nguồn
 không tin cậy. Engine không được commit vì phụ thuộc Jetson/TensorRT.
 
 ```bash
 bash setup_social.sh
 bash start_social_demo.sh social_backend:=tensorrt
 # Hoặc demo robot di chuyển với goal trong RViz:
-bash start_social_demo.sh --navigate drive_mode:=diff_drive social_backend:=tensorrt
+bash start_social_demo.sh --navigate social_backend:=tensorrt
 ```
 
 Log và bảng RViz ghi rõ `backend=tensorrt` / `TensorRT GPU`;
@@ -169,7 +226,7 @@ bị bỏ do độ trễ hoặc thiếu TF. Số liệu thay đổi theo lần p
 
 Kiểm tra với controller ở trạng thái inactive đã xác nhận MPPI đăng ký
 `/social/grid` cho cả hai kiểu truyền động. Có lượt thử ảnh mẫu bị gián đoạn
-quá 250 ms. Khi đó critic bỏ lưới hết hạn. Đo lại trên camera thật bằng
+quá 250 ms. Công cụ đo dùng mốc 250 ms, còn critic hiện dùng 600 ms. Đo lại bằng
 `social_check.py` và kiểm tra `grid_expirations` trước khi dùng thử có giám sát.
 
 ## Kiểm tra khi Jetson khởi động lại hoặc nghi thiếu RAM
@@ -244,7 +301,7 @@ khoảng dừng hay khả năng chống va chạm trên robot thật.
 [start_social_demo.sh](../start_social_demo.sh) là điểm chạy riêng cho chức năng
 mới của dự án. RViz hiển thị người từ YOLO + depth, ID, dự báo và chi phí MPPI. Script không gọi Website, backend HTTP hoặc `~/pbl6-web-bridge`.
 Script tự source ROS 2 và các overlay đã cài. Mặc định dùng map
-`~/maps/corridor_ktx109.yaml`, DiffDrive và mở RViz.
+`~/maps/corridor_ktx109.yaml`, Mecanum và mở RViz.
 
 Sau khi cập nhật mã, chạy `bash setup_social.sh` một lần. Dừng phiên robot và
 Website bridge cũ bằng Ctrl+C ở các terminal của chúng để tránh trùng driver
@@ -258,14 +315,14 @@ bash start_social_demo.sh
 ```
 
 Script chạy driver/odometry, map/AMCL, Nav2, node AI ở `shadow` và RViz.
-Cho người đi ngang trước camera ít nhất 0,7 giây. Quan sát đường xám, chấm xanh,
+Cho người đi ngang trước camera ít nhất 0,7 giây (ETH cần 2,8 giây). Quan sát đường xám, chấm xanh,
 đường cam và các mốc tương lai. Chưa cần đặt goal để xem AI dự báo.
 Mặc định cả `enable_motor_output` và `auto_authorize_nav` đều tắt.
 
 **Demo robot tránh người và nhận goal trực tiếp trong RViz — chọn một:**
 
 ```bash
-bash start_social_demo.sh --navigate drive_mode:=diff_drive
+bash start_social_demo.sh --navigate
 # Hoặc, sau khi Ctrl+C phiên trên:
 bash start_social_demo.sh --navigate drive_mode:=mecanum
 ```
@@ -327,7 +384,7 @@ xuống là góc dương. Kiểm tra bản đồ mặt sàn khi motor còn ngắ
 Trong khu vực sàn phẳng đã kiểm tra, có thể chạy demo chậm bằng:
 
 ```bash
-bash start_social_demo.sh --navigate drive_mode:=diff_drive flat_floor_demo:=true
+bash start_social_demo.sh --navigate flat_floor_demo:=true
 ```
 
 Chế độ này giữ D435i để phát hiện vật thấp, LiDAR, Collision Monitor và kiểm
@@ -439,17 +496,17 @@ số track đang dự báo/đứng yên/đang gom lịch sử, tuổi ảnh và 
 
 | Hiển thị | Ý nghĩa |
 |---|---|
-| Đường xám | 8 mẫu nội suy từ quan sát thật, phủ 0,7 giây lịch sử |
+| Đường xám | 8 mẫu nội suy, phủ 0,7 s (Full52) hoặc 2,8 s (ETH) |
 | Chấm xanh + ID | Vị trí người trong `odom` hoặc cụm hình học nếu chọn `depth` |
-| Đường cam + 12 chấm | Vị trí AI dự báo, từ +0,1 đến +1,2 giây |
-| Nhãn +0,3 / +0,6 / +0,9 / +1,2 s | Mốc thời gian trên đúng đường dùng để tạo lưới |
+| Đường cam + 12 chấm | Dự báo từ +0,1 đến +1,2 s (Full52) hoặc +0,4 đến +4,8 s (ETH) |
+| Nhãn thời gian | Bước 3, 6, 9 và 12 của profile đã chọn |
 | Đĩa mờ | Bán kính chiếm chỗ 0,30 m, không phải khoảng tin cậy xác suất |
-| Lớp chi phí +0,6 s | Lát thời gian thứ 6 của lưới social |
+| Lớp chi phí +0,6 s | Bước 6 (Full52) hoặc nội suy giữa bước 1 và 2 (ETH) |
 | Đường xanh lá trong demo Nav2 | Kế hoạch toàn cục Nav2 `/plan` |
 | Đường tím | Quỹ đạo tối ưu của robot `/optimal_trajectory` khi MPPI thực thi FollowPath |
 | Lớp MPPI `/trajectories` (bật trong Displays khi cần) | Các quỹ đạo ứng viên và lựa chọn của MPPI |
 
-Track mới hiện màu vàng trong lúc chưa đủ 0,7 giây dữ liệu. Track đứng yên
+Track mới hiện màu vàng trong lúc chưa đủ lịch sử. Track đứng yên
 hiện `STILL`, giữ vùng chiếm chỗ ở hiện tại và không vẽ đường tương lai giả.
 Mất dữ liệu hợp lệ quá 250 ms sẽ xóa dự báo cũ và hiện `STALE INPUT`;
 `WAITING` nghĩa là chưa có bộ depth/CameraInfo/TF mới hợp lệ. Nếu góc nhìn lệch
@@ -457,7 +514,7 @@ sau khi robot di chuyển, dùng Views → Target Frame = `base_footprint` hoặ
 Focus Camera để đưa robot về giữa màn hình.
 
 Kịch bản trình bày: cho một người đi ngang trước camera và giữ trong ảnh trên
-0,7 giây; chỉ rõ đường lịch sử và đường dự báo, sau đó thử đứng yên và đổi
+0,7 giây với Full52 hoặc 2,8 giây với ETH. Quan sát hai đường rồi thử đứng yên và đổi
 hướng. Chạy `shadow` trước, rồi khởi động lại với `mppi` để đối chiếu đường
 robot và vùng dự báo. Kiểm tra `social_check.py` bên dưới để xác nhận controller
 thực sự subscribe. Có đường AI trong RViz chỉ chứng minh dự báo đang được
@@ -510,7 +567,7 @@ ros2 launch mecanum_social_grid social_depth.launch.py
 
 **Terminal B** dùng cùng ROS_DOMAIN_ID. Đợi camera và odometry ổn định vài giây.
 Cho một người đi ngang ở 1,5 m, 1,6 m và 1,7 m. Giữ người trong trường nhìn
-ít nhất 0,7 giây mỗi lượt. Thử thêm lúc đứng yên, đổi hướng, đi gần tường
+ít nhất 0,7 giây (ETH cần 2,8 giây) mỗi lượt. Thử thêm lúc đứng yên, đổi hướng, đi gần tường
 và khi không có người để xem vật nào bị nhận nhầm.
 
 ```bash
@@ -547,7 +604,7 @@ Dừng phiên shadow bằng Ctrl+C. Tránh chạy hai driver camera hoặc hai n
 báo. Trong thư mục repo, dùng lại các đối số map và các lớp bảo vệ của đội.
 
 ```bash
-bash start_web_nav.sh social_mode:=mppi social_weight:=6.0
+bash start_web_nav.sh social_mode:=mppi social_weight:=8.0
 ```
 
 Vẫn giữ robot đứng yên. Ở terminal B đã source, kiểm tra controller và cho
@@ -559,10 +616,10 @@ ros2 param get /controller_server FollowPath.SocialGridCritic.cost_weight
 ros2 run mecanum_social_grid social_check.py --mode mppi --seconds 30
 ```
 
-Tìm `SocialGridCritic`, trọng số 6,0 và `controller_subscribed` bằng `true`.
+Tìm `SocialGridCritic`, trọng số 8,0 và `controller_subscribed` bằng `true`.
 Khi thực thi FollowPath, log `SocialGridCritic active, weighted spread` xuất
 hiện lần đầu có chênh lệch điểm giữa các quỹ đạo. Có thể chưa có log khi đứng yên.
-Trọng số 6,0 dùng để thử nghiệm. Đặt `social_weight:=0.0` cho lượt đối chứng
+Trọng số 8,0 dùng để thử nghiệm. Đặt `social_weight:=0.0` cho lượt đối chứng
 giữ tải AI. Khởi động lại với `bash start_web_nav.sh social_mode:=off` để quay về
 mặc định. Không cần sửa YAML gốc.
 
@@ -620,9 +677,9 @@ Khi chạy thử `social_source:=depth`, đổi lệnh đo sang
   `/social/slice` hiển thị kết quả dùng trong lưới. `/social/occupancy` là mặt nạ
   bán kính 0,30 m, chỉ phát khi có subscriber.
 - `/shadow/grid` hoặc `/social/grid` chứa 13 lớp 120×120 ô, 5 cm/ô. Critic
-  nội suy theo vị trí và tuổi lưới, bỏ qua dữ liệu sai frame hoặc quá 250 ms.
-  MPPI giữ 35 bước × 0,05 giây. Chi phí social chỉ áp dụng trong 1,2 giây kể
-  từ ảnh, phần còn lại do các critic sẵn có chấm.
+  nội suy theo vị trí, `step_ns` và tuổi lưới. Chế độ grid chấm đến hết quỹ đạo robot
+  hoặc hết dự báo người tùy mốc nào đến trước. Giới hạn tuổi khi phát là
+  250 ms (RGB-D/depth) hoặc 400 ms (fused), giới hạn khi chấm là 600 ms.
 
 ## Giới hạn trước khi chạy thật
 

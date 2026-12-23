@@ -86,7 +86,7 @@ def generate_launch_description():
                 launch_arguments={
                     "use_urdf": "false",
                     "enable_pointcloud": "false",
-                    "align_depth": "false",
+                    "align_depth": "true",  # people detection needs depth aligned to colour
                     "rviz": "false",
                 }.items(),
             ),

@@ -5,9 +5,22 @@ Chi tiết về [điểm phòng](README_ROOMS.md) và [gửi ảnh cho web serve
 
 ## RViz nhận goal nhưng robot đứng yên (`Failed to make progress`)
 
-MPPI `Omni` và `velocity_smoother` phải cùng cho phép trục ngang: profile mặc
-định dùng `vy_max=0.20 m/s`, smoother giới hạn `vy` ở `[-0.20, 0.20] m/s`
-với gia tốc/giảm tốc ngang `±1.5 m/s²`. Nếu smoother giữ các giới hạn ngang
+`drive_mode` mặc định là `mecanum`; `diff_drive` chỉ chạy khi truyền tham số này.
+MPPI `Omni` và `velocity_smoother` phải cùng cho phép trục ngang.
+Mecanum chạy kiểu hỗn hợp: khi còn xa đích (> 0.8 m) `PathAngleCritic` giữ đầu xe
+theo đường đi như diff-drive; trong 0.8 m cuối hoặc khi phải né vật cản, xe được đi
+ngang (`vy_max=0.25 m/s`) và lùi ngắn (`vx_min=-0.12 m/s`). Tăng `vy_std` thì xe đi
+ngang nhiều hơn, giảm thì ít hơn. Khi không tiến triển trong 8 giây, `config/navigate_with_backoff.xml`
+cho xe lùi 0.30 m ngay rồi thử lại. Nếu vẫn kẹt, các lần sau lần lượt là xóa costmap, chờ 3 giây, xoay 90°.
+Smoother phải cho `vx` âm thì lệnh lùi mới tới motor. Kiểm tra thứ tự này, không cần robot, bằng
+`ROS_DOMAIN_ID=<miền trống> python3 tests/check_recovery_tree.py`.
+
+Dự báo người bằng AI (`social_mode:=mppi`, V3) bật mặc định ở `navigation`, `rviz_navigation` và
+`first_navigation`. `social_weight` (mặc định 8.0) là trọng số chi phí dự báo trong MPPI.
+Tắt bằng `social_mode:=off`. Xem [SOCIAL_V3.md](../../docs/SOCIAL_V3.md).
+Mọi launch dùng chung các giá trị này. Với `use_traversability_safety`, bộ kiểm tra sàn
+vẫn có quyền chặn lệnh đi ngang hoặc lùi vào chỗ camera chưa thấy sàn.
+Nếu smoother giữ các giới hạn ngang
 bằng 0, lệnh đi ngang từ MPPI bị triệt tiêu hoàn toàn và Nav2 có thể liên
 tục replanning rồi báo không tiến triển. `allow_strafe:=false` trong
 `navigation.launch.py` chuyển cả MPPI sang `DiffDrive` và khóa trục ngang
@@ -109,9 +122,12 @@ tra số publisher bằng 0. ESP32 có thể hiện là subscriber.
 
 ## E06.2 — Lượt tự hành 0,5 m có giám sát
 
+Đây là bài thử có giám sát, không phải đường chạy thật. Chạy thật dùng `navigation.launch.py`
+(qua `start_web_nav.sh`).
+
 Giữ E05 và kiểm tra chấm LiDAR khớp vách. Dừng launch E06.1 cùng teleop
 và bridge cũ. Đánh dấu A và B cách nhau 0,50 m trên sàn, đặt robot tại A
-và căn hướng thẳng đến B. Người giám sát đứng cạnh công tắc ngắt nguồn motor.
+và căn hướng thẳng đến B. Chừa trống ít nhất 0,5 m phía sau vì xe lùi 0,30 m khi kẹt. Người giám sát đứng cạnh công tắc ngắt nguồn motor.
 
 Launch E06.2 mặc định chuyển đầu ra bridge sang `/e062/dry_run_motor_cmd_vel`.
 Chỉ chọn topic của ESP32 sau khi khu vực đã sẵn sàng và bạn đã kiểm tra
@@ -134,11 +150,13 @@ ros2 run dynamuhsim_navigation first_navigation_trial.py --confirmed \
   | tee "$HOME/e062_trial_$(date +%Y%m%d_%H%M%S).log"
 ```
 
-MPPI chạy `DiffDrive` với profile mặc định `drive_profile:=pwm45` (`vx_max=0.27`,
-`wz_max=0.35`, `vy_max=0`): bridge bù dead-zone đẩy lệnh tiến sang `0.45 m/s`
+`drive_mode` mặc định là `mecanum` (MPPI `Omni`), truyền `drive_mode:=diff_drive` để
+khóa trục ngang; script thử tự đọc chế độ từ bridge. Profile mặc định
+`drive_profile:=pwm45` (`vx_max=0.27`, `vy_max=0.15`, `wz_max=0.35`): bridge bù dead-zone đẩy lệnh tiến sang `0.45 m/s`
 (~`126/255` PWM) khi `vx >= 0.04 m/s`, đồng thời giữ giới hạn xoay thấp `<= 0.35 rad/s`.
-Cây hành vi chỉ tính đường và bám đường; progress checker yêu cầu tối thiểu
-5 cm trong 8 giây. Nếu muốn chạy thử profile không bù dead-zone (`<= 0.10 m/s`),
+Lệnh đi qua smoother, Collision Monitor rồi mới tới bridge. Khi không đi được 5 cm trong
+8 giây, xe thoát kẹt như khi chạy thật (lùi 0,30 m trước); báo cáo ghi số lần ở `recoveries`.
+Launch tự mở camera cho AI. Nếu E05 đã mở camera, thêm `use_camera:=false`. Nếu muốn chạy thử profile không bù dead-zone (`<= 0.10 m/s`),
 truyền `drive_profile:=limited` kèm `--limited`.
 So sánh quãng đường và hướng đo bằng dấu sàn với báo cáo từ encoder và AMCL.
 
@@ -153,7 +171,9 @@ ARG="motor_cmd_topic:=/dynamuhsim/cmd_vel"
 ros2 launch dynamuhsim_navigation rviz_navigation.launch.py $ARG
 ```
 
-Launch mở `planner_server`, `controller_server` (MPPI), `velocity_smoother`,
+`drive_mode` mặc định là `mecanum`, đầu xe theo đường và đi ngang khi gần đích hoặc cần né; thêm
+`drive_mode:=diff_drive` để khóa trục ngang. AI dự báo người bật mặc định và launch tự mở camera,
+trừ khi `use_depth_costmap:=true` (E05 đã mở). Nếu E05 mở camera vì lý do khác, thêm `use_camera:=false`. Launch mở `planner_server`, `controller_server` (MPPI), `velocity_smoother`,
 `behavior_server`, `bt_navigator` (có replanning mặc định và nhận `/goal_pose`
 từ công cụ **Nav2 Goal** trên `rviz/nav2.rviz`), và `cmd_vel_bridge` với bù
 dead-zone cho cả tiến/lùi (`min_vx_active=0.42..0.48`) và xoay tại chỗ

@@ -12,7 +12,7 @@ from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDesc
 from launch.conditions import IfCondition, UnlessCondition
 from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -20,8 +20,11 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
-from dynamuhsim_control.motion_config import apply_flat_floor_limits, apply_strafe_policy, resolve_drive_mode
+from dynamuhsim_control.motion_config import (
+    apply_flat_floor_limits, apply_strafe_policy, resolve_drive_mode,
+)
 from dynamuhsim_control.social import add_social_critic
+from dynamuhsim_control.social_launch import forecaster_actions, social_arguments, social_settings
 from dynamuhsim_control.semantic_map import rooms_path_for_map, validate_rooms_file
 
 
@@ -184,9 +187,11 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         overlay_path = os.path.join(nav_share, "config", filename)
         with open(overlay_path, "r", encoding="utf-8") as handle:
             base_cfg = _deep_merge(base_cfg, yaml.safe_load(handle) or {})
-    apply_strafe_policy(
-        base_cfg, LaunchConfiguration("allow_strafe").perform(context).lower() == "true",
-    )
+    allow_strafe = LaunchConfiguration("allow_strafe").perform(context).lower() == "true"
+    apply_strafe_policy(base_cfg, allow_strafe)
+    base_cfg.setdefault("bt_navigator", {}).setdefault("ros__parameters", {}).setdefault(
+        "default_nav_to_pose_bt_xml",
+        str(Path(__file__).resolve().parents[1] / "config/navigate_with_backoff.xml"))
     if flat_floor_demo:
         apply_flat_floor_limits(base_cfg)
     if wheel_ekf:
@@ -208,26 +213,10 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         )
     if mask:
         add_keepout_filters(base_cfg)
-    social_actions = []
-    mode = LaunchConfiguration("social_mode", default="off").perform(context)
-    if mode in ("shadow", "mppi"):
-        if mode == "mppi":
-            add_social_critic(base_cfg, LaunchConfiguration("social_weight", default="6.0").perform(context))
-        social_share = get_package_share_directory("mecanum_social_grid")
-        social_actions.append(GroupAction(scoped=True, actions=[
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(os.path.join(social_share, "launch", "social_depth.launch.py")),
-                launch_arguments={
-                    "social_mode": mode,
-                    "social_source": LaunchConfiguration("social_source"),
-                    "social_start_yolo": LaunchConfiguration("social_start_yolo"),
-                    "yolo_engine_path": LaunchConfiguration("yolo_engine_path"),
-                    "social_backend": LaunchConfiguration("social_backend", default="tensorrt"),
-                    "use_sim_time": "false",
-                    "rviz": "false",
-                }.items(),
-            )
-        ]))
+    mode, planning, _, weight = social_settings(context)
+    if mode == "mppi":
+        add_social_critic(base_cfg, weight, planning)
+    social_actions = forecaster_actions(context)
     runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
     directory = Path(runtime_config.name)
     if mask and use_traversability:
@@ -239,7 +228,7 @@ def _nav2_bringup_setup(context, *args, **kwargs):
     if LaunchConfiguration("rviz", default="false").perform(context).lower() == "true":
         rviz_config = Path(nav_share) / "rviz" / "nav2.rviz"
         if mode in ("shadow", "mppi"):
-            social_rviz = Path(social_share) / "rviz" / "social_depth.rviz"
+            social_rviz = Path(get_package_share_directory("mecanum_social_grid")) / "rviz" / "social_depth.rviz"
             config = yaml.safe_load(rviz_config.read_text(encoding="utf-8"))
             manager = config["Visualization Manager"]
             social = yaml.safe_load(social_rviz.read_text(encoding="utf-8"))["Visualization Manager"]
@@ -526,27 +515,7 @@ def generate_launch_description():
         xauth_env,
         map_arg,
         params_arg,
-        DeclareLaunchArgument(
-            "social_mode", default_value="off", choices=["off", "shadow", "mppi"],
-            description="Social-STGCNN. Only mppi adds SocialGridCritic.",
-        ),
-        DeclareLaunchArgument(
-            "social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"],
-            description="YOLO person + aligned depth, E09.4 LiDAR+RGB-D semantic fusion (fused), or raw depth geometry.",
-        ),
-        DeclareLaunchArgument(
-            "social_start_yolo", default_value="true", choices=["true", "false"],
-            description="Set false to reuse an external /perception/human_detections publisher.",
-        ),
-        DeclareLaunchArgument("yolo_engine_path", default_value="~/.dynamuhsim/models/yolo26n_fp16.engine"),
-        DeclareLaunchArgument(
-            "social_weight", default_value="6.0",
-            description="Non-negative MPPI social cost weight. Zero disables its contribution.",
-        ),
-        DeclareLaunchArgument(
-            "social_backend", default_value=EnvironmentVariable("DYNAMUHSIM_SOCIAL_BACKEND", default_value="tensorrt"),
-            choices=["tensorrt", "cpu"], description="GPU TensorRT by default; cpu is an explicit reference/test mode.",
-        ),
+        *social_arguments(),
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
         rooms_file_arg,

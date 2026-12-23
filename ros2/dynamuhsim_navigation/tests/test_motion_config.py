@@ -1,6 +1,7 @@
 """Keep the controller's feasible motion feasible downstream, without hardware."""
 from pathlib import Path
 import sys
+import xml.etree.ElementTree as ET
 
 import pytest
 import yaml
@@ -10,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from dynamuhsim_control.motion_config import apply_strafe_policy  # noqa: E402
+from dynamuhsim_control.social import social_overrides  # noqa: E402
 
 
 def load_profile(overlay=None):
@@ -62,3 +64,36 @@ def test_enabled_strafe_preserves_custom_motion_limits():
     expected = load_profile("rviz_navigation.yaml")
     apply_strafe_policy(config, allow_strafe=True)
     assert config == expected
+
+
+@pytest.mark.parametrize("allow_strafe", [True, False])
+@pytest.mark.parametrize("overlay", [None, "rviz_navigation.yaml"])
+def test_hybrid_faces_the_path_then_strafes_near_the_goal_and_can_back_off(overlay, allow_strafe):
+    config = load_profile(overlay)
+    apply_strafe_policy(config, allow_strafe)
+    controller = config["controller_server"]["ros__parameters"]["FollowPath"]
+    angle = controller["PathAngleCritic"]
+    assert angle["enabled"] and angle["max_angle_to_furthest"] <= 0.2
+    assert 0.5 <= angle["threshold_to_consider"] <= 1.0
+    assert (controller["vy_max"] > 0.0) is allow_strafe
+    tree = ET.parse(ROOT / "config/navigate_with_backoff.xml")
+    actions = [node.tag for node in tree.find(".//RoundRobin")]
+    assert actions == ["BackUp", "Sequence", "Wait", "Spin"]
+    # The smoother filters recovery commands too: a zero limit would discard BackUp.
+    speed = float(tree.find(".//BackUp").get("backup_speed"))
+    assert config["velocity_smoother"]["ros__parameters"]["min_velocity"][0] <= -speed
+
+
+def test_critic_weights_use_names_nav2_reads():
+    controller = load_profile()["controller_server"]["ros__parameters"]["FollowPath"]
+    for critic in controller["critics"]:
+        assert "cost_weight" in controller[critic], critic
+
+
+def test_file_based_profiles_keep_their_critics_and_add_the_forecast_cost():
+    profiles = [ROOT / "config/nav2_mecanum.yaml", ROOT / "config/rviz_navigation.yaml"]
+    extra = social_overrides(profiles, {"FollowPath.vy_max": 0.0, "FollowPath.motion_model": "DiffDrive"}, 8, "predictive")
+    base = yaml.safe_load(profiles[1].read_text())["controller_server"]["ros__parameters"]["FollowPath"]["critics"]
+    assert extra["FollowPath.critics"] == [*base, "SocialGridCritic"]
+    assert extra["FollowPath.SocialGridCritic.cost_weight"] == 8.0
+    assert extra["FollowPath.SocialGridCritic.lateral_speed"] == 0.0

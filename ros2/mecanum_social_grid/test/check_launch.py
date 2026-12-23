@@ -41,6 +41,10 @@ class LaunchTests(unittest.TestCase):
             explicit = self.drive_context(social_backend="cpu")
         self.assertEqual(default["social_backend"], "tensorrt")
         self.assertEqual(explicit["social_backend"], "cpu")
+        self.assertEqual(default["social_profile"], "full52")
+        self.assertEqual(self.drive_context(social_profile="eth")["social_profile"], "eth")
+        for mode in ("shadow", "mppi"):
+            self.assertEqual(runtime(social_mode=mode), runtime(social_mode=mode, social_profile="eth"))
 
     def drive_context(self, **options):
         context = LaunchContext()
@@ -51,15 +55,37 @@ class LaunchTests(unittest.TestCase):
         LAUNCH["_validate_drive_mode"](context)
         return context.launch_configurations
 
+    def test_v3_requires_full52_mppi_and_preserves_safety(self):
+        default = self.drive_context()
+        self.assertEqual([default[k] for k in ("social_mode", "social_planning", "social_source", "social_weight")],
+                         ["mppi", "predictive", "fused", "8.0"])
+        for options in ({"social_mode": "off"}, {"social_mode": "shadow"}, {"social_profile": "eth"}):
+            self.assertEqual(self.drive_context(**options)["social_planning"], "grid")
+        for mode, profile in (("off", "full52"), ("shadow", "full52"), ("mppi", "eth")):
+            with self.assertRaisesRegex(ValueError, "V3 requires"):
+                runtime(social_mode=mode, social_profile=profile, social_planning="predictive")
+        for strafe in ("true", "false"):
+            opts = dict(social_mode="mppi", allow_strafe=strafe, use_traversability_safety="true")
+            _, base = runtime(**opts)
+            _, v3 = runtime(**opts, social_planning="predictive")
+            key = lambda cfg: cfg["controller_server"]["ros__parameters"]["FollowPath"]
+            extra = key(v3).pop("SocialGridCritic")
+            old = key(base).pop("SocialGridCritic")
+            self.assertTrue(extra["predictive"])
+            self.assertEqual(extra["cruise_speed"], key(v3)["vx_max"])
+            self.assertEqual(extra["lateral_speed"], 0.25 if strafe == "true" else 0.0)
+            self.assertEqual(old, {k: extra[k] for k in old})
+            self.assertEqual(v3, base)
+
     def test_alignment_only_when_required(self):
-        self.assertEqual(self.drive_context()["social_source"], "yolo_rgbd")
+        self.assertEqual(self.drive_context()["social_source"], "fused")
         for mode in ("off", "shadow", "mppi"):
-            for source in ("depth", "yolo_rgbd"):
+            for source in ("depth", "yolo_rgbd", "fused"):
                 for vo in ("true", "false"):
                     context = LaunchContext()
                     context.launch_configurations.update(social_mode=mode, social_source=source)
                     align = LAUNCH["_align_camera_depth"](vo).perform(context)
-                    expected = vo == "true" or (mode != "off" and source == "yolo_rgbd")
+                    expected = vo == "true" or (mode != "off" and source != "depth")
                     self.assertEqual(align, str(expected).lower())
 
     def test_detector_launch_selection(self):
@@ -70,13 +96,14 @@ class LaunchTests(unittest.TestCase):
                                              yolo_engine_path="/missing.engine")
         self.assertEqual(launch["detector"](context), [])
         context.launch_configurations.update(social_source="yolo_rgbd", social_start_yolo="false")
-        self.assertEqual(launch["detector"](context), [])
-        context.launch_configurations.update(social_start_yolo="true")
-        with self.assertRaises(FileNotFoundError):
-            launch["detector"](context)
-        with tempfile.NamedTemporaryFile() as engine:
-            context.launch_configurations.update(yolo_engine_path=engine.name)
-            with patch.dict(launch["detector"].__globals__, {"get_package_share_directory": lambda _: str(share)}):
+        # CPU setup deliberately omits the Jetson-only perception package.
+        with patch.dict(launch["detector"].__globals__, {"get_package_share_directory": lambda _: str(share)}):
+            self.assertEqual(launch["detector"](context), [])
+            context.launch_configurations.update(social_start_yolo="true")
+            with self.assertRaises(FileNotFoundError):
+                launch["detector"](context)
+            with tempfile.NamedTemporaryFile() as engine:
+                context.launch_configurations.update(yolo_engine_path=engine.name)
                 self.assertEqual(len(launch["detector"](context)), 1)
 
     def test_drive_selection_and_legacy_flag(self):
@@ -102,6 +129,104 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "conflicts"):
                 self.drive_context(drive_mode=mode, allow_strafe=strafe)
 
+    def test_every_profile_uses_hybrid_drive_and_backs_off_when_stuck(self):
+        supervised = {"use_traversability_costmap": "true", "use_traversability_safety": "true"}
+        for options, strafes in (
+            ({}, True), ({"allow_strafe": "false"}, False),
+            (supervised, True), ({**supervised, "allow_strafe": "false"}, False),
+        ):
+            _, cfg = runtime(**options)
+            controller = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+            self.assertTrue(controller["PathAngleCritic"]["enabled"])
+            self.assertEqual(controller["vy_max"] > 0.0, strafes)
+            self.assertLess(cfg["velocity_smoother"]["ros__parameters"]["min_velocity"][0], 0.0)
+            tree = Path(cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"])
+            self.assertEqual(tree.name, "navigate_with_backoff.xml")
+            self.assertTrue(tree.is_file())
+
+    def test_every_drive_launch_defaults_to_mecanum_and_accepts_diff_drive(self):
+        def arguments(launch, **options):
+            context = LaunchContext()
+            context.launch_configurations.update(options)
+            for action in launch["generate_launch_description"]().entities:
+                if isinstance(action, DeclareLaunchArgument):
+                    action.execute(context)
+            return context
+
+        for name in ("navigation", "slam", "first_navigation", "rviz_navigation", "costmap_check"):
+            launch = runpy.run_path(str(NAV / f"launch/{name}.launch.py"))
+            self.assertEqual(arguments(launch).launch_configurations["drive_mode"], "mecanum", name)
+            for mode, strafe in (("mecanum", "true"), ("diff_drive", "false")):
+                config = arguments(launch, drive_mode=mode).launch_configurations
+                self.assertEqual(config["drive_mode"], mode, name)
+                self.assertEqual(config.get("allow_strafe", strafe), strafe, name)
+
+    def test_file_based_launches_apply_the_selected_drive_to_every_node(self):
+        for name, setup, options in (
+            ("first_navigation", "launch_nodes", {"drive_profile": "pwm45"}),
+            ("first_navigation", "launch_nodes", {"drive_profile": "limited"}),
+            ("rviz_navigation", "_nav_nodes_setup", {}),
+        ):
+            launch = runpy.run_path(str(NAV / f"launch/{name}.launch.py"))
+            for mode in ("mecanum", "diff_drive"):
+                context = LaunchContext()
+                context.launch_configurations.update(drive_mode=mode, **options)
+                for action in launch["generate_launch_description"]().entities:
+                    if isinstance(action, DeclareLaunchArgument):
+                        action.execute(context)
+                nodes = {}
+                with patch.dict(launch[setup].__globals__, {"Node": lambda **kw: nodes.update({kw["name"]: kw})}):
+                    launch[setup](context)
+
+                def value(node, key):
+                    found = None
+                    for source in nodes[node]["parameters"]:
+                        params = source if isinstance(source, dict) else (
+                            yaml.safe_load(Path(source).read_text()).get(node, {}).get("ros__parameters", {}))
+                        if key in params:
+                            found = params[key]
+                            continue
+                        for part in key.split("."):
+                            params = params.get(part) if isinstance(params, dict) else None
+                        found = params if params is not None else found
+                    return found
+                strafes = mode == "mecanum"
+                label = f"{name} {options} {mode}"
+                vy = value("controller_server", "FollowPath.vy_max")
+                self.assertEqual(value("controller_server", "FollowPath.motion_model"),
+                                 "Omni" if strafes else "DiffDrive", label)
+                self.assertEqual(vy > 0.0, strafes, label)
+                self.assertTrue(value("controller_server", "FollowPath.PathAngleCritic.enabled"), label)
+                self.assertEqual(value("velocity_smoother", "max_velocity")[1], vy, label)
+                self.assertEqual(value("velocity_smoother", "min_velocity")[1], -vy, label)
+                self.assertEqual(value("velocity_smoother", "max_velocity")[0],
+                                 value("controller_server", "FollowPath.vx_max"), label)
+                self.assertIs(value("cmd_vel_bridge", "allow_strafe"), strafes, label)
+                # Every launch that drives has the same AI cost and the same way out when stuck.
+                self.assertIn("SocialGridCritic", value("controller_server", "FollowPath.critics"), label)
+                self.assertIn("CostCritic", value("controller_server", "FollowPath.critics"), label)
+                self.assertEqual(value("controller_server", "FollowPath.SocialGridCritic.cost_weight"), 8.0, label)
+                self.assertIs(value("controller_server", "FollowPath.SocialGridCritic.predictive"), True, label)
+                self.assertEqual(value("controller_server", "FollowPath.SocialGridCritic.lateral_speed"), vy, label)
+                self.assertEqual(value("controller_server", "FollowPath.SocialGridCritic.cruise_speed"),
+                                 value("controller_server", "FollowPath.vx_max"), label)
+                self.assertLess(value("velocity_smoother", "min_velocity")[0], 0.0, label)
+                self.assertEqual(value("controller_server", "progress_checker.movement_time_allowance"), 8.0, label)
+                tree = Path(value("bt_navigator", "default_nav_to_pose_bt_xml"))
+                self.assertEqual(tree.name, "navigate_with_backoff.xml", label)
+                manager = next(n for k, n in nodes.items() if k.startswith("lifecycle_manager"))
+                managed = manager["parameters"][0]["node_names"]
+                self.assertTrue({"behavior_server", "collision_monitor"} <= set(managed), label)
+                self.assertTrue(set(managed) <= set(nodes), label)
+                self.assertIs(value("cmd_vel_bridge", "enable_output"), True, label)
+                self.assertIn("dry_run", value("cmd_vel_bridge", "out_topic").perform(context), label)
+                context.launch_configurations.update(social_mode="off", social_planning="grid", use_camera="false")
+                with patch.dict(launch[setup].__globals__, {"Node": lambda **kw: nodes.update({kw["name"]: kw})}):
+                    launch[setup](context)
+                self.assertNotIn("SocialGridCritic", value("controller_server", "FollowPath.critics"), label)
+                if strafes:
+                    self.assertGreaterEqual(value("cmd_vel_bridge", "max_vy"), vy, label)
+
     def test_camera_default_and_external_driver(self):
         description = LAUNCH["generate_launch_description"]()
         for mode, override, expected in [
@@ -126,7 +251,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(default["use_goal_snapshot"], "false")
         for mode in ("off", "shadow", "mppi"):
             config = self.drive_context(social_mode=mode, use_goal_snapshot="true")
-            self.assertEqual(config["use_camera"], default["use_camera"] if mode == "off" else "true")
+            self.assertEqual(config["use_camera"], "false" if mode == "off" else "true")
             self.assertEqual(
                 runtime(social_mode=mode, rviz="true"),
                 runtime(social_mode=mode, rviz="true", use_goal_snapshot="true", rooms_file="auto"),
@@ -209,9 +334,11 @@ class LaunchTests(unittest.TestCase):
             add_social_critic(cfg, 6.0)
 
     def test_flat_floor_demo_limits_both_drive_modes_and_keeps_sensor_chain(self):
+        _, baseline = runtime(allow_strafe="false")
+        diff_iterations = baseline["controller_server"]["ros__parameters"]["FollowPath"]["iteration_count"]
         for strafe, limits, reverse, iterations in (
-            ("false", [.16, 0., .65], 0.0, 2),
-            ("true", [.22, .15, .75], 0.0, 1),
+            ("false", [.16, 0., .65], -0.10, diff_iterations),
+            ("true", [.22, .15, .75], -0.12, 1),
         ):
             _, cfg = runtime(flat_floor_demo="true", allow_strafe=strafe,
                              use_traversability_costmap="true", use_traversability_safety="true")

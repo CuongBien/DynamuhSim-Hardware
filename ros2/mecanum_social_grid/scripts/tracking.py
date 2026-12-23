@@ -1,4 +1,4 @@
-"""Constant-velocity Kalman filter for association. Histories use observations only."""
+"""Constant-velocity Kalman filter for association and short coasting. Stored samples are observations only."""
 
 from collections import deque
 
@@ -6,6 +6,9 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 from stgcnn_core import MAX_TRACKS, STEP_NS
+
+# Association uses camera timestamps, independent of the network's history stride.
+MAX_GAP_NS = 500_000_000
 
 
 def assign(a, b, gate):
@@ -41,12 +44,24 @@ class Track:
         self.cov = a @ p @ a.T + k @ r @ k.T
         self.samples.append((t, xy))
 
-    def history(self, t):
-        return resample(self.samples, t)
+    def history(self, t, step_ns):
+        return resample(self.samples, t, step_ns)
+
+    def coast(self, t, step_ns):
+        """Extend a fully observed history to t through a detection gap. Never stores the guess."""
+        last, xy = self.samples[-1]
+        observed = resample(self.samples, last, step_ns)
+        if observed is None:
+            return None
+        v = self.state[2:]
+        speed = np.linalg.norm(v)
+        if np.linalg.norm(np.ptp(observed, axis=0)) < 0.08 or not 0.12 <= speed <= 3.0:
+            v = np.zeros(2)
+        return resample([*self.samples, (t, xy + v * (t - last) * 1e-9)], t, step_ns)
 
 
-def resample(samples, t):
-    query = np.arange(-7, 1) * STEP_NS
+def resample(samples, t, step_ns=STEP_NS):
+    query = np.arange(-7, 1) * step_ns
     stamps, xy = zip(*samples)
     if stamps[0] - t > query[0] or stamps[-1] != t:
         return None
@@ -57,13 +72,19 @@ def resample(samples, t):
 
 
 class Tracker:
-    def __init__(self):
+    def __init__(self, step_ns=STEP_NS):
+        self.step_ns = step_ns
         self.tracks = {}
         self.time = None
         self.counter = 0
+        self.coasting = 0
 
     def step(self, t, center, xy):
-        """Match only observations at the current image stamp (integer ns)."""
+        """Match observations at the current image stamp (integer ns).
+
+        Mature tracks missed by the detector coast for up to MAX_GAP_NS, so a few
+        dropped frames neither erase the person nor restart the history.
+        """
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
         if (
             t <= 0
@@ -76,7 +97,7 @@ class Tracker:
         order = np.argsort(np.linalg.norm(xy - center, axis=1), kind="stable")
         xy = xy[order[:MAX_TRACKS]]
         self.tracks = {
-            k: v for k, v in self.tracks.items() if t - v.samples[-1][0] <= 2 * STEP_NS
+            k: v for k, v in self.tracks.items() if t - v.samples[-1][0] <= MAX_GAP_NS
         }
         ids = list(self.tracks)
         estimates = [v.advance(t)[0][:2] for v in self.tracks.values()]
@@ -93,9 +114,37 @@ class Tracker:
                 self.tracks[str(self.counter)] = Track(t, p)
         histories, warm = {}, {}
         for k, v in self.tracks.items():
-            h = v.history(t)
+            h = v.history(t, self.step_ns)
             if h is not None:
                 histories[k] = h
             elif v.samples[-1][0] == t:
                 warm[k] = v.samples[-1][1]
+        # The network and message hold MAX_TRACKS people. Observed ones come first.
+        missed = {k: v.coast(t, self.step_ns) for k, v in self.tracks.items() if v.samples[-1][0] != t}
+        missed = sorted(((k, h) for k, h in missed.items() if h is not None),
+                        key=lambda row: np.linalg.norm(row[1][-1] - center))
+        missed = missed[:MAX_TRACKS - len(histories) - len(warm)]
+        self.coasting = len(missed)
+        histories.update(missed)
         return histories, warm
+
+
+def recent_motion(history):
+    """Fit observed Full52 positions in odom. React to turns without differencing two noisy frames."""
+    h = np.asarray(history, dtype=float)
+    if h.shape != (8, 2) or not np.isfinite(h).all():
+        raise ValueError("Expected eight finite Full52 observations")
+
+    def slope(points):
+        times = (np.arange(len(points)) - (len(points) - 1) / 2) * 0.1
+        return times @ points / (times @ times)
+
+    short, previous = slope(h[-5:]), slope(h[:4])
+    turning = bool(np.linalg.norm(short - previous) > 0.30)
+    velocity = short if turning else slope(h)
+    speed = np.linalg.norm(velocity)
+    # Suppress jitter, stopped tracks and implausible extrapolation after a bad match.
+    if (speed < 0.12 or speed > 3.0 or np.linalg.norm(np.ptp(h, axis=0)) < 0.08
+            or np.linalg.norm(np.ptp(h[-5:], axis=0)) < 0.06):
+        velocity = np.zeros(2)
+    return velocity, turning

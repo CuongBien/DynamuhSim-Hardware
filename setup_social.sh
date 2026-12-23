@@ -34,6 +34,7 @@ export DYNAMUHSIM_SOCIAL_BACKEND="$backend"
 if [[ "$backend" == tensorrt ]]; then
     # Build outside navigation startup: tactic selection must not compete with Nav2.
     "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn.onnx"
+    "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn_eth.onnx"
     "$venv/bin/python" "$pkg/test/check_gpu.py"
 fi
 mkdir -p "$ws"
@@ -82,4 +83,5 @@ fi
 "$venv/bin/python" "$pkg/test/check_backend.py"
 /usr/bin/python3 "$pkg/test/check_launch.py"
 ros2 run mecanum_social_grid social_stgcnn --self-test
+ros2 run mecanum_social_grid social_stgcnn --self-test eth
 echo "Ready. Source $ws/install/setup.bash for standalone ROS commands."

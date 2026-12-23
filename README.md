@@ -51,21 +51,36 @@ không khôi phục được card PCIe bị lỗi. Không reset driver giữa ph
 Website/Jetson integration and the disabled-by-default single command owner are
 documented in [Website ROS integration](docs/website_ros_integration.md).
 
+Độ tin cậy mạng Website ↔ Jetson (hotspot 2.4 GHz): `start_web_nav.sh` và
+`start_web_robot.sh` giữ DDS discovery trong Jetson (`ROS_AUTOMATIC_DISCOVERY_RANGE`
+mặc định `LOCALHOST`; export `SUBNET` ở mọi terminal nếu cần RViz từ laptop).
+Thứ tự chạy: `./start_web_nav.sh` → `bash ~/pbl6-web-bridge/jetson_bridge/start.sh`
+→ `./run.sh` trên laptop. Chẩn đoán: `bash ~/pbl6-web-bridge/jetson_bridge/diag_jetson.sh <IP_LAPTOP>`.
+Xem [docs/NETWORK_RELIABILITY_REPORT.md](docs/NETWORK_RELIABILITY_REPORT.md) và
+[docs/NETWORK_TROUBLESHOOTING.md](docs/NETWORK_TROUBLESHOOTING.md).
+
 ## D435i RGB-D, YOLO26n và Social-STGCNN trên Jetson Orin Nano
 
 Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
 chỉnh cung cấp khoảng cách. Tracker nối các vị trí trong `odom` theo ID trước
-khi Social-STGCNN dự báo 1,2 giây tiếp theo. `social_mode:=mppi` đưa lưới dự báo
+khi Social-STGCNN dự báo 1,2 giây (Full52 mặc định) hoặc 4,8 giây
+(`social_profile:=eth`, cần 2,8 giây lịch sử). `social_mode:=mppi` đưa lưới dự báo
 vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụm hình học cũ.
 Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
+
+[V3 nhường đường sớm](docs/SOCIAL_V3.md) dùng Full52 với
+`social_mode:=mppi social_profile:=full52 social_planning:=predictive`.
+V3 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
+sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
 Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định map `corridor_ktx109`:
 
 ```bash
 bash start_social_demo.sh                              # camera thật, motor tắt
-bash start_social_demo.sh --navigate drive_mode:=diff_drive  # gửi goal trong RViz
-bash start_social_demo.sh --navigate drive_mode:=mecanum     # đổi kiểu truyền động
+bash start_social_demo.sh --navigate  # gửi goal trong RViz
+bash start_social_demo.sh --navigate drive_mode:=diff_drive     # đổi kiểu truyền động
 bash start_social_demo.sh --synthetic                  # không cần robot/camera
+bash start_social_demo.sh --synthetic social_profile:=eth  # checkpoint ETH chính thức
 ```
 
 Chạy `bash setup_social.sh` sau khi cập nhật mã. Dừng phiên robot/Website bridge
@@ -81,13 +96,14 @@ GPU không sẵn sàng sẽ báo lỗi, không tự chuyển CPU. Xem [cấu hì
 Xem [hướng dẫn cài đặt, kiểm tra và ghép MPPI](docs/E09_DEPTH_STGCNN.md).
 Chạy `bash setup_social.sh` một lần sau khi lấy nhánh. Để đo khi robot đứng
 yên, giữ truyền động tắt và chạy `bash start_web_nav.sh social_mode:=shadow`.
-Mặc định navigation tắt dự báo. Chỉ `social_mode:=mppi` thêm chi phí vào MPPI.
+`start_web_nav.sh` mặc định bật `social_mode:=mppi social_source:=fused` và V3. Thêm
+`social_mode:=off` để chạy navigation nền. Chỉ `mppi` thêm chi phí vào MPPI.
 
 Terminal 1 chọn kiểu truyền động bằng tham số, rồi Ctrl+C và chạy lại để đổi:
 
 ```bash
-bash start_web_nav.sh drive_mode:=diff_drive social_mode:=mppi rviz:=true
-bash start_web_nav.sh drive_mode:=mecanum social_mode:=mppi rviz:=true
+bash start_web_nav.sh rviz:=true                        # mecanum + AI (mặc định)
+bash start_web_nav.sh drive_mode:=diff_drive rviz:=true
 ```
 
 RViz hiển thị lịch sử (xám), hiện tại (xanh), dự báo (cam), các mốc đến +1,2 s

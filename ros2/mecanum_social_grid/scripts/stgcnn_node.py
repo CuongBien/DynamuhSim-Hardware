@@ -7,14 +7,12 @@ import signal
 import sys
 from array import array
 from collections import deque
-from pathlib import Path
 from time import perf_counter
 
 import numpy as np
 import rclpy
-from ament_index_python.packages import get_package_share_directory
 from markers import markers
-from mecanum_social_grid.msg import TimedGrid
+from mecanum_social_grid.msg import SocialDecision, TimedGrid, TrackForecast
 from nav_msgs.msg import OccupancyGrid
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -22,22 +20,24 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Header, String
+from ros_predictor import configured_predictor, load_predictor
 from stgcnn_core import (
     MAX_AGE_NS,
     RADIUS,
     RESOLUTION,
     SIZE,
-    Predictor,
+    preview_slice,
     forecast,
 )
 from tf2_ros import Buffer, TransformException, TransformListener
-from tracking import Tracker
+from tracking import Tracker, recent_motion
 from visualization_msgs.msg import MarkerArray
 
 
-def grid_message(header, origin, data):
+def grid_message(header, origin, data, step_ns):
     return TimedGrid(
         header=header,
+        step_ns=step_ns,
         origin_x=float(origin[0]),
         origin_y=float(origin[1]),
         resolution=RESOLUTION,
@@ -46,6 +46,18 @@ def grid_message(header, origin, data):
         cost_scale=1.0,
         data=array("B", data.tobytes()),
     )
+
+
+def predictive_tracks(ready, paths):
+    """Pair only fully observed tracks with their final rasterized paths."""
+    forecasts = []
+    for (key, history), path in zip(ready.items(), paths, strict=True):
+        velocity, turning = recent_motion(history)
+        forecasts.append(TrackForecast(
+            id=int(key), x=path[:, 0].tolist(), y=path[:, 1].tolist(),
+            vx=float(velocity[0]), vy=float(velocity[1]), turning=turning,
+        ))
+    return forecasts
 
 
 def pose(tf):
@@ -95,10 +107,19 @@ def human_points(msg):
 
 
 class SocialForecast(Node):
-    def __init__(self, predict):
+    def __init__(self):
         super().__init__("social_stgcnn")
-        self.predict = predict
+        self.predict = configured_predictor(self)
+        self.profile = self.predict.profile
         self.mode = self.declare_parameter("social_mode", "shadow").value
+        self.planning = self.declare_parameter("social_planning", "grid").value
+        if self.planning not in ("grid", "predictive") or (
+            self.planning == "predictive" and (self.profile.name != "full52" or self.mode != "mppi")
+        ):
+            raise ValueError("predictive requires Full52 and MPPI")
+        self.decision = None
+        if self.planning == "predictive":
+            self.create_subscription(SocialDecision, "/social/decision", self.on_decision, 1)
         self.source = self.declare_parameter("social_source", "yolo_rgbd").value
         if self.source not in ("yolo_rgbd", "fused", "depth"):
             raise ValueError("social_source must be yolo_rgbd, fused or depth")
@@ -143,8 +164,23 @@ class SocialForecast(Node):
         self.create_timer(0.01, self.process)
         self.create_timer(0.05, self.report_waiting)
         self.get_logger().info(
-            f"{self.source} + Social-STGCNN Full52 backend={predict.backend}: {topic} -> {self.grid.topic_name}"
+            f"{self.source} + Social-STGCNN {self.profile.name} backend={self.predict.backend}: {topic} -> {self.grid.topic_name}"
         )
+
+    def on_decision(self, msg):
+        if msg.header.frame_id == "odom":
+            self.decision = msg
+
+    def decision_status(self):
+        d = self.decision
+        if d is None or not 0 <= self.get_clock().now().nanoseconds - Time.from_msg(
+            d.header.stamp
+        ).nanoseconds < 400_000_000:
+            return None
+        return dict(action=d.action, track_id=d.track_id, hypothesis=d.hypothesis,
+                    ttc_s=d.ttc_s, tcpa_s=d.tcpa_s, dcpa_m=d.dcpa_m,
+                    target_speed_mps=d.target_speed_mps, lateral_offset_m=d.lateral_offset_m,
+                    grid_age_s=d.grid_age_s, weighted_spread=d.weighted_spread)
 
     def report_waiting(self):
         now = self.now_ns()
@@ -159,6 +195,7 @@ class SocialForecast(Node):
             else "depth + CameraInfo + odom TF"
         )
         state = {
+            **self.profile.status(),
             "source": self.source,
             "base_xy": self.last_center, "tracks": [], "mode": self.mode,
             "backend": self.predict.backend,
@@ -180,7 +217,7 @@ class SocialForecast(Node):
             self.destroy_subscription(self.images)
             # Calibration belongs to a separate stream and may be published only once.
             self.pending.clear()
-            self.tracker = Tracker()
+            self.tracker = Tracker(self.profile.step_ns)
             self.images = self.create_subscription(
                 Image,
                 DEPTH_TOPIC,
@@ -190,8 +227,9 @@ class SocialForecast(Node):
             self.get_logger().info(f"Matched depth publisher QoS: {policy.name}")
 
     def reset_stream(self):
+        self.decision = None
         self.last_output_stamp = None
-        self.tracker = Tracker()
+        self.tracker = Tracker(self.profile.step_ns)
         self.pending = deque(maxlen=5)
         self.info = None
         self.last_stamp = 0
@@ -300,7 +338,9 @@ class SocialForecast(Node):
             self.reject(str(exc))
             return
         header = Header(stamp=msg.header.stamp, frame_id="odom")
-        grid = grid_message(header, origin, costs)
+        grid = grid_message(header, origin, costs, self.profile.step_ns)
+        if self.planning == "predictive":
+            grid.forecasts = predictive_tracks(ready, paths[len(warm):])
         age = self.get_clock().now().nanoseconds - stamp
         max_age = 400_000_000 if self.source == "fused" else MAX_AGE_NS
         if not 0 <= age <= max_age:
@@ -311,7 +351,7 @@ class SocialForecast(Node):
         self.last_center = center.tolist()
         compute = (perf_counter() - start) * 1000
         if mask is not None:
-            self.mask.publish(grid_message(header, origin, mask))
+            self.mask.publish(grid_message(header, origin, mask, self.profile.step_ns))
         if self.slice.get_subscription_count():
             view = OccupancyGrid(header=header)
             view.info.width = view.info.height = SIZE
@@ -319,7 +359,7 @@ class SocialForecast(Node):
             view.info.origin.position.x = grid.origin_x
             view.info.origin.position.y = grid.origin_y
             view.info.origin.orientation.w = 1.0
-            view.data = array("b", costs[6].tobytes())
+            view.data = array("b", preview_slice(costs, self.profile.step_ns).tobytes())
             self.slice.publish(view)
         if self.paths.get_subscription_count() or self.status.get_subscription_count():
             if self.source == "yolo_rgbd":
@@ -348,6 +388,7 @@ class SocialForecast(Node):
                 }}
             sensing_ms = (sensed - start) * 1000
             state = {
+                **self.profile.status(),
                 "model": "stgcnn",
                 "backend": self.predict.backend,
                 "mode": self.mode,
@@ -359,12 +400,17 @@ class SocialForecast(Node):
                 "stamp": stamp * 1e-9,
                 "base_xy": center.tolist(),
                 "tracks": tracks,
+                "social_planning": self.planning,
+                "decision": self.decision_status(),
+                "motion": [{"id": f.id, "vx": f.vx, "vy": f.vy, "turning": f.turning}
+                           for f in grid.forecasts],
                 "warming_tracks": [{"id": key, "xy": xy.tolist()} for key, xy in warm.items()],
                 "heights_m": heights,
                 "sensors": sensors,
                 "detections": len(points),
                 "warming": len(warm),
-                "dropped": len(points) - len(paths),
+                "coasting": self.tracker.coasting,
+                "dropped": len(points) - len(paths) + self.tracker.coasting,
                 "rejected": self.rejected,
                 "age_ms": age / 1e6,
                 "sensing_ms": sensing_ms,
@@ -380,18 +426,14 @@ class SocialForecast(Node):
 
 
 def main():
-    model = (
-        Path(get_package_share_directory("mecanum_social_grid"))
-        / "model"
-        / "stgcnn.onnx"
-    )
-    predict = Predictor(model)
-    if sys.argv[1:] == ["--self-test"]:
+    if sys.argv[1:2] == ["--self-test"]:
+        predict = load_predictor(sys.argv[2] if len(sys.argv) > 2 else "full52")
         # Also exercise the native ROS message bindings in the deployed interpreter.
         sample = np.arange(32).reshape(2, 8, 2) * 0.04
         np.testing.assert_allclose(
             predict(sample)[:, -1],
-            [[1.5888495, 1.4093304], [2.2176466, 2.0816998]],
+            [[1.6611633, 1.0943942], [2.7521498, 1.7971512]] if predict.profile.name == "eth"
+            else [[1.5888495, 1.4093304], [2.2176466, 2.0816998]],
             atol=1e-4,
         )
         for n in (1, 4, 12):
@@ -401,19 +443,17 @@ def main():
                 start = perf_counter()
                 paths, _ = forecast(predict, h, {})
                 origin, costs, _ = predict.raster(np.zeros(2), paths)
-                grid = grid_message(Header(frame_id="odom"), origin, costs)
+                grid = grid_message(Header(frame_id="odom"), origin, costs, predict.profile.step_ns)
                 if len(grid.data) != 13 * SIZE * SIZE or not costs.any():
                     raise RuntimeError("Invalid grid")
                 if i >= 5:
                     samples.append((perf_counter() - start) * 1000)
-            print(f"{predict.backend} Full52 + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
+            print(f"{predict.backend} {predict.profile.name} + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
         print("Social-STGCNN self-test OK")
         predict.close()
         return
-    if predict.backend == "tensorrt":
-        predict.raster(np.zeros(2), [np.zeros((13, 2))], with_mask=False)
     rclpy.init()
-    node = SocialForecast(predict)
+    node = SocialForecast()
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
@@ -423,7 +463,7 @@ def main():
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
-        predict.close()
+        node.predict.close()
 
 
 if __name__ == "__main__":

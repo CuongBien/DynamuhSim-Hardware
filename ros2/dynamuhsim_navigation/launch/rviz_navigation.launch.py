@@ -9,6 +9,12 @@ from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from dynamuhsim_control.motion_config import drive_mode_overrides
+from dynamuhsim_control.social import social_overrides
+from dynamuhsim_control.social_launch import (
+    camera_actions, camera_argument, forecaster_actions, social_arguments, social_settings,
+)
+
 
 def _nav_nodes_setup(context, *args, **kwargs):
     share = Path(get_package_share_directory("dynamuhsim_navigation"))
@@ -19,6 +25,10 @@ def _nav_nodes_setup(context, *args, **kwargs):
     ]
     if use_depth:
         params.append(str(share / "config/depth_voxel_costmap.yaml"))
+    controller_drive, smoother_drive, bridge_drive = drive_mode_overrides(
+        params, LaunchConfiguration("drive_mode").perform(context))
+    mode, planning, _, weight = social_settings(context)
+    social_drive = social_overrides(params, controller_drive, weight, planning) if mode == "mppi" else {}
     controller_output = "/nav_rviz/controller_cmd_vel"
     smoothed_output = "/nav_rviz/smoothed_cmd_vel"
     collision_output = "/nav_rviz/collision_cmd_vel"
@@ -34,7 +44,7 @@ def _nav_nodes_setup(context, *args, **kwargs):
         package="nav2_controller",
         executable="controller_server",
         name="controller_server",
-        parameters=params,
+        parameters=[*params, controller_drive, social_drive],
         remappings=[("cmd_vel", controller_output)],
         output="screen",
     )
@@ -42,7 +52,7 @@ def _nav_nodes_setup(context, *args, **kwargs):
         package="nav2_velocity_smoother",
         executable="velocity_smoother",
         name="velocity_smoother",
-        parameters=params,
+        parameters=[*params, smoother_drive],
         remappings=[("cmd_vel", controller_output), ("cmd_vel_smoothed", smoothed_output)],
         output="screen",
     )
@@ -58,7 +68,10 @@ def _nav_nodes_setup(context, *args, **kwargs):
         package="nav2_bt_navigator",
         executable="bt_navigator",
         name="bt_navigator",
-        parameters=params,
+        parameters=[*params, {
+            "default_nav_to_pose_bt_xml":
+                str(Path(__file__).resolve().parents[1] / "config/navigate_with_backoff.xml"),
+        }],
         output="screen",
     )
     collision_monitor = Node(
@@ -73,7 +86,7 @@ def _nav_nodes_setup(context, *args, **kwargs):
         executable="cmd_vel_bridge_node.py",
         name="cmd_vel_bridge",
         condition=UnlessCondition(LaunchConfiguration("external_command_owner")),
-        parameters=[*params, {
+        parameters=[*params, bridge_drive, {
             "in_topic": collision_output,
             "nav_collision_checked": True,
             "out_topic": LaunchConfiguration("motor_cmd_topic"),
@@ -104,11 +117,16 @@ def _nav_nodes_setup(context, *args, **kwargs):
         arguments=["-d", str(share / "rviz/nav2.rviz")],
         output="screen",
     )
-    return [planner, controller, smoother, collision_monitor, behaviors, navigator, bridge, manager, rviz]
+    return [*camera_actions(context), *forecaster_actions(context), planner, controller, smoother,
+            collision_monitor, behaviors, navigator, bridge, manager, rviz]
 
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument(
+            "drive_mode", default_value="mecanum", choices=["mecanum", "diff_drive"],
+            description="mecanum (default) may strafe; diff_drive locks the lateral axis.",
+        ),
         DeclareLaunchArgument(
             "motor_cmd_topic",
             default_value="/e063/dry_run_motor_cmd_vel",
@@ -125,6 +143,9 @@ def generate_launch_description():
             default_value="false",
             description="Enable E08.2 VoxelLayer in local_costmap using /camera/obstacles_cloud.",
         ),
+        *social_arguments(),
+        # localization.launch.py already starts the camera for the depth costmap.
+        camera_argument(unless=LaunchConfiguration("use_depth_costmap")),
         DeclareLaunchArgument("rviz", default_value="true"),
         OpaqueFunction(function=_nav_nodes_setup),
     ])

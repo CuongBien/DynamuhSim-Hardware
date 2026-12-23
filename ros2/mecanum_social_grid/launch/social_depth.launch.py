@@ -23,7 +23,8 @@ def detector(context):
         engine = Path(LaunchConfiguration("yolo_engine_path").perform(context)).expanduser()
         if not engine.is_file():
             raise FileNotFoundError(
-                f"Missing YOLO TensorRT engine {engine}. Set yolo_engine_path:=... or build it first."
+                f"Missing YOLO TensorRT engine {engine}. Set yolo_engine_path:=..., "
+                "build it first, or drive without AI using social_mode:=off."
             )
         nodes.append(Node(
             package="dynamuhsim_perception", executable="human_detector_node",
@@ -73,6 +74,8 @@ def generate_launch_description():
     ])
     return LaunchDescription([
         DeclareLaunchArgument("social_mode", default_value="shadow", choices=["shadow", "mppi"]),
+        DeclareLaunchArgument("social_planning", default_value="grid", choices=["grid", "predictive"]),
+        DeclareLaunchArgument("social_profile", default_value="full52", choices=["full52", "eth"]),
         DeclareLaunchArgument("social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"]),
         DeclareLaunchArgument("social_start_yolo", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("yolo_engine_path", default_value="~/.dynamuhsim/models/yolo26n_fp16.engine"),
@@ -88,6 +91,8 @@ def generate_launch_description():
             additional_env={"DYNAMUHSIM_SOCIAL_BACKEND": LaunchConfiguration("social_backend")},
             parameters=[{
                 "social_mode": LaunchConfiguration("social_mode"),
+                "social_planning": LaunchConfiguration("social_planning"),
+                "social_profile": LaunchConfiguration("social_profile"),
                 "social_source": LaunchConfiguration("social_source"),
                 "use_sim_time": ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool),
             }],

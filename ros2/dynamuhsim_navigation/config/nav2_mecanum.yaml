@@ -83,7 +83,7 @@ controller_server:
       plugin: "nav2_controller::PoseProgressChecker"
       required_movement_radius: 0.25
       required_movement_angle: 0.25
-      movement_time_allowance: 12.0
+      movement_time_allowance: 8.0  # a blocked robot backs off sooner
 
     general_goal_checker:
       stateful: true
@@ -103,11 +103,11 @@ controller_server:
       ay_min: -1.2
       az_max: 2.2
       vx_std: 0.24
-      vy_std: 0.12
+      vy_std: 0.08  # narrow sampling makes strafing costly, so it is used only when needed
       wz_std: 0.40
       vx_max: 0.48
-      vx_min: 0.0
-      vy_max: 0.2
+      vx_min: -0.12  # short reverse corrections; PathAngle/PreferForward keep driving forward
+      vy_max: 0.25
       wz_max: 1.45
       iteration_count: 3
       prune_distance: 1.5
@@ -126,8 +126,9 @@ controller_server:
         "PathAngleCritic", "PreferForwardCritic", "TwirlingCritic"]
       TwirlingCritic:
         enabled: true
-        twirling_cost_power: 1
-        twirling_cost_weight: 0.6
+        # Nav2 reads cost_*; the former twirling_cost_* names were ignored.
+        cost_power: 1
+        cost_weight: 5.0
       ConstraintCritic:
         enabled: true
         cost_power: 1
@@ -172,13 +173,15 @@ controller_server:
         cost_weight: 12.0
         offset_from_furthest: 20
         threshold_to_consider: 1.0
+      # Hybrid drive: face the path like a diff-drive base (within ~9 deg) while the goal is
+      # farther than threshold_to_consider; closer than that, strafe or reverse into the goal.
       PathAngleCritic:
         enabled: true
         cost_power: 1
         cost_weight: 18.0
         offset_from_furthest: 10
-        threshold_to_consider: 0.5
-        max_angle_to_furthest: 0.78
+        threshold_to_consider: 0.8
+        max_angle_to_furthest: 0.15
         mode: 0
 
 local_costmap:
@@ -333,8 +336,9 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     # Match MPPI's Omni lateral envelope; zero here discards strafe commands.
-    max_velocity: [0.48, 0.20, 1.45]
-    min_velocity: [0.0, -0.20, -1.45]
+    # A zero reverse limit would also discard the BackUp recovery.
+    max_velocity: [0.48, 0.25, 1.45]
+    min_velocity: [-0.15, -0.25, -1.45]
     max_accel: [1.5, 1.2, 2.4]
     max_decel: [-1.5, -1.2, -2.4]
     odom_topic: "odom"

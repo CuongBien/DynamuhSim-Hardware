@@ -23,6 +23,15 @@ int main()
   g.cost_scale = NAN;
   if (valid(g)) {return 8;}
   g.cost_scale = 1.f;
+  g.step_ns = 400000000u;
+  if (!valid(g) || sample(g, -.25, .25, 2.) != 1 ||
+    sample(g, -.25, .25, 1.8) != .5f || sample(g, -.25, .25, .5) != 0 ||
+    sample(g, .25, .75, 4.8) != .75f || sample(g, .25, .75, 4.81) != 0) {return 9;}
+  g.step_ns = 0;
+  if (valid(g) || sample(g, -.25, .25, 0.) != 0) {return 10;}
+  g.step_ns = 200000000u;
+  if (valid(g)) {return 11;}
+  g.step_ns = 100000000u;
   g.data.back() = 101;
   if (valid(g)) {return 5;}
   g.data.pop_back();

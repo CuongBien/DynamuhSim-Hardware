@@ -58,6 +58,21 @@ class BackendTests(unittest.TestCase):
 
 
 class EngineCacheTests(unittest.TestCase):
+    def test_profiles_use_different_weights_and_engine_overrides(self):
+        from tensorrt_backend import engine_path
+        full = PKG / "model/stgcnn.onnx"
+        eth = PKG / "model/stgcnn_eth.onnx"
+        trt, cuda = MagicMock(), MagicMock()
+        trt.__version__ = "10.0"
+        with patch.dict(os.environ, {"DYNAMUHSIM_SOCIAL_ENGINE": "/tmp/full.engine"}, clear=True):
+            self.assertEqual(engine_path(full, trt, cuda), Path("/tmp/full.engine"))
+            self.assertNotEqual(engine_path(full, trt, cuda), engine_path(eth, trt, cuda))
+        with tempfile.TemporaryDirectory() as tmp:
+            swapped = Path(tmp) / eth.name
+            swapped.write_bytes(full.read_bytes())
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                Predictor(swapped, backend="cpu")
+
     def cached(self, tmp, *, valid=True, force=False):
         import tensorrt_backend as backend
         target = Path(tmp) / "stgcnn.engine"

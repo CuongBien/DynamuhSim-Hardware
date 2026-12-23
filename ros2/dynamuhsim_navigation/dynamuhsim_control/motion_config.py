@@ -1,4 +1,7 @@
 """Keep Nav2 planning and smoothing consistent with the permitted drive axes."""
+from pathlib import Path
+
+import yaml
 
 
 def resolve_drive_mode(drive_mode, allow_strafe):
@@ -25,6 +28,29 @@ def apply_strafe_policy(config, allow_strafe):
         smoother[key] = limits
 
 
+def drive_mode_overrides(profiles, drive_mode):
+    """Controller, smoother and bridge parameters for launches that pass profile files to Nav2.
+
+    The files describe the default mecanum drive. diff_drive locks the lateral axis on top of
+    them, so both modes share one set of tuning files.
+    """
+    strafe = resolve_drive_mode(drive_mode, drive_mode == "mecanum")
+    if strafe:
+        return {}, {}, {"allow_strafe": True}
+    limits = {}
+    for path in profiles:
+        params = (yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}).get("velocity_smoother", {})
+        for key in ("max_velocity", "min_velocity", "max_accel", "max_decel"):
+            if key in params.get("ros__parameters", {}):
+                x, _, yaw = params["ros__parameters"][key]
+                limits[key] = [float(x), 0.0, float(yaw)]
+    controller = {
+        "FollowPath.motion_model": "DiffDrive",
+        **{f"FollowPath.{key}": 0.0 for key in ("vy_max", "vy_std", "ay_max", "ay_min")},
+    }
+    return controller, limits, {"allow_strafe": False}
+
+
 def apply_flat_floor_limits(config):
     """Limit the supervised demo before the terrain and collision checks."""
     controller_params = config["controller_server"]["ros__parameters"]
@@ -48,10 +74,6 @@ def apply_flat_floor_limits(config):
         controller["vx_max"] = min(controller["vx_max"], 0.16)
         controller["vx_min"] = max(controller["vx_min"], -0.10)
         controller["wz_max"] = min(controller["wz_max"], 0.65)
-    if controller["vx_min"] < 0.0:
-        controller["PathAngleCritic"]["mode"] = 1  # Score forward and reverse path angles symmetrically.
-        forward_cost = controller["PreferForwardCritic"]
-        forward_cost["cost_weight"] = min(forward_cost["cost_weight"], 1.0)
     upper = (controller["vx_max"], controller["vy_max"], controller["wz_max"])
     lower = (controller["vx_min"], -controller["vy_max"], -controller["wz_max"])
     smoother = config["velocity_smoother"]["ros__parameters"]
