@@ -33,8 +33,10 @@ sudo apt install python3-venv python3-opencv python3-colcon-common-extensions \
 Kiểm tra engine bằng `ls -lh ~/.dynamuhsim/models/yolo26n_fp16.engine`. Nếu thiếu, dùng đúng đường dẫn ONNX của đội trên Jetson và chạy khi robot đã dừng.
 
 ```bash
-bash ros2/dynamuhsim_perception/scripts/build_yolo_trt_engine.sh "$HOME/yolo26_demo/yolo26n.onnx"
+CONVERT_PYTHON=/path/venv/bin/python bash ros2/dynamuhsim_perception/scripts/build_yolo_trt_engine.sh "$HOME/yolo26_demo/yolo26n.onnx"
 ```
+
+Bản FP16 được chuyển bằng NVIDIA ModelOpt AutoCast vì TensorRT 11 đã bỏ `--fp16`. Cách cài ModelOpt nằm ở đầu script. Nếu không có ModelOpt, thêm hai tham số cuối `"$HOME/.dynamuhsim/models/yolo26n_fp32.engine" fp32` rồi truyền `yolo_engine_path:=` tới file đó khi chạy.
 
 ## 2. Chuẩn bị các terminal
 
