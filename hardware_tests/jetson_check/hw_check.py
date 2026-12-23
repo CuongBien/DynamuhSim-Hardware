@@ -6,6 +6,7 @@ motors (only with --motors, wheels raised, operator present).
 """
 import argparse
 import csv
+import fcntl
 from datetime import datetime
 import math
 import os
@@ -16,8 +17,10 @@ import signal
 import subprocess
 import sys
 import tarfile
+import termios
 import threading
 import time
+import tty
 import zlib
 
 import numpy as np
@@ -63,6 +66,56 @@ def sh(*cmd, timeout=10):
         return done.returncode, (done.stdout + done.stderr).strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, str(exc)
+
+
+def ask(prompt):
+    """Drop keys typed before the question: an early answer must never start the motors."""
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    return input(prompt).strip()
+
+
+def listen_esp32(port, seconds=3.0, reset=False):
+    """Raw bytes from the ESP32 UART. reset pulses EN through DTR/RTS like esptool (GPIO0 stays high)."""
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        tty.setraw(fd)
+        attrs = termios.tcgetattr(fd)
+        attrs[4] = attrs[5] = termios.B115200
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        if reset:
+            rts, dtr = (bit.to_bytes(4, sys.byteorder) for bit in (termios.TIOCM_RTS, termios.TIOCM_DTR))
+            fcntl.ioctl(fd, termios.TIOCMBIS, rts)
+            fcntl.ioctl(fd, termios.TIOCMBIC, dtr)
+            time.sleep(0.1)
+            fcntl.ioctl(fd, termios.TIOCMBIC, rts)
+        data, end = b'', time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                data += os.read(fd, 4096)
+            except BlockingIOError:
+                pass
+            time.sleep(0.01)
+        return data
+    finally:
+        os.close(fd)
+
+
+def explain_esp32(before, after):
+    """(short code, advice). micro-ROS sends 0x7E framed pings while it waits for the Agent."""
+    if before.count(b'\x7e') >= 2:
+        return 'MICROROS_ALIVE', 'Firmware micro-ROS vẫn gửi gói nhưng Agent không kết nối được. Chạy lại một lần, rồi gửi agent.log.'
+    boots = after.count(b'ESP-ROM')
+    if b'DOWNLOAD' in after:
+        return 'BOOTLOADER', 'ESP32 kẹt ở chế độ nạp. Thả nút BOOT, kiểm tra GPIO0 rồi bấm RESET.'
+    if after.count(b'\x7e') >= 2:
+        return 'RECOVERED_BY_RESET', 'Trước reset ESP32 im lặng, sau reset micro-ROS hoạt động. Chạy lại script.'
+    if boots > 1:
+        return 'BOOT_LOOP', 'ESP32 khởi động lặp: nguồn yếu hoặc firmware lỗi.'
+    if boots or after:
+        return 'NOT_MICROROS', ('ESP32 khởi động được nhưng không gửi micro-ROS. Nhiều khả năng đang mang firmware khác '
+                                '(bản web hoặc bản test motor). Nạp lại esp32s3_microros.')
+    return 'SILENT', ('Chip USB-UART có mặt nhưng ESP32 không phát gì kể cả sau reset. Kiểm tra đèn nguồn và 5 V của ESP32, '
+                      'nút RESET, đúng cổng USB, rồi thử nạp lại esp32s3_microros.')
 
 
 def uptime():
@@ -457,6 +510,17 @@ class Checker:
            note='ESP32 không trả lời micro-ROS trong 25 s. Kiểm tra nguồn, cáp, firmware esp32s3_microros. '
                 + self.log_tail('agent'))
         if not up:
+            if p == 'base' and not self.args.attach:
+                self.stop_all()  # release the port before listening to it
+                try:
+                    before = listen_esp32(BASE_PORT)
+                    after = listen_esp32(BASE_PORT, 5.0, reset=True)
+                    code, advice = explain_esp32(before, after)
+                    text = re.sub(r'[^ -~]+', ' ', after.decode('ascii', 'replace'))[:300]
+                    add(p, 'esp32', 'uart_probe', code, '', 'MICROROS_ALIVE', 'FAIL', True,
+                        f'{advice} [{len(before)} byte trước reset, {len(after)} byte sau reset: {text}]')
+                except OSError as exc:
+                    add(p, 'esp32', 'uart_probe', '', '', '', 'SKIP', True, f'Không nghe được {BASE_PORT}: {exc}')
             return False
         r.spin(12, lambda: r.t.get('imu') and r.t.get('joint'))  # IMU retries every 2 s; gyro bias needs ~2 s
         r.spin(3)
@@ -519,9 +583,11 @@ class Checker:
         r.reset()
         r.spin(self.args.duration)
         self.eval_lidar('lidar')
-        health = re.search(r'health status\s*:\s*([\w .]+)', self.log_text('lidar'), re.I)
+        # The driver prints the numeric status (0 good, 1 warning, 2 error), then the word.
+        health = re.findall(r'health status\s*:\s*(\w+)', self.log_text('lidar'), re.I)
         if health:
-            self.rep.ok('lidar', 'lidar', 'driver_health', 'ok' in health[1].lower(), health[1].strip(), 'OK')
+            good = all(x.lower() in ('0', 'ok') for x in health)
+            self.rep.ok('lidar', 'lidar', 'driver_health', good, ' '.join(health), '0 / OK')
 
     def eval_lidar(self, p):
         r, band, ok = self.robot, self.rep.band, self.rep.ok
@@ -693,7 +759,7 @@ class Checker:
         print('\n*** THỬ ĐỘNG CƠ: CẢ 4 BÁNH SẼ QUAY ***\n'
               'Kê xe để cả 4 bánh rời mặt đất, dọn dây và tay khỏi bánh, giữ tay ở công tắc nguồn motor.\n'
               'Bật nguồn motor rồi gõ đúng chữ  KE XONG  để chạy, phím khác để bỏ qua.')
-        if input('> ').strip().upper() != 'KE XONG':
+        if ask('> ').upper() != 'KE XONG':
             self.rep.add(p, 'motor', 'operator_confirm', 'declined', '', 'KE XONG', 'SKIP', True, 'Người vận hành bỏ qua.')
             return
         self.rep.add(p, 'motor', 'operator_confirm', 'wheels raised', '', 'KE XONG', 'PASS')
@@ -721,7 +787,7 @@ class Checker:
                                  f'Dừng ở xung {name}. Ngắt nguồn motor rồi kiểm tra dây motor và encoder.')
                     return
                 if seen:
-                    answer = input(f'  Có đúng là {seen}? [y/n] > ').strip().lower()
+                    answer = ask(f'  Có đúng là {seen}? [y/n] > ').lower()
                     self.rep.ok(p, 'motor', f'{name}_observed', answer == 'y', answer, 'y',
                                 note=f'Mắt thường không thấy: {seen}. Kiểm tra mapping dây motor/encoder.')
                     if answer != 'y':
@@ -878,6 +944,11 @@ class Checker:
             self.robot.reset()
             self.robot.diag = {}
             self.guard(name, getattr(self, name))
+            if self.args.motors and name == 'base' and any(x[2] == 'agent_connected' and x[3] == 'FAIL'
+                                                            for x in self.rep.rows):
+                print('\nESP32 chưa trả lời nên KHÔNG thể thử motor. Dừng sớm, sửa ESP32 rồi chạy lại.')
+                self.stop_all()
+                break
             keep = name == 'system' and self.args.motors
             if not keep:
                 self.stop_all()

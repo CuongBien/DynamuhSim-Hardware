@@ -25,7 +25,7 @@ bash hardware_tests/jetson_check/run_hw_check.sh
 
 ## 3. Đo đầy đủ, có thử động cơ
 
-Chỉ làm sau khi bước 2 không còn FAIL. **Kê xe để cả 4 bánh rời mặt đất.** Script đo lại cảm biến, đợi bạn gõ `KE XONG`, rồi cho bánh quay từng xung khoảng 2 giây ở 0,2 m/s và hỏi bạn thấy bánh nào quay.
+Chỉ làm sau khi bước 2 không còn FAIL. **Kê xe để cả 4 bánh rời mặt đất.** Script đo lại cảm biến trước. **Chỉ gõ `KE XONG` khi script hỏi**, chữ gõ sớm bị bỏ qua. Sau đó script cho bánh quay từng xung khoảng 2 giây ở 0,2 m/s và hỏi bạn thấy bánh nào quay.
 
 ```bash
 bash hardware_tests/jetson_check/run_hw_check.sh --motors
@@ -43,6 +43,10 @@ Kết quả nằm trong `~/hw_check_logs/<thời gian>/`, kèm gói `.tar.gz`. T
 | `READY_WITH_WARNINGS` | Đủ mọi pha, có cảnh báo cần xem |
 | `INCOMPLETE` | Chưa đo đủ. Bước 2 luôn ra kết quả này vì chưa thử motor |
 | `NOT_READY` | Có lỗi quan trọng, không chạy xe |
+
+## Khi ESP32 không trả lời
+
+Script tự nghe cổng ESP32, reset nó một lần rồi ghi kết luận ở `esp32.uart_probe`: `NOT_MICROROS` (sai firmware), `SILENT` (không nguồn hoặc hỏng), `BOOTLOADER`, `BOOT_LOOP`, `RECOVERED_BY_RESET` (chạy lại script) hoặc `MICROROS_ALIVE` (lỗi phía Agent). Với `--motors`, script dừng sớm vì chưa thể thử motor.
 
 ## Tùy chọn
 
