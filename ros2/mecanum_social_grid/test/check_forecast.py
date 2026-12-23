@@ -19,9 +19,9 @@ PKG = Path(__file__).resolve().parents[1]
 TEST_BACKEND = os.environ.get("DYNAMUHSIM_TEST_BACKEND", "cpu")
 sys.path.insert(0, str(PKG / "scripts"))
 from depth_geometry import read_depth, transform
-from stgcnn_core import STEP_NS, Predictor, forecast, graph, raster
+from stgcnn_core import ETH, FULL52, STEP_NS, Predictor, forecast, graph, raster
 from stgcnn_node import SocialForecast, human_points
-from tracking import Tracker, assign
+from tracking import Tracker, assign, recent_motion
 from markers import markers
 from demo_node import observations
 
@@ -127,9 +127,11 @@ class DepthTests(unittest.TestCase):
             assign([[0, 0], [0.3, 0]], [[0.2, 0], [0.5, 0]], 0.25), [(0, 0), (1, 1)]
         )
 
-    def make_node(self):
+    def make_node(self, profile=FULL52):
         # Exercise the subscriber callbacks with a controlled clock and TF buffer.
         node = SocialForecast.__new__(SocialForecast)
+        node.profile = profile
+        node.planning = "grid"
         node.reset_stream()
         node.last_now = 0
         node.rejected = 0
@@ -206,6 +208,76 @@ class DepthTests(unittest.TestCase):
         node.receive(empty)
         self.assertFalse(any(node.grid.publish.call_args.args[0].data))
         self.assertEqual(json.loads(node.status.publish.call_args.args[0].data)["tracks"], [])
+
+    def test_predictive_grid_with_turn_and_warming_track(self):
+        node = self.make_node()
+        node.source, node.mode, node.planning = "yolo_rgbd", "mppi", "predictive"
+        node.humans = MagicMock()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        for i in range(8):
+            node.get_clock().now().nanoseconds = 10**9 + i*STEP_NS + 50_000_000
+            msg = self.rgbd(i)
+            p = msg.detections[0].position_odom
+            p.x, p.y = 1.2 + min(i-3, 0)*.05, -1.5 + max(i-3, 0)*.05
+            if i == 7:
+                msg.detections.append(self.rgbd(i).detections[0])
+            node.receive(msg)
+            grid = node.grid.publish.call_args.args[0]
+            self.assertEqual(len(grid.forecasts), int(i == 7))
+        f, = grid.forecasts
+        self.assertTrue(f.turning)
+        self.assertEqual(f.id, 1)
+        np.testing.assert_allclose([f.x[0], f.y[0], f.vx, f.vy], [1.2, -1.3, 0., .5], atol=1e-5)
+        state = json.loads(node.status.publish.call_args.args[0].data)
+        np.testing.assert_allclose(np.array([f.x, f.y]).T[1:], state["tracks"][0]["nn"])
+        self.assertEqual(state["warming"], 1)
+        self.assertIn("behavior", {m.ns for m in node.paths.publish.call_args.args[0].markers})
+        velocity, _ = recent_motion(np.ones((8, 2)))
+        np.testing.assert_equal(velocity, [0., 0.])
+
+    def test_eth_rgbd_history_grid_and_markers(self):
+        node = self.make_node(ETH)
+        node.source = "yolo_rgbd"
+        node.humans = MagicMock()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.predict = Predictor(PKG / "model" / ETH.filename, backend=TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        for i in range(29):
+            node.get_clock().now().nanoseconds = 10**9 + i * STEP_NS + 45_000_000
+            node.receive(self.rgbd(i))
+            state = json.loads(node.status.publish.call_args.args[0].data)
+            self.assertEqual(state["warming"], int(i < 28))
+        self.assertEqual((state["social_profile"], state["history_s"], state["horizon_s"]),
+                         ("eth", 2.8, 4.8))
+        row, = state["tracks"]
+        np.testing.assert_allclose(np.array(row["history"])[:, 1], np.arange(8) * .2, atol=1e-6)
+        self.assertEqual(len(row["nn"]), 12)
+        grid = node.grid.publish.call_args.args[0]
+        self.assertEqual(grid.step_ns, 400_000_000)
+        self.assertEqual(node.mask.publish.call_args.args[0].step_ns, grid.step_ns)
+        planes = np.array(grid.data).reshape(13, 120, 120)
+        expected = np.rint((planes[1].astype(float) + planes[2]) / 2)
+        np.testing.assert_array_equal(node.slice.publish.call_args.args[0].data, expected.ravel())
+        labels = {m.ns: m.text for m in node.paths.publish.call_args.args[0].markers}
+        self.assertEqual(labels["time_12"], "+4.8s")
+        self.assertIn("2.8 s", labels["dashboard"])
+        # Network spacing must not extend the 200 ms limit on missing observations.
+        node.get_clock().now().nanoseconds += 3 * STEP_NS
+        node.receive(self.rgbd(31))
+        state = json.loads(node.status.publish.call_args.args[0].data)
+        self.assertEqual(state["warming"], 1)
+        self.assertEqual(state["tracks"], [])
+
+    def test_eth_metric_graph_and_reference_output(self):
+        predict = Predictor(PKG / "model" / ETH.filename, backend=TEST_BACKEND)
+        self.addCleanup(predict.close)
+        h = np.arange(32).reshape(2, 8, 2) * .04
+        v, _ = graph(h, predict.profile.units_per_metre)
+        np.testing.assert_allclose(v[:, :, 1:], .08, atol=1e-6)
+        np.testing.assert_allclose(predict(h)[:, -1],
+                                   [[1.6611633, 1.0943942], [2.7521498, 1.7971512]], atol=2e-4)
 
     def test_rgbd_rejects_missing_pose_stale_duplicate_and_multiple_publishers(self):
         node = self.make_node()

@@ -9,7 +9,7 @@ import numpy as np
 
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
-from stgcnn_core import MAX_TRACKS, Predictor
+from stgcnn_core import MAX_TRACKS, PROFILES, Predictor
 
 
 def benchmark(predict, history, repeats=100):
@@ -28,8 +28,8 @@ def benchmark(predict, history, repeats=100):
             "latency_p95_ms": float(np.percentile(latency, 95))}
 
 
-def main():
-    model = PKG / "model/stgcnn.onnx"
+def check(profile):
+    model = PKG / "model" / profile.filename
     cpu = Predictor(model, backend="cpu")
     gpu = Predictor(model, backend="tensorrt")
     rng = np.random.default_rng(52)
@@ -47,7 +47,7 @@ def main():
         for n in (1, 4, 12):
             history = rng.normal(0, 0.04, (n, 8, 2)).astype(np.float32).cumsum(1)
             results.append({"tracks": n, "cpu": benchmark(cpu, history), "tensorrt": benchmark(gpu, history)})
-        print(json.dumps({"gpu_parity": "PASS", "track_counts": "1..12 + shape changes",
+        print(json.dumps({"social_profile": profile.name, "gpu_parity": "PASS", "track_counts": "1..12 + shape changes",
                           "engine": gpu.net.path, "benchmark": results}, indent=2), flush=True)
     finally:
         gpu.close()
@@ -55,4 +55,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    for profile in PROFILES.values():
+        check(profile)

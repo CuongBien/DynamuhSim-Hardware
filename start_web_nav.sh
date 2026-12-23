@@ -8,6 +8,8 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_mode:=off         Baseline navigation (default)
   social_mode:=shadow      Show AI predictions without feeding MPPI
   social_mode:=mppi        Feed AI predictions into MPPI for either drive mode
+  social_planning:=grid    Use predictive with full52 and mppi for V3
+  social_profile:=full52   Full52 1.2 s (default) or eth for 4.8 s forecasts
   social_source:=yolo_rgbd YOLO + aligned depth (default), fused (LiDAR+RGB-D EKF), or depth
   rviz:=true              Open prediction demo view when social is enabled
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
@@ -28,6 +30,22 @@ source "$ROBOT_WS/install/local_setup.bash"
 # so nothing needs to cross the (2.4 GHz hotspot) Wi-Fi. Export SUBNET in *every* terminal
 # (robot stack and jetson_bridge) only when a remote ROS tool such as RViz must connect.
 export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
+for arg in "$@"; do
+  if [[ "$arg" == social_planning:=predictive ]]; then
+    social_share="$(ros2 pkg prefix --share mecanum_social_grid)"
+    if [[ ! -f "$social_share/msg/SocialDecision.msg" ]]; then
+      echo "V3 is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
+      exit 1
+    fi
+  fi
+  if [[ "$arg" == social_profile:=eth ]]; then
+    social_share="$(ros2 pkg prefix --share mecanum_social_grid)"
+    if [[ ! -s "$social_share/model/stgcnn_eth.onnx" ]]; then
+      echo "ETH is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
+      exit 1
+    fi
+  fi
+done
 
 DEFAULT_MAP="$HOME/maps/school_integrated_01.yaml"
 if [[ $# -ge 1 && "$1" != *":="* ]]; then

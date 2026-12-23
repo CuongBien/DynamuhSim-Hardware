@@ -77,7 +77,10 @@ def load_tensorrt():
 
 
 def engine_path(model, trt, cuda):
-    override = os.environ.get("DYNAMUHSIM_SOCIAL_ENGINE")
+    from stgcnn_core import ETH
+    # An existing Full52 override must never be reused for the ETH checkpoint.
+    override = os.environ.get("DYNAMUHSIM_SOCIAL_ETH_ENGINE" if model.name == ETH.filename
+                              else "DYNAMUHSIM_SOCIAL_ENGINE")
     if override:
         return Path(override).expanduser()
     digest = hashlib.sha256(model.read_bytes()).hexdigest()[:16]
@@ -87,12 +90,11 @@ def engine_path(model, trt, cuda):
 
 def build_engine(model, target=None, *, force=False):
     """Build a GPU-only FP32 engine covering every supported pedestrian count."""
-    from stgcnn_core import DIGEST, MAX_TRACKS
+    from stgcnn_core import MAX_TRACKS, checked_profile
 
     model = Path(model)
     data = model.read_bytes()
-    if hashlib.sha256(data).hexdigest() != DIGEST:
-        raise ValueError(f"Full52 ONNX checksum mismatch: {model}")
+    checked_profile(model, data)
     cuda, trt = CudaRuntime(), load_tensorrt()
     target = Path(target) if target else engine_path(model, trt, cuda)
     logger = trt.Logger(trt.Logger.WARNING)
