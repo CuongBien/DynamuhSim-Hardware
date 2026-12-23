@@ -24,6 +24,7 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
+from dynamuhsim_control.motion_config import resolve_drive_mode
 from dynamuhsim_control.ros_node import load_control_owner_config
 from dynamuhsim_control.semantic_map import SemanticMap, map_name_for_rooms
 
@@ -165,6 +166,12 @@ def _semantic_map_setup(context, *args, **kwargs):
     ]
 
 
+def _validate_drive_mode(context):
+    mode = LaunchConfiguration("drive_mode").perform(context)
+    resolve_drive_mode(mode, LaunchConfiguration("allow_strafe").perform(context).lower() == "true")
+    return [LogInfo(msg=f"Drive mode: {mode}")]
+
+
 def generate_launch_description():
     nav_share = get_package_share_directory("dynamuhsim_navigation")
     bringup_share = get_package_share_directory("dynamuhsim_bringup")
@@ -214,7 +221,22 @@ def generate_launch_description():
         default_value="false",
         description="Fuse /visual/odom_validated (vx, vy) into EKF when odom_source:=wheel_ekf.",
     )
-    allow_strafe_arg = DeclareLaunchArgument("allow_strafe", default_value="true")
+    drive_mode_arg = DeclareLaunchArgument(
+        "drive_mode",
+        default_value=PythonExpression([
+            "'diff_drive' if '", LaunchConfiguration("allow_strafe", default="true"),
+            "'.lower() == 'false' else 'mecanum'",
+        ]),
+        choices=["mecanum", "diff_drive"],
+        description="mecanum (default) may strafe; diff_drive locks the lateral axis.",
+    )
+    allow_strafe_arg = DeclareLaunchArgument(
+        "allow_strafe",
+        default_value=PythonExpression([
+            "'true' if '", LaunchConfiguration("drive_mode"), "' == 'mecanum' else 'false'",
+        ]),
+        description="Legacy flag, inferred from drive_mode. Explicit values must agree with drive_mode.",
+    )
     owner_arg = DeclareLaunchArgument("external_command_owner", default_value="false")
     motor_arg = DeclareLaunchArgument("enable_motor_output", default_value="false")
     auto_nav_arg = DeclareLaunchArgument("auto_authorize_nav", default_value="false", choices=["true", "false"])
@@ -369,7 +391,9 @@ def generate_launch_description():
         use_traversability_safety_arg,
         traversability_strict_arg,
         use_visual_odom_arg,
+        drive_mode_arg,
         allow_strafe_arg,
+        OpaqueFunction(function=_validate_drive_mode),
         owner_arg,
         motor_arg,
         auto_nav_arg,

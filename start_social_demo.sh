@@ -11,7 +11,7 @@ Demo Social-STGCNN độc lập Website / Jetson Web bridge.
   bash start_social_demo.sh --synthetic         XY tổng hợp -> ONNX thật, không driver/motor
 
 Options:
-  drive_mode:=diff_drive|mecanum                Mặc định diff_drive
+  drive_mode:=mecanum|diff_drive                Mặc định mecanum
   map:=/path/map.yaml                          Mặc định ~/maps/corridor_ktx109.yaml
   keepout_mask:=/path/mask.yaml                 Tự chọn <map>_keepout.yaml nếu tồn tại
   keepout_mask:=                               Bỏ keepout, kể cả khi có file tự chọn
@@ -38,7 +38,7 @@ USAGE
 }
 
 fail() { echo "Lỗi: $*" >&2; exit 2; }
-drive_mode=diff_drive
+drive_mode=mecanum
 map_yaml="$HOME/maps/corridor_ktx109.yaml"
 keepout_yaml=""
 keepout_explicit=false

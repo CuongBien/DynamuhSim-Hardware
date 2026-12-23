@@ -103,7 +103,7 @@ không tin cậy. Engine không được commit vì phụ thuộc Jetson/TensorR
 bash setup_social.sh
 bash start_social_demo.sh social_backend:=tensorrt
 # Hoặc demo robot di chuyển với goal trong RViz:
-bash start_social_demo.sh --navigate drive_mode:=diff_drive social_backend:=tensorrt
+bash start_social_demo.sh --navigate social_backend:=tensorrt
 ```
 
 Log và bảng RViz ghi rõ `backend=tensorrt` / `TensorRT GPU`;
@@ -244,7 +244,7 @@ khoảng dừng hay khả năng chống va chạm trên robot thật.
 [start_social_demo.sh](../start_social_demo.sh) là điểm chạy riêng cho chức năng
 mới của dự án. RViz hiển thị người từ YOLO + depth, ID, dự báo và chi phí MPPI. Script không gọi Website, backend HTTP hoặc `~/pbl6-web-bridge`.
 Script tự source ROS 2 và các overlay đã cài. Mặc định dùng map
-`~/maps/corridor_ktx109.yaml`, DiffDrive và mở RViz.
+`~/maps/corridor_ktx109.yaml`, Mecanum và mở RViz.
 
 Sau khi cập nhật mã, chạy `bash setup_social.sh` một lần. Dừng phiên robot và
 Website bridge cũ bằng Ctrl+C ở các terminal của chúng để tránh trùng driver
@@ -265,7 +265,7 @@ Mặc định cả `enable_motor_output` và `auto_authorize_nav` đều tắt.
 **Demo robot tránh người và nhận goal trực tiếp trong RViz — chọn một:**
 
 ```bash
-bash start_social_demo.sh --navigate drive_mode:=diff_drive
+bash start_social_demo.sh --navigate
 # Hoặc, sau khi Ctrl+C phiên trên:
 bash start_social_demo.sh --navigate drive_mode:=mecanum
 ```
@@ -327,7 +327,7 @@ xuống là góc dương. Kiểm tra bản đồ mặt sàn khi motor còn ngắ
 Trong khu vực sàn phẳng đã kiểm tra, có thể chạy demo chậm bằng:
 
 ```bash
-bash start_social_demo.sh --navigate drive_mode:=diff_drive flat_floor_demo:=true
+bash start_social_demo.sh --navigate flat_floor_demo:=true
 ```
 
 Chế độ này giữ D435i để phát hiện vật thấp, LiDAR, Collision Monitor và kiểm

@@ -9,6 +9,8 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from dynamuhsim_control.motion_config import drive_mode_overrides
+
 
 def _nodes_setup(context, *args, **kwargs):
     share = Path(get_package_share_directory("dynamuhsim_navigation"))
@@ -16,11 +18,9 @@ def _nodes_setup(context, *args, **kwargs):
     controller_params = [str(share / "config/nav2_mecanum.yaml")]
     if use_depth:
         controller_params.append(str(share / "config/depth_voxel_costmap.yaml"))
-    controller_params.append({
-        "odom_topic": "/wheel/odom",
-        "FollowPath.motion_model": "DiffDrive",
-        "FollowPath.vy_max": 0.0,
-    })
+    controller_drive, _, _ = drive_mode_overrides(
+        controller_params, LaunchConfiguration("drive_mode").perform(context))
+    controller_params.append({"odom_topic": "/wheel/odom", **controller_drive})
 
     planner = Node(
         package="nav2_planner",
@@ -69,6 +69,10 @@ def _nodes_setup(context, *args, **kwargs):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument(
+            "drive_mode", default_value="mecanum", choices=["mecanum", "diff_drive"],
+            description="Motion model used by the dry-run controller check.",
+        ),
         DeclareLaunchArgument("rviz", default_value="true", description="Show the E06.1 RViz view."),
         DeclareLaunchArgument("use_depth_costmap", default_value="false", description="Enable E08.2 VoxelLayer."),
         OpaqueFunction(function=_nodes_setup),

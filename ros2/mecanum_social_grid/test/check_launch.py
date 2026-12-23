@@ -102,6 +102,82 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "conflicts"):
                 self.drive_context(drive_mode=mode, allow_strafe=strafe)
 
+    def test_every_profile_uses_hybrid_drive_and_backs_off_when_stuck(self):
+        supervised = {"use_traversability_costmap": "true", "use_traversability_safety": "true"}
+        for options, strafes in (
+            ({}, True), ({"allow_strafe": "false"}, False),
+            (supervised, True), ({**supervised, "allow_strafe": "false"}, False),
+        ):
+            _, cfg = runtime(**options)
+            controller = cfg["controller_server"]["ros__parameters"]["FollowPath"]
+            self.assertTrue(controller["PathAngleCritic"]["enabled"])
+            self.assertEqual(controller["vy_max"] > 0.0, strafes)
+            self.assertLess(cfg["velocity_smoother"]["ros__parameters"]["min_velocity"][0], 0.0)
+            tree = Path(cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"])
+            self.assertEqual(tree.name, "navigate_with_backoff.xml")
+            self.assertTrue(tree.is_file())
+
+    def test_every_drive_launch_defaults_to_mecanum_and_accepts_diff_drive(self):
+        def arguments(launch, **options):
+            context = LaunchContext()
+            context.launch_configurations.update(options)
+            for action in launch["generate_launch_description"]().entities:
+                if isinstance(action, DeclareLaunchArgument):
+                    action.execute(context)
+            return context
+
+        for name in ("navigation", "slam", "first_navigation", "rviz_navigation", "costmap_check"):
+            launch = runpy.run_path(str(NAV / f"launch/{name}.launch.py"))
+            self.assertEqual(arguments(launch).launch_configurations["drive_mode"], "mecanum", name)
+            for mode, strafe in (("mecanum", "true"), ("diff_drive", "false")):
+                config = arguments(launch, drive_mode=mode).launch_configurations
+                self.assertEqual(config["drive_mode"], mode, name)
+                self.assertEqual(config.get("allow_strafe", strafe), strafe, name)
+
+    def test_file_based_launches_apply_the_selected_drive_to_every_node(self):
+        for name, setup, options in (
+            ("first_navigation", "launch_nodes", {"drive_profile": "pwm45"}),
+            ("first_navigation", "launch_nodes", {"drive_profile": "limited"}),
+            ("rviz_navigation", "_nav_nodes_setup", {}),
+        ):
+            launch = runpy.run_path(str(NAV / f"launch/{name}.launch.py"))
+            for mode in ("mecanum", "diff_drive"):
+                context = LaunchContext()
+                context.launch_configurations.update(drive_mode=mode, **options)
+                for action in launch["generate_launch_description"]().entities:
+                    if isinstance(action, DeclareLaunchArgument):
+                        action.execute(context)
+                nodes = {}
+                with patch.dict(launch[setup].__globals__, {"Node": lambda **kw: nodes.update({kw["name"]: kw})}):
+                    launch[setup](context)
+
+                def value(node, key):
+                    found = None
+                    for source in nodes[node]["parameters"]:
+                        params = source if isinstance(source, dict) else (
+                            yaml.safe_load(Path(source).read_text()).get(node, {}).get("ros__parameters", {}))
+                        if key in params:
+                            found = params[key]
+                            continue
+                        for part in key.split("."):
+                            params = params.get(part) if isinstance(params, dict) else None
+                        found = params if params is not None else found
+                    return found
+                strafes = mode == "mecanum"
+                label = f"{name} {options} {mode}"
+                vy = value("controller_server", "FollowPath.vy_max")
+                self.assertEqual(value("controller_server", "FollowPath.motion_model"),
+                                 "Omni" if strafes else "DiffDrive", label)
+                self.assertEqual(vy > 0.0, strafes, label)
+                self.assertTrue(value("controller_server", "FollowPath.PathAngleCritic.enabled"), label)
+                self.assertEqual(value("velocity_smoother", "max_velocity")[1], vy, label)
+                self.assertEqual(value("velocity_smoother", "min_velocity")[1], -vy, label)
+                self.assertEqual(value("velocity_smoother", "max_velocity")[0],
+                                 value("controller_server", "FollowPath.vx_max"), label)
+                self.assertIs(value("cmd_vel_bridge", "allow_strafe"), strafes, label)
+                if strafes:
+                    self.assertGreaterEqual(value("cmd_vel_bridge", "max_vy"), vy, label)
+
     def test_camera_default_and_external_driver(self):
         description = LAUNCH["generate_launch_description"]()
         for mode, override, expected in [
@@ -210,8 +286,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_flat_floor_demo_limits_both_drive_modes_and_keeps_sensor_chain(self):
         for strafe, limits, reverse, iterations in (
-            ("false", [.16, 0., .65], 0.0, 2),
-            ("true", [.22, .15, .75], 0.0, 1),
+            ("false", [.16, 0., .65], -0.10, 3),
+            ("true", [.22, .15, .75], -0.12, 1),
         ):
             _, cfg = runtime(flat_floor_demo="true", allow_strafe=strafe,
                              use_traversability_costmap="true", use_traversability_safety="true")

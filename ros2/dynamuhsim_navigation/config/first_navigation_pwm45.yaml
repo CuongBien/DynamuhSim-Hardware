@@ -5,21 +5,26 @@ controller_server:
     FollowPath:
       time_steps: 25
       vx_max: 0.27
+      vy_max: 0.15
       wz_max: 0.35
       ax_max: 1.2
       ax_min: -1.5
+      ay_max: 1.0
+      ay_min: -1.0
       az_max: 0.8
       vx_std: 0.08
+      vy_std: 0.05
       wz_std: 0.12
       gamma: 0.015
 velocity_smoother:
   ros__parameters:
-    max_velocity: [0.27, 0.0, 0.35]
-    min_velocity: [0.0, 0.0, -0.35]
-    max_accel: [1.2, 0.0, 0.8]
-    max_decel: [-1.5, 0.0, -0.8]
+    max_velocity: [0.27, 0.15, 0.35]
+    min_velocity: [0.0, -0.15, -0.35]
+    max_accel: [1.2, 1.0, 0.8]
+    max_decel: [-1.5, -1.2, -0.8]
 cmd_vel_bridge:
   ros__parameters:
     max_vx: 0.45
+    max_vy: 0.15
     max_wz: 0.35
     forward_step_threshold: 0.04

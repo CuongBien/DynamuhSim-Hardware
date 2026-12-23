@@ -25,8 +25,8 @@ Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định
 
 ```bash
 bash start_social_demo.sh                              # camera thật, motor tắt
-bash start_social_demo.sh --navigate drive_mode:=diff_drive  # gửi goal trong RViz
-bash start_social_demo.sh --navigate drive_mode:=mecanum     # đổi kiểu truyền động
+bash start_social_demo.sh --navigate  # gửi goal trong RViz
+bash start_social_demo.sh --navigate drive_mode:=diff_drive     # đổi kiểu truyền động
 bash start_social_demo.sh --synthetic                  # không cần robot/camera
 ```
 
@@ -48,7 +48,7 @@ Mặc định navigation tắt dự báo. Chỉ `social_mode:=mppi` thêm chi ph
 Terminal 1 chọn kiểu truyền động bằng tham số, rồi Ctrl+C và chạy lại để đổi:
 
 ```bash
-bash start_web_nav.sh drive_mode:=diff_drive social_mode:=mppi rviz:=true
+bash start_web_nav.sh social_mode:=mppi rviz:=true
 bash start_web_nav.sh drive_mode:=mecanum social_mode:=mppi rviz:=true
 ```
 

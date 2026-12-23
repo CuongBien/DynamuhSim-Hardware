@@ -41,7 +41,7 @@ def zero_command(twist):
 
 
 def run_trial(node, pwm45):
-    max_vx, max_wz, threshold = (0.45, 0.35, 0.04) if pwm45 else (0.10, 0.35, 0.0)
+    max_vx, max_vy, max_wz, threshold = (0.45, 0.15, 0.35, 0.04) if pwm45 else (0.10, 0.05, 0.35, 0.0)
     max_speed = 0.38 if pwm45 else 0.12
     tf = Buffer()
     listener = TransformListener(tf, node)
@@ -51,18 +51,20 @@ def run_trial(node, pwm45):
     bridge_parameters = node.create_client(GetParameters, "/cmd_vel_bridge/get_parameters")
     data = {"feedback": None, "distance_odom": 0.0, "along_max": 0.0, "peak_vx": 0.0,
             "peak_smoothed_vx": 0.0, "peak_odom_speed": 0.0, "esp32_stop_reasons": set(),
+            "peak_vy": 0.0, "lateral_limit": 0.0,
             "angular_reversals": 0, "angular_sign": 0, "last_log": 0.0}
 
     def motor_sample(msg):
         data["command"] = msg
         data["command_at"] = time.monotonic()
         data["peak_vx"] = max(data["peak_vx"], abs(msg.linear.x))
+        data["peak_vy"] = max(data["peak_vy"], abs(msg.linear.y))
         sign = int(math.copysign(1, msg.angular.z)) if abs(msg.angular.z) >= 0.08 else 0
         if sign and data["angular_sign"] and sign != data["angular_sign"]:
             data["angular_reversals"] += 1
         if sign:
             data["angular_sign"] = sign
-        if not (-1e-6 <= msg.linear.x <= max_vx + 1e-6 and abs(msg.linear.y) <= 1e-6
+        if not (-1e-6 <= msg.linear.x <= max_vx + 1e-6 and abs(msg.linear.y) <= data["lateral_limit"] + 1e-6
                 and abs(msg.angular.z) <= max_wz + 1e-6):
             data["invalid_command"] = True
 
@@ -143,12 +145,14 @@ def run_trial(node, pwm45):
          and tf.can_transform("map", "base_footprint", Time()), 10.0,
          "Preflight failed: check AMCL TF, active Nav2, ESP32 and velocity publishers.")
     settings = resolve(bridge_parameters.call_async(GetParameters.Request(
-        names=["max_vx", "max_wz", "forward_step_threshold", "allow_strafe"])),
+        names=["max_vx", "max_vy", "max_wz", "forward_step_threshold", "allow_strafe"])),
         2.0, "Preflight failed: bridge parameters unavailable.")
-    speed, yaw, step, strafe = settings.values
-    if ((speed.double_value, yaw.double_value, step.double_value) != (max_vx, max_wz, threshold)
-            or strafe.bool_value):
+    speed, lateral, yaw, step, strafe = settings.values
+    if ((speed.double_value, lateral.double_value, yaw.double_value, step.double_value)
+            != (max_vx, max_vy, max_wz, threshold)):
         raise RuntimeError("Preflight failed: launch profile and trial option do not match.")
+    # The launch drive_mode decides whether lateral commands are part of this trial.
+    data["lateral_limit"] = max_vy if strafe.bool_value else 0.0
     diagnostics = data["diagnostics"]
     if (not zero_command(data["command"]) or not stationary(data["odom_twist"])
             or diagnostics.get("agent_connected") != "true"
@@ -281,6 +285,8 @@ def run_trial(node, pwm45):
         "planned_poses": data.get("last_plan_size"),
         "peak_smoothed_command_mps": round(data["peak_smoothed_vx"], 3),
         "peak_forward_command_mps": round(data["peak_vx"], 3),
+        "drive_mode": "mecanum" if strafe.bool_value else "diff_drive",
+        "peak_lateral_command_mps": round(data["peak_vy"], 3),
         "peak_odom_speed_mps": round(data["peak_odom_speed"], 3),
         "peak_abs_applied_pwm": data.get("peak_pwm"),
         "final_applied_pwm": data.get("applied_pwm"),

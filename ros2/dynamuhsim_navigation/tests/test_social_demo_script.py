@@ -138,3 +138,9 @@ def test_demo_arguments_are_accepted_by_ros2_launch_parser(tmp_path, keepout):
     assert parsed["map"] == str(map_yaml)
     assert parsed["social_mode"] == "mppi"
     assert ("keepout_mask" in parsed) == (keepout in ("matching", "explicit"))
+
+
+def test_mecanum_is_the_default_drive(tmp_path):
+    map_yaml = tmp_path / "map.yaml"
+    map_yaml.touch()
+    assert "drive_mode:=mecanum" in command(invoke(f"map:={map_yaml}"))

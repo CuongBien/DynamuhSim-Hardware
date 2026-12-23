@@ -20,7 +20,9 @@ from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
 from dynamuhsim_control.ros_node import load_control_owner_config
-from dynamuhsim_control.motion_config import apply_flat_floor_limits, apply_strafe_policy, resolve_drive_mode
+from dynamuhsim_control.motion_config import (
+    apply_flat_floor_limits, apply_strafe_policy, resolve_drive_mode,
+)
 from dynamuhsim_control.social import add_social_critic
 from dynamuhsim_control.semantic_map import rooms_path_for_map, validate_rooms_file
 
@@ -158,9 +160,11 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         overlay_path = os.path.join(nav_share, "config", filename)
         with open(overlay_path, "r", encoding="utf-8") as handle:
             base_cfg = _deep_merge(base_cfg, yaml.safe_load(handle) or {})
-    apply_strafe_policy(
-        base_cfg, LaunchConfiguration("allow_strafe").perform(context).lower() == "true",
-    )
+    allow_strafe = LaunchConfiguration("allow_strafe").perform(context).lower() == "true"
+    apply_strafe_policy(base_cfg, allow_strafe)
+    base_cfg.setdefault("bt_navigator", {}).setdefault("ros__parameters", {}).setdefault(
+        "default_nav_to_pose_bt_xml",
+        str(Path(__file__).resolve().parents[1] / "config/navigate_with_backoff.xml"))
     if flat_floor_demo:
         apply_flat_floor_limits(base_cfg)
     if wheel_ekf:

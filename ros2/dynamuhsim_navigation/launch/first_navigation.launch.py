@@ -8,6 +8,8 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from dynamuhsim_control.motion_config import drive_mode_overrides
+
 
 def launch_nodes(context):
     share = Path(get_package_share_directory("dynamuhsim_navigation"))
@@ -17,6 +19,8 @@ def launch_nodes(context):
     ]
     if LaunchConfiguration("drive_profile").perform(context) == "pwm45":
         params.append(str(share / "config/first_navigation_pwm45.yaml"))
+    controller_drive, smoother_drive, bridge_drive = drive_mode_overrides(
+        params, LaunchConfiguration("drive_mode").perform(context))
     controller_output = "/e062/controller_cmd_vel"
     smoothed_output = "/e062/smoothed_cmd_vel"
     planner = Node(
@@ -25,11 +29,11 @@ def launch_nodes(context):
     )
     controller = Node(
         package="nav2_controller", executable="controller_server", name="controller_server",
-        parameters=params, remappings=[("cmd_vel", controller_output)], output="screen",
+        parameters=[*params, controller_drive], remappings=[("cmd_vel", controller_output)], output="screen",
     )
     smoother = Node(
         package="nav2_velocity_smoother", executable="velocity_smoother", name="velocity_smoother",
-        parameters=params,
+        parameters=[*params, smoother_drive],
         remappings=[("cmd_vel", controller_output), ("cmd_vel_smoothed", smoothed_output)],
         output="screen",
     )
@@ -44,7 +48,7 @@ def launch_nodes(context):
     bridge = Node(
         package="dynamuhsim_navigation", executable="cmd_vel_bridge_node.py",
         name="cmd_vel_bridge",
-        parameters=[*params, {"in_topic": smoothed_output,
+        parameters=[*params, bridge_drive, {"in_topic": smoothed_output,
                               "out_topic": LaunchConfiguration("motor_cmd_topic")}],
         output="screen",
     )
@@ -61,6 +65,10 @@ def launch_nodes(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument(
+            "drive_mode", default_value="mecanum", choices=["mecanum", "diff_drive"],
+            description="mecanum (default) may strafe; diff_drive locks the lateral axis.",
+        ),
         DeclareLaunchArgument(
             "motor_cmd_topic",
             default_value="/e062/dry_run_motor_cmd_vel",
