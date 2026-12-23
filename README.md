@@ -24,7 +24,7 @@ Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_star
 
 [V3 nhường đường sớm](docs/SOCIAL_V3.md) dùng Full52 với
 `social_mode:=mppi social_profile:=full52 social_planning:=predictive`.
-Mặc định `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
+Trong launch và demo độc lập, mặc định `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
 Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định map `corridor_ktx109`:
@@ -50,13 +50,14 @@ GPU không sẵn sàng sẽ báo lỗi, không tự chuyển CPU. Xem [cấu hì
 Xem [hướng dẫn cài đặt, kiểm tra và ghép MPPI](docs/E09_DEPTH_STGCNN.md).
 Chạy `bash setup_social.sh` một lần sau khi lấy nhánh. Để đo khi robot đứng
 yên, giữ truyền động tắt và chạy `bash start_web_nav.sh social_mode:=shadow`.
-Mặc định navigation tắt dự báo. Chỉ `social_mode:=mppi` thêm chi phí vào MPPI.
+`start_web_nav.sh` mặc định bật `social_mode:=mppi social_source:=fused` và V3. Thêm
+`social_mode:=off` để chạy navigation nền. Chỉ `mppi` thêm chi phí vào MPPI.
 
 Terminal 1 chọn kiểu truyền động bằng tham số, rồi Ctrl+C và chạy lại để đổi:
 
 ```bash
-bash start_web_nav.sh drive_mode:=diff_drive social_mode:=mppi rviz:=true
-bash start_web_nav.sh drive_mode:=mecanum social_mode:=mppi rviz:=true
+bash start_web_nav.sh drive_mode:=diff_drive rviz:=true
+bash start_web_nav.sh drive_mode:=mecanum rviz:=true
 ```
 
 RViz hiển thị lịch sử (xám), hiện tại (xanh), dự báo (cam), các mốc đến +1,2 s

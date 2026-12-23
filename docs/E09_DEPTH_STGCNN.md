@@ -10,7 +10,7 @@ mẫu depth trong vùng thân người mà YOLO phát hiện, lọc ngoại lai,
 | D435i | RGB8, Z16 đã align, CameraInfo màu ở 640×480, 15 FPS | Cùng kích thước và frame quang học, chênh thời gian tối đa 40 ms |
 | YOLO26n TensorRT | `/perception/human_detections`, kiểu `HumanDetectionArray` | Lớp person, mặc định tin cậy ≥ 0,45. Depth 0,25–8 m, ít nhất 12 mẫu trong vùng đo |
 | Tracker | Tọa độ XY theo mét trong `odom`, tối đa 12 ID | Chỉ nhận vị trí hữu hạn, có depth và TF. Bỏ ảnh cũ, sai frame hoặc trùng timestamp |
-| Social-STGCNN | 8 mẫu cách 0,1 giây (Full52) hoặc 0,4 giây (ETH) → 12 vị trí tương lai | Dùng timestamp ảnh RGB xuyên suốt. Mất quan sát quá 0,2 giây thì tạo ID mới |
+| Social-STGCNN | 8 mẫu cách 0,1 giây (Full52) hoặc 0,4 giây (ETH) → 12 vị trí tương lai | Dùng timestamp ảnh RGB xuyên suốt. ID đủ lịch sử được ngoại suy tối đa 0,5 giây khi sót nhận diện, quá mức đó thì tạo ID mới |
 | MPPI | `/social/grid` khi chọn `mppi`, `/shadow/grid` khi quan sát | Best effort, hàng đợi 1. Launch đặt tuổi lưới tối đa cho critic là 600 ms |
 
 Khi không phát hiện người, node phát lưới chi phí bằng 0. Nếu có phát hiện nhưng
@@ -61,7 +61,8 @@ Trong terminal đã source cùng workspace, dùng
 Khi đã kiểm tra shadow, có thể thêm `social_profile:=eth` vào lệnh
 `start_social_demo.sh --navigate` hiện dùng hoặc chọn
 `bash start_web_nav.sh social_mode:=mppi social_profile:=eth`.
-Web mặc định tắt social. Chọn profile riêng không bật điều khiển.
+[start_web_nav.sh](../start_web_nav.sh) mặc định chạy `mppi`, `fused` và V3. Thêm `social_mode:=off`
+để chạy nền. Launch trực tiếp vẫn mặc định tắt social. Quyền motor vẫn do Website cấp.
 
 ### Nguồn checkpoint ETH
 
@@ -103,7 +104,8 @@ Build engine có thể mất vài phút. Dừng navigation trước khi build.
 
 Script build tuần tự các package đến `dynamuhsim_navigation` trong
 `~/dynamuhsim_ros2_ws` theo mặc định. Giữ cùng `DYNAMUHSIM_WS` khi mở terminal mới
-vì [start_web_nav.sh](../start_web_nav.sh) có thể ưu tiên `~/dynamuhsim_rooms_ws`.
+Khi không khai báo, [start_web_nav.sh](../start_web_nav.sh) chọn workspace đầu tiên đã build V3,
+xét `~/dynamuhsim_ros2_ws` rồi `~/dynamuhsim_rooms_ws`, và in đường dẫn đã chọn khi khởi động.
 Giữ nguyên vị trí repo sau khi build vì dùng symlink. Setup kiểm tra cả
 ROS message binding và tạo lại nếu còn mã cũ từ nhánh khác.
 Launch tự chạy riêng `human_detector_node`. Không chạy thêm

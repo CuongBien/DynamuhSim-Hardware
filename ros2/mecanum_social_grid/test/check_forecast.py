@@ -112,11 +112,42 @@ class DepthTests(unittest.TestCase):
         np.testing.assert_allclose(ready["1"][:, 0], np.arange(8) * 0.1)
         with self.assertRaises(ValueError):
             tracker.step(stamp, center, [])
-        self.assertEqual(tracker.step(stamp + STEP_NS, center, []), ({}, {}))
-        for i, expected in [(2, "2"), (5, "3")]:
+        for i, expected in [(1, "2"), (7, "3")]:
             ready, warm = tracker.step(stamp + i * STEP_NS, center, [[4.0, 0.0]])
-            self.assertFalse(ready)
+            self.assertEqual(list(ready), ["1"] if i == 1 else [])  # the lost person coasts
             self.assertEqual(list(warm), [expected])
+
+    def test_missed_detections_coast_then_resume_same_id(self):
+        tracker, center = Tracker(), np.zeros(2)
+        def walk(i, seen=True):
+            return tracker.step(10**9 + i * STEP_NS, center, [[3 - 0.1 * i, 0.2]] if seen else [])
+        for i in range(12):
+            walk(i)
+        for i in range(12, 16):
+            ready, warm = walk(i, seen=False)
+            self.assertFalse(warm)
+            self.assertEqual((list(ready), tracker.coasting), (["1"], 1))
+            np.testing.assert_allclose(ready["1"][-1], [3 - 0.1 * i, 0.2], atol=0.05)
+        self.assertEqual(len(tracker.tracks["1"].samples), 12)
+        self.assertEqual((list(walk(16)[0]), tracker.coasting), (["1"], 0))
+        for i in range(17, 22):
+            walk(i, seen=False)
+        self.assertEqual(walk(22, seen=False), ({}, {}))
+
+    def test_coasting_needs_history_holds_still_people_and_respects_limit(self):
+        tracker, center = Tracker(), np.zeros(2)
+        tracker.step(10**9, center, [[2, 0]])
+        self.assertEqual(tracker.step(10**9 + STEP_NS, center, []), ({}, {}))
+        tracker = Tracker()
+        people = [[i, 0] for i in range(12)]
+        for i in range(8):
+            noise = 0.01 * (-1) ** i
+            tracker.step(10**9 + i * STEP_NS, center, [[x + noise, y] for x, y in people])
+        ready, _ = tracker.step(10**9 + 11 * STEP_NS, center, [])
+        np.testing.assert_allclose([h[-1] for h in ready.values()], people, atol=0.011)
+        ready, warm = tracker.step(10**9 + 12 * STEP_NS, center, [[0, 3], [0, 4], [0, 5]])
+        self.assertEqual((len(ready), len(warm), tracker.coasting), (9, 3, 9))
+        self.assertLess(max(h[-1][0] for h in ready.values()), 8.1)
 
     def test_limit_and_assignment(self):
         tracker = Tracker()
@@ -206,6 +237,12 @@ class DepthTests(unittest.TestCase):
         empty.detections = []
         node.get_clock().now().nanoseconds += STEP_NS
         node.receive(empty)
+        state = json.loads(node.status.publish.call_args.args[0].data)
+        self.assertEqual((state["coasting"], state["dropped"], len(state["tracks"])), (1, 0, 1))
+        empty = self.rgbd(15)
+        empty.detections = []
+        node.get_clock().now().nanoseconds += 6 * STEP_NS
+        node.receive(empty)
         self.assertFalse(any(node.grid.publish.call_args.args[0].data))
         self.assertEqual(json.loads(node.status.publish.call_args.args[0].data)["tracks"], [])
 
@@ -263,9 +300,9 @@ class DepthTests(unittest.TestCase):
         labels = {m.ns: m.text for m in node.paths.publish.call_args.args[0].markers}
         self.assertEqual(labels["time_12"], "+4.8s")
         self.assertIn("2.8 s", labels["dashboard"])
-        # Network spacing must not extend the 200 ms limit on missing observations.
-        node.get_clock().now().nanoseconds += 3 * STEP_NS
-        node.receive(self.rgbd(31))
+        # Network spacing must not extend the 500 ms limit on missing observations.
+        node.get_clock().now().nanoseconds += 6 * STEP_NS
+        node.receive(self.rgbd(34))
         state = json.loads(node.status.publish.call_args.args[0].data)
         self.assertEqual(state["warming"], 1)
         self.assertEqual(state["tracks"], [])

@@ -1,4 +1,4 @@
-"""Constant-velocity Kalman filter for association. Histories use observations only."""
+"""Constant-velocity Kalman filter for association and short coasting. Stored samples are observations only."""
 
 from collections import deque
 
@@ -8,7 +8,7 @@ from scipy.spatial.distance import cdist
 from stgcnn_core import MAX_TRACKS, STEP_NS
 
 # Association uses camera timestamps, independent of the network's history stride.
-MAX_GAP_NS = 200_000_000
+MAX_GAP_NS = 500_000_000
 
 
 def assign(a, b, gate):
@@ -47,6 +47,18 @@ class Track:
     def history(self, t, step_ns):
         return resample(self.samples, t, step_ns)
 
+    def coast(self, t, step_ns):
+        """Extend a fully observed history to t through a detection gap. Never stores the guess."""
+        last, xy = self.samples[-1]
+        observed = resample(self.samples, last, step_ns)
+        if observed is None:
+            return None
+        v = self.state[2:]
+        speed = np.linalg.norm(v)
+        if np.linalg.norm(np.ptp(observed, axis=0)) < 0.08 or not 0.12 <= speed <= 3.0:
+            v = np.zeros(2)
+        return resample([*self.samples, (t, xy + v * (t - last) * 1e-9)], t, step_ns)
+
 
 def resample(samples, t, step_ns=STEP_NS):
     query = np.arange(-7, 1) * step_ns
@@ -65,9 +77,14 @@ class Tracker:
         self.tracks = {}
         self.time = None
         self.counter = 0
+        self.coasting = 0
 
     def step(self, t, center, xy):
-        """Match only observations at the current image stamp (integer ns)."""
+        """Match observations at the current image stamp (integer ns).
+
+        Mature tracks missed by the detector coast for up to MAX_GAP_NS, so a few
+        dropped frames neither erase the person nor restart the history.
+        """
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
         if (
             t <= 0
@@ -102,6 +119,13 @@ class Tracker:
                 histories[k] = h
             elif v.samples[-1][0] == t:
                 warm[k] = v.samples[-1][1]
+        # The network and message hold MAX_TRACKS people. Observed ones come first.
+        missed = {k: v.coast(t, self.step_ns) for k, v in self.tracks.items() if v.samples[-1][0] != t}
+        missed = sorted(((k, h) for k, h in missed.items() if h is not None),
+                        key=lambda row: np.linalg.norm(row[1][-1] - center))
+        missed = missed[:MAX_TRACKS - len(histories) - len(warm)]
+        self.coasting = len(missed)
+        histories.update(missed)
         return histories, warm
 
 

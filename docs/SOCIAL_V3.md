@@ -42,7 +42,8 @@ bash start_social_demo.sh --navigate drive_mode:=mecanum social_profile:=full52 
 ```
 
 Với Website, đặt cùng `DYNAMUHSIM_WS` rồi dùng
-`bash start_web_nav.sh social_mode:=mppi social_profile:=full52 social_planning:=predictive rviz:=true`.
+`bash start_web_nav.sh rviz:=true`. Script này mặc định chọn `social_mode:=mppi`,
+`social_source:=fused` và V3, có thể ghi đè từng tham số. `social_mode:=off` để chạy nền.
 Web giữ chuỗi điều khiển riêng của dự án. Kiểm tra cấu hình bảo vệ của phiên
 web vì mặc định các lớp depth và traversability khác demo độc lập.
 
@@ -51,6 +52,8 @@ web vì mặc định các lớp depth và traversability khác demo độc lậ
 1. [Tracker](../ros2/mecanum_social_grid/scripts/tracking.py) ước lượng vận tốc
    XY trong odom bằng hồi quy trên 0,7 s. Khi vận tốc hai đoạn lệch trên
    0,30 m/s, dùng 0,4 s cuối. ID chưa đủ 8 mẫu chỉ tham gia lưới hiện tại.
+   Khi bộ nhận diện sót người đã đủ lịch sử, tracker ngoại suy vị trí tối đa 0,5 s
+   và giữ nguyên ID. Trường `coasting` trong `/social/tracks` đếm các ID này.
    [Node dự báo](../ros2/mecanum_social_grid/scripts/stgcnn_node.py) ghép
    vận tốc và đường Full52 đã xử lý đứng yên vào chính bản tin lưới.
 2. [Bộ lập kế hoạch](../ros2/mecanum_social_grid/src/predictive.hpp) bù tuổi
