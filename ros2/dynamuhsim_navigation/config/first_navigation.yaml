@@ -20,7 +20,7 @@ controller_server:
       # Seed MPPI with its previous command; progress remains checked from measured pose.
       open_loop: true
       vx_max: 0.10
-      vx_min: 0.0
+      vx_min: -0.05
       vy_max: 0.05
       wz_max: 0.35
       ax_max: 0.20
@@ -46,10 +46,18 @@ velocity_smoother:
     odom_topic: /wheel/odom
     enable_stamped_cmd_vel: false
     max_velocity: [0.10, 0.05, 0.35]
-    min_velocity: [0.0, -0.05, -0.35]
+    # A zero reverse limit would discard the BackUp recovery.
+    min_velocity: [-0.10, -0.05, -0.35]
     max_accel: [0.20, 0.20, 0.60]
     max_decel: [-0.25, -0.25, -0.80]
     velocity_timeout: 0.25
+
+behavior_server:
+  ros__parameters:
+    enable_stamped_cmd_vel: false
+    max_rotational_vel: 0.35
+    min_rotational_vel: 0.25
+    rotational_acc_lim: 0.60
 
 bt_navigator:
   ros__parameters:

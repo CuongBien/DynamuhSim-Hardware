@@ -24,7 +24,9 @@ from unique_identifier_msgs.msg import UUID
 
 MOTOR_TOPIC = "/dynamuhsim/cmd_vel"
 SMOOTHED_TOPIC = "/e062/smoothed_cmd_vel"
+COLLISION_TOPIC = "/e062/collision_cmd_vel"
 DISTANCE = 0.50
+BACKUP = 0.30  # navigate_with_backoff.xml
 
 
 def planar_pose(transform):
@@ -42,6 +44,7 @@ def zero_command(twist):
 
 def run_trial(node, pwm45):
     max_vx, max_vy, max_wz, threshold = (0.45, 0.15, 0.35, 0.04) if pwm45 else (0.10, 0.05, 0.35, 0.0)
+    max_reverse = 0.15 if pwm45 else 0.10
     max_speed = 0.38 if pwm45 else 0.12
     tf = Buffer()
     listener = TransformListener(tf, node)
@@ -64,7 +67,7 @@ def run_trial(node, pwm45):
             data["angular_reversals"] += 1
         if sign:
             data["angular_sign"] = sign
-        if not (-1e-6 <= msg.linear.x <= max_vx + 1e-6 and abs(msg.linear.y) <= data["lateral_limit"] + 1e-6
+        if not (-max_reverse - 1e-6 <= msg.linear.x <= max_vx + 1e-6 and abs(msg.linear.y) <= data["lateral_limit"] + 1e-6
                 and abs(msg.angular.z) <= max_wz + 1e-6):
             data["invalid_command"] = True
 
@@ -128,8 +131,9 @@ def run_trial(node, pwm45):
                 and any(each.node_name == "dynamuhsim_base" and each.node_namespace == "/dynamuhsim"
                         and each.topic_type == "geometry_msgs/msg/Twist"
                         and each.qos_profile.reliability == ReliabilityPolicy.BEST_EFFORT for each in base)
-                and publishers("/e062/controller_cmd_vel") == ["controller_server"]
+                and set(publishers("/e062/controller_cmd_vel")) == {"controller_server", "behavior_server"}
                 and publishers(SMOOTHED_TOPIC) == ["velocity_smoother"]
+                and publishers(COLLISION_TOPIC) == ["collision_monitor"]
                 and not publishers("/cmd_vel"))
 
     node.create_subscription(Twist, MOTOR_TOPIC, motor_sample, qos_profile_sensor_data)
@@ -216,6 +220,11 @@ def run_trial(node, pwm45):
     interruption = None
     last_graph_check = time.monotonic()
 
+    def travel_limit():
+        # Each recovery may back off once and cover that distance again.
+        recoveries = data["feedback"].number_of_recoveries if data["feedback"] else 0
+        return 0.58 + 2 * BACKUP * recoveries
+
     def completed_or_unsafe():
         nonlocal interruption, last_graph_check
         if result_future.done():
@@ -224,8 +233,8 @@ def run_trial(node, pwm45):
             interruption = "Velocity outside trial limits."
         elif data["peak_odom_speed"] > max_speed:
             interruption = f"Measured speed exceeded {max_speed:.2f} m/s."
-        elif pwm45 and data["distance_odom"] > 0.58:
-            interruption = "Wheel odometry exceeded the 0.58 m travel limit."
+        elif pwm45 and data["distance_odom"] > travel_limit():
+            interruption = f"Wheel odometry exceeded the {travel_limit():.2f} m travel limit."
         elif not fresh():
             interruption = "Velocity, wheel odometry or diagnostics stopped arriving."
         elif time.monotonic() - last_graph_check >= 0.25:
@@ -235,7 +244,7 @@ def run_trial(node, pwm45):
         return interruption is not None
 
     try:
-        wait(completed_or_unsafe, 30.0, "Trial exceeded 30 s.")
+        wait(completed_or_unsafe, 60.0, "Trial exceeded 60 s.")
     except (KeyboardInterrupt, RuntimeError) as error:
         interruption = "Operator canceled." if isinstance(error, KeyboardInterrupt) else str(error)
     if interruption and not result_future.done():

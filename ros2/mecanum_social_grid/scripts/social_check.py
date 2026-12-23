@@ -38,6 +38,8 @@ def main():
     people = Counter()
     ids = Counter()
     backends = Counter()
+    profiles = Counter()
+    grid_steps = Counter()
     grids_by_backend = Counter()
     nonempty = 0
     invalid = 0
@@ -55,12 +57,14 @@ def main():
             msg.header.frame_id != "odom"
             or msg.width != 120
             or msg.height != 120
+            or msg.step_ns not in (100_000_000, 400_000_000)
             or len(msg.data) != 13 * 120 * 120
             or not 0 <= age <= 250
         ):
             invalid += 1
             return
         arrivals.append(time.monotonic())
+        grid_steps[msg.step_ns] += 1
         ages.append(age)
         nonempty += int(any(msg.data))
 
@@ -70,6 +74,7 @@ def main():
                 or state.get("model") != "stgcnn"):
             return
         backends.update([state.get("backend", "unknown")])
+        profiles.update([state.get("social_profile", "unknown")])
         grids_by_backend.update([state.get("raster_backend", "unknown")])
         ids.update(row["id"] for row in state["tracks"] if not row["held"])
         moving.append(any(not row["held"] for row in state["tracks"]))
@@ -132,6 +137,8 @@ def main():
                 {
                     "mode": args.mode,
                     "source": args.source,
+                    "social_profiles": dict(profiles),
+                    "grid_steps_ns": dict(grid_steps),
                     "publishers": publishers,
                     "people": dict(people),
                     "yolo_p95_ms": p95(detector_ms),

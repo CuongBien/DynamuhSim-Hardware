@@ -8,9 +8,15 @@ namespace social_grid
 {
 using Grid = mecanum_social_grid::msg::TimedGrid;
 
+inline double horizon(const Grid & g)
+{
+  return 12.0 * g.step_ns * 1.e-9;
+}
+
 inline bool valid(const Grid & g)
 {
-  return g.width >= 2 && g.height >= 2 && g.width <= 1024 && g.height <= 1024 &&
+  return (g.step_ns == 100000000u || g.step_ns == 400000000u) &&
+         g.width >= 2 && g.height >= 2 && g.width <= 1024 && g.height <= 1024 &&
          g.data.size() == 13u * g.width * g.height &&
          std::isfinite(g.origin_x) && std::isfinite(g.origin_y) &&
          g.resolution >= 0.01f && g.resolution <= 1.f &&
@@ -26,13 +32,13 @@ inline float sample(const Grid & g, double x, double y, double seconds)
   const double gx = (x - g.origin_x) / g.resolution - 0.5;
   const double gy = (y - g.origin_y) / g.resolution - 0.5;
   if (!(gx >= -0.5 && gy >= -0.5 && gx < g.width - 0.5 && gy < g.height - 0.5 &&
-    seconds >= 0. && seconds <= 1.200001))
+    g.step_ns && seconds >= 0. && seconds <= horizon(g) + 1.e-6))
   {
     return 0.f;
   }
   const double u = std::clamp(gx, 0., g.width - 1.);
   const double v = std::clamp(gy, 0., g.height - 1.);
-  const double t = std::min(seconds * 10., 12.);
+  const double t = std::min(seconds * 1.e9 / g.step_ns, 12.);
   const auto i = static_cast<size_t>(u);
   const auto j = static_cast<size_t>(v);
   const auto k = static_cast<size_t>(t);

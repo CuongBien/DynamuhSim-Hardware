@@ -1,7 +1,15 @@
-"""Opt-in social scoring for the E09 Nav2 runtime configuration."""
+"""Social scoring of AI pedestrian forecasts for the E09 Nav2 runtime configuration."""
+from pathlib import Path
+
+import yaml
+
+# Closed-loop MPPI tests: 6 starts yielding to a head-on person about 0.7 s later than 8, 10 gains nothing.
+DEFAULT_WEIGHT = 8.0
 
 
-def add_social_critic(params, weight):
+def add_social_critic(params, weight, planning="grid"):
+    if planning not in ("grid", "predictive"):
+        raise ValueError("Bad social_planning")
     local = params["local_costmap"]["local_costmap"]["ros__parameters"]
     if (local["global_frame"], local["robot_base_frame"]) != ("odom", "base_footprint"):
         raise ValueError("Social grid requires odom and base_footprint")
@@ -30,3 +38,35 @@ def add_social_critic(params, weight):
         "cost_weight": weight,
         "max_age": 0.60,
     }
+    if planning == "predictive":
+        mppi["SocialGridCritic"].update(
+            predictive=True,
+            cruise_speed=float(mppi["vx_max"]),
+            lateral_speed=float(mppi["vy_max"]) if mppi["motion_model"] == "Omni" else 0.0,
+            separation=0.65,
+            passing_separation=0.45,  # only for people standing in the way of a narrow route
+            deceleration=0.30,
+        )
+
+
+def social_overrides(profiles, controller_drive, weight, planning):
+    """Controller parameters adding the social critic to launches that pass profile files to Nav2."""
+    merged = {}
+    for path in profiles:
+        _merge(merged, yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
+    mppi = merged["controller_server"]["ros__parameters"]["FollowPath"]
+    for key, value in controller_drive.items():
+        mppi[key.removeprefix("FollowPath.")] = value
+    add_social_critic(merged, weight, planning)
+    return {
+        "FollowPath.critics": mppi["critics"],
+        **{f"FollowPath.SocialGridCritic.{key}": value for key, value in mppi["SocialGridCritic"].items()},
+    }
+
+
+def _merge(base, extra):
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = value

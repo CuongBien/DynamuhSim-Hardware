@@ -14,7 +14,7 @@ controller_server:
     failure_tolerance: 1.5
     progress_checker:
       required_movement_radius: 0.05
-      movement_time_allowance: 20.0
+      movement_time_allowance: 8.0  # same stuck deadline as navigation.launch.py
     general_goal_checker:
       xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.45

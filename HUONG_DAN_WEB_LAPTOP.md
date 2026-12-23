@@ -159,6 +159,20 @@ Chỉ thử trên mặt sàn trống, đúng bản đồ, sau khi đã kiểm tr
 3. Chọn **Acquire autonomous control** → **Click: Goal** → chọn điểm gần, trống → kiểm tra hướng → **Send verified goal**.
 4. Dùng **Cancel Goal** để hủy. Nếu robot đi sai hướng, dùng **STOP** và kiểm tra robot thực tế.
 
+### Kiểm tra AI trước và trong khi chạy
+
+AI bật mặc định, nhưng nếu camera hoặc node AI dừng thì Nav2 vẫn chạy và chỉ né vật cản thường. Vì vậy phải kiểm tra trước mỗi lần gửi goal, trong terminal SSH thứ hai trên Jetson.
+
+```bash
+source ~/dynamuhsim_rooms_ws/install/setup.bash
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+timeout 8 ros2 topic hz /perception/human_detections
+timeout 8 ros2 topic hz /social/grid
+ros2 topic echo /social/decision --field action
+```
+
+Hai lệnh đầu phải báo tần số (khoảng 8–11 Hz). Lệnh cuối chỉ có dữ liệu khi đang chạy goal. `KEEP`, `YIELD`, `STOP`, `LEFT`, `RIGHT`, `GRID` nghĩa là AI đang hoạt động, `BASE` nghĩa là mất dự báo và phải dừng xe. Khi không tiến được khoảng 8 giây, xe tự lùi 0,30 m, nên phải để trống phía sau xe.
+
 ## 7. Dừng và chạy lại
 
 - Dừng theo thứ tự **Cancel Goal** nếu có → **STOP** → xác nhận bánh dừng → nhả quyền → **Ctrl+C** ở T2 rồi T1 → T3 chạy `bash run.sh --stop`.

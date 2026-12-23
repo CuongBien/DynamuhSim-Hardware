@@ -1,6 +1,8 @@
 <!--
-  Nav2's replanning + recovery tree with one change: a stuck robot first backs off a short
-  distance. Backing off works in a corridor or facing a person, where a 90 deg spin does not fit.
+  Nav2's replanning + recovery tree with a stuck robot backing off first. Backing off works in a
+  corridor or facing a person, where a 90 deg spin does not fit. Each later attempt escalates:
+  clear the costmaps, wait, then spin. FAILED_TO_MAKE_PROGRESS (105) goes straight to recovery, since
+  retrying the same path only doubles the time spent stuck. Other controller errors retry once.
   BackUp checks the local costmap, and collision_monitor still filters the command.
 -->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
@@ -22,6 +24,9 @@
           <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
           <Sequence>
             <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+            <Inverter>
+              <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="105"/>
+            </Inverter>
             <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
           </Sequence>
         </RecoveryNode>
@@ -34,11 +39,11 @@
         <ReactiveFallback name="RecoveryFallback">
           <GoalUpdated/>
           <RoundRobin name="RecoveryActions">
+            <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_code_id}"/>
             <Sequence name="ClearingActions">
               <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
               <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
             </Sequence>
-            <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_code_id}"/>
             <Wait wait_duration="3.0"/>
             <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
           </RoundRobin>
