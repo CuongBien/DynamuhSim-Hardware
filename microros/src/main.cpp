@@ -105,6 +105,9 @@ bool motorReady=false, imuTaskReady=false;
 std::array<double,3> gyroBiasDeg{};
 bool gyroBiasReady=false;
 uint8_t gyroCalibCount=0;
+constexpr uint32_t GYRO_CALIB_SAMPLES=1500/Config::IMU_SAMPLE_MS; // 1.5 s standing still
+constexpr double GYRO_BIAS_ALPHA=Config::IMU_SAMPLE_MS/10000.0;    // 10 s time constant
+static_assert(GYRO_CALIB_SAMPLES>0 && GYRO_CALIB_SAMPLES<=UINT8_MAX);
 std::array<double,3> gyroCalibSum{};
 
 // One transport owner (ROS task); no other task prints to either serial object.
@@ -161,6 +164,7 @@ void motorTask(void *) {
 void imuTask(void *) {
   imu.begin();
   uint32_t lastCalibSeq=0;
+  TickType_t wake=xTaskGetTickCount();
   for (;;) {
     imu.update();
     const auto sample=imu.snapshot();
@@ -178,7 +182,7 @@ void imuTask(void *) {
         } else {
           for (size_t i=0;i<3;++i) gyroCalibSum[i]+=sample.axes[3+i];
         }
-        if (++gyroCalibCount>=75) {
+        if (++gyroCalibCount>=GYRO_CALIB_SAMPLES) {
           for (size_t i=0;i<3;++i) gyroBiasDeg[i]=gyroCalibSum[i]/static_cast<double>(gyroCalibCount);
           gyroBiasReady=true;
         }
@@ -187,7 +191,11 @@ void imuTask(void *) {
       }
     }
     portEXIT_CRITICAL(&mux);
-    vTaskDelay(pdMS_TO_TICKS(20));
+    // Fixed rate. After a slow probe or recovery, resume instead of catching up in a burst.
+    if (!xTaskDelayUntil(&wake,pdMS_TO_TICKS(Config::IMU_SAMPLE_MS))) {
+      vTaskDelay(1);
+      wake=xTaskGetTickCount();
+    }
   }
 }
 void commandCallback(const void *data) {
@@ -223,7 +231,8 @@ char jointNameBuf[Core::WHEEL_COUNT][32]{};
 double jointPos[Core::WHEEL_COUNT]{},jointVel[Core::WHEEL_COUNT]{};
 char diagText[96]{};
 MicroRos::ClockSync agentClock;
-MicroRos::PublishHealth imuHealth, jointHealth, diagHealth;
+MicroRos::PublishHealth imuHealth{15}; // 150 ms at 100 Hz, like three joint frames.
+MicroRos::PublishHealth jointHealth, diagHealth;
 uint32_t pingErrors=0, sessions=0;
 uint32_t publishedSeq=0;
 bool havePublished=false;
@@ -367,7 +376,7 @@ bool publishImu() {
   if (biasReady && motorsStopped && std::abs(sample.axes[3]-bias[0])<8.0 &&
       std::abs(sample.axes[4]-bias[1])<8.0 && std::abs(sample.axes[5]-bias[2])<8.0) {
     // Gently track thermal gyro drift while robot is stationary.
-    for (size_t i=0;i<3;++i) bias[i]=0.995*bias[i]+0.005*sample.axes[3+i];
+    for (size_t i=0;i<3;++i) bias[i]+=GYRO_BIAS_ALPHA*(sample.axes[3+i]-bias[i]);
     gyroBiasDeg=bias;
   }
   portEXIT_CRITICAL(&mux);
@@ -378,7 +387,7 @@ bool publishImu() {
   imuMessage.angular_velocity.y=MicroRos::degreesToRadians(sample.axes[4]-bias[1]);
   imuMessage.angular_velocity.z=MicroRos::degreesToRadians(sample.axes[5]-bias[2]);
   const bool keepSession=publish(imuPub,&imuMessage,imuHealth);
-  if (!imuHealth.consecutive) {publishedSeq=sample.sampleSeq;havePublished=true;}
+  publishedSeq=sample.sampleSeq;havePublished=true; // A failed send is counted; the next sample is newer.
   return keepSession;
 }
 bool publishJointStates(uint32_t now) {
@@ -487,10 +496,9 @@ void rosTask(void *) {
           case Job::Sync:
             if (!syncClock(25)) schedule.retrySync(millis());
             break;
-          case Job::Imu: ok=publishImu();break;
           case Job::Joint: ok=publishJointStates(tick);break;
           case Job::Diagnostics: ok=publishDiagnostics();break;
-          case Job::Idle: break;
+          case Job::Idle: ok=publishImu();break; // Returns at once without a new sample.
         }
       }
       if (!ok) {disconnected("AGENT_OR_ROS_ERROR");agentClock.reset();state=State::LOST;}
@@ -500,7 +508,7 @@ void rosTask(void *) {
       else {disconnected("ENTITY_CLEANUP_FAILED_REBOOT_REQUIRED");state=State::FAULT;}
     }
     // FAULT stays stopped; never loop allocating more entities after failed cleanup.
-    vTaskDelay(pdMS_TO_TICKS(state==State::RUN ? 2 : 5));
+    vTaskDelay(pdMS_TO_TICKS(state==State::RUN ? 1 : 5));
   }
 }
 }

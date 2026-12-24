@@ -45,7 +45,7 @@ CONVERT_PYTHON=/path/venv/bin/python bash ros2/dynamuhsim_perception/scripts/bui
 
 Bản FP16 được chuyển bằng NVIDIA ModelOpt AutoCast vì TensorRT 11 đã bỏ `--fp16`. Cách cài ModelOpt nằm ở đầu script. Nếu không có ModelOpt, thêm hai tham số cuối `"$HOME/.dynamuhsim/models/yolo26n_fp32.engine" fp32` rồi truyền `yolo_engine_path:=` tới file đó khi chạy.
 
-**Nạp ESP32 trước khi chạy robot.** Nhánh này dùng 460800 baud cho ESP32 và Agent ([config.md](config.md), mục 1). ESP32 còn firmware 115200 sẽ mất IMU, encoder và lệnh lái. Bỏ qua lệnh nạp nếu ESP32 đã có bản này.
+**Nạp ESP32 trước khi chạy robot.** Nhánh này dùng 921600 baud cho ESP32 và Agent ([config.md](config.md), mục 1). ESP32 còn firmware 115200 hoặc 460800 sẽ mất IMU, encoder và lệnh lái. Bỏ qua lệnh nạp nếu ESP32 đã có bản này.
 
 Ngắt nguồn công suất motor, rồi chạy trong `~/DynamuhSim-Rooms`. Lệnh đầu dừng mọi phiên robot, kể cả web bridge. Lần build đầu cần mạng và mất khoảng 6 phút.
 
@@ -55,7 +55,7 @@ bash stop_robot.sh
 bash hardware_tests/jetson_check/run_hw_check.sh --only base
 ```
 
-Lệnh cuối không được có FAIL. Kết luận `INCOMPLETE` là bình thường vì chỉ đo ESP32. Nếu báo `OLD_BAUD`, ESP32 vẫn là bản cũ, hãy nạp lại. Sau khi nạp, không chạy các nhánh cũ còn dùng 115200.
+Lệnh cuối không được có FAIL. Kết luận `INCOMPLETE` là bình thường vì chỉ đo ESP32. Nếu báo `OLD_BAUD`, ESP32 vẫn là bản cũ, hãy nạp lại. Sau khi nạp, không chạy các nhánh cũ dùng baud khác.
 
 ## 2. Chuẩn bị các terminal
 

@@ -61,7 +61,7 @@ class OdometrySupervisor(Node):
         self.active = self.mode == "active"
         if self.active and self.settings["ekf_topic"] == self.settings["output_topic"]:
             raise ValueError("Active supervisor requires distinct input and output odometry topics")
-        self.ekf_history = Timeline(90)
+        self.ekf_history = Timeline(150)  # 3 s at 50 Hz
         self.pending_odom = Timeline(12)
         self.pending_status = Timeline(12)
         self.motion = ContinuousOdometry()
@@ -170,7 +170,7 @@ class OdometrySupervisor(Node):
         self.ekf_stamp = stamp
         self.ekf_wall = time.monotonic_ns()
         if not good:
-            self.ekf_history = Timeline(90)
+            self.ekf_history = Timeline(150)  # 3 s at 50 Hz
             self.fail("ekf_discontinuity")
         self.ekf_history.put(stamp, pose)
         if self.active:

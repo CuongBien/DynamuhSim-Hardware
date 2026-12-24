@@ -46,7 +46,7 @@ Kết quả nằm trong `~/hw_check_logs/<thời gian>/`, kèm gói `.tar.gz`. T
 
 ## Khi ESP32 không trả lời
 
-Script tự nghe cổng ESP32, reset nó một lần rồi ghi kết luận ở `esp32.uart_probe`: `NOT_MICROROS` (sai firmware), `OLD_BAUD` (firmware cũ 115200, cần nạp lại bản 460800), `SILENT` (không nguồn hoặc hỏng), `BOOTLOADER`, `BOOT_LOOP`, `RECOVERED_BY_RESET` (chạy lại script) hoặc `MICROROS_ALIVE` (lỗi phía Agent). Với `--motors`, script dừng sớm vì chưa thể thử motor.
+Script tự nghe cổng ESP32, reset nó một lần rồi ghi kết luận ở `esp32.uart_probe`: `NOT_MICROROS` (sai firmware), `OLD_BAUD` (firmware cũ 115200 hoặc 460800, cần nạp lại bản 921600), `SILENT` (không nguồn hoặc hỏng), `BOOTLOADER`, `BOOT_LOOP`, `RECOVERED_BY_RESET` (chạy lại script) hoặc `MICROROS_ALIVE` (lỗi phía Agent). Với `--motors`, script dừng sớm vì chưa thể thử motor.
 
 ## Tùy chọn
 

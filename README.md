@@ -1,6 +1,6 @@
 # Quét bản đồ và chạy Nav2 trên Jetson
 
-**[config.md](config.md): cấu hình bắt buộc, đọc trước khi sửa code hoặc giao việc cho AI.** ESP32 và Agent dùng 460800 baud, nên sau khi pull phải nạp lại ESP32.
+**[config.md](config.md): cấu hình bắt buộc, đọc trước khi sửa code hoặc giao việc cho AI.** ESP32 và Agent dùng 921600 baud, nên sau khi pull phải nạp lại ESP32.
 
 [Hướng dẫn từ lúc clone đến khi robot tới phòng](HUONG_DAN_MAP_NAV2.md)
 

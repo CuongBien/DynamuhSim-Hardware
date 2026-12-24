@@ -97,7 +97,7 @@ class VoQualityGateNode(Node):
         self.pending_info: dict[int, OdomInfo] = {}
         # Store (arrival_wall_ns, stamp_ns) so delayed stamps are not evicted before /odom_info arrives
         self.recent_order: deque[tuple[int, int]] = deque()
-        self.imu_buffer: deque[tuple[int, float]] = deque(maxlen=200)
+        self.imu_buffer: deque[tuple[int, float]] = deque(maxlen=1000)  # 10 s at 100 Hz
 
         self.last_valid_stamp_ns: int | None = None
         self.good_streak = 0

@@ -172,8 +172,9 @@ void setup() {
 void loop() {
   drainMotorLogs();
   static uint32_t lastRead = 0;
-  if (uint32_t(millis() - lastRead) >= 20) {
-    lastRead = millis();
+  const uint32_t now = millis(), late = now - lastRead;
+  if (late >= Config::IMU_SAMPLE_MS) {
+    lastRead = late < 2 * Config::IMU_SAMPLE_MS ? lastRead + Config::IMU_SAMPLE_MS : now;
     imu.update();
     const auto reading = imu.snapshot();
     portENTER_CRITICAL(&stateMux);

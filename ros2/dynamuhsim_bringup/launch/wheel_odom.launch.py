@@ -18,7 +18,7 @@ def generate_launch_description():
 
     use_agent_arg = DeclareLaunchArgument("use_agent", default_value="true")
     agent_port_arg = DeclareLaunchArgument("agent_port", default_value="/dev/dynamuhsim_base")
-    agent_baud_arg = DeclareLaunchArgument("agent_baud", default_value="460800")
+    agent_baud_arg = DeclareLaunchArgument("agent_baud", default_value="921600")
     publish_tf_arg = DeclareLaunchArgument("publish_tf", default_value="true")
 
     urdf_launch = IncludeLaunchDescription(

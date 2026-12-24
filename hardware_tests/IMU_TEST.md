@@ -2,7 +2,7 @@
 
 This is standalone test firmware. `platformio.ini` selects exactly `hardware_tests/imu_accel.cpp` through a source filter relative to `src/`, using the normal project/library include resolution. It inherits the existing ESP32-S3 Arduino board/compiler configuration and pins SparkFun ICM-20948 to **1.3.2**; it does not need ArduinoJson or new dependencies. Default/main firmware and the existing motor/encoder test are unchanged.
 
-On boot, all existing motor EN pins are configured LOW first, then IN1/IN2 LOW. No LEDC/PWM, MotorDriver, network, HTTP/web, encoder, or IMU interrupt wire is initialized. Only Serial 460800, Wire and the ICM-20948 are used. Normal watchdog configuration is retained.
+On boot, all existing motor EN pins are configured LOW first, then IN1/IN2 LOW. No LEDC/PWM, MotorDriver, network, HTTP/web, encoder, or IMU interrupt wire is initialized. Only Serial 921600, Wire and the ICM-20948 are used. Normal watchdog configuration is retained.
 
 ## Wiring and assumptions
 
@@ -24,7 +24,7 @@ Use the **actual USB Serial port just listed**, which may change after unpluggin
 
 ```bash
 ~/.platformio/penv/bin/pio run -e imu-accel -j 1 -t upload --upload-port /dev/PORT_FROM_LIST
-~/.platformio/penv/bin/pio device monitor -e imu-accel --port /dev/PORT_FROM_LIST --baud 460800
+~/.platformio/penv/bin/pio device monitor -e imu-accel --port /dev/PORT_FROM_LIST --baud 921600
 ```
 
 Close any monitor before upload. No filesystem upload is required. These upload/monitor commands are for the operator to run later; the implementation check builds only. Test firmware starts sensing automatically after boot; it has no motor START command.

@@ -8,32 +8,37 @@ Cập nhật 24/12/2026, nhánh `feat/refactor-hardware`.
 
 Nếu file này khác với code thì code đúng. Hãy sửa lại file này.
 
-## 1. ESP32-S3 và Jetson: 460800 baud
+## 1. ESP32-S3 và Jetson: 921600 baud
 
-**Mọi firmware ESP32 và mọi công cụ đọc cổng ESP32 đều dùng 460800.** Lệch baud thì mất cùng lúc IMU, encoder, diagnostics và lệnh `cmd_vel`.
+**Mọi firmware ESP32 và mọi công cụ đọc cổng ESP32 đều dùng 921600.** Lệch baud thì mất cùng lúc IMU, encoder, diagnostics và lệnh `cmd_vel`.
 
 | Nơi khai báo | Giá trị |
 |---|---|
-| `include/config/settings.h` | `SERIAL_BAUD = 460800`, nguồn chung cho mọi firmware |
+| `include/config/settings.h` | `SERIAL_BAUD = 921600`, nguồn chung cho mọi firmware |
 | `include/microros/config.h` | `BAUD = Config::SERIAL_BAUD` |
-| `platformio.ini` | `monitor_speed = 460800` |
-| `ros2/dynamuhsim_bringup/launch/robot.launch.py`, `wheel_odom.launch.py` | `agent_baud` mặc định `460800` |
-| `microros/calibrate_encoders.py` | `--baud` mặc định `460800` |
-| `hardware_tests/jetson_check/hw_check.py` | `ESP_BAUD = 460800` |
+| `platformio.ini` | `monitor_speed = 921600` |
+| `ros2/dynamuhsim_bringup/launch/robot.launch.py`, `wheel_odom.launch.py` | `agent_baud` mặc định `921600` |
+| `microros/calibrate_encoders.py` | `--baud` mặc định `921600` |
+| `hardware_tests/jetson_check/hw_check.py` | `ESP_BAUD = 921600` |
 
 `python3 microros/tests/run_tests.py` báo lỗi nếu các nơi trên lệch nhau.
 
 **Không đổi các số baud sau, chúng không thuộc đường ESP32:**
 
 - `ros2/dynamuhsim_lidar/config/x3.yaml`: `115200`, cố định theo YDLIDAR X3.
-- `ros2/dynamuhsim_lidar/config/c1.yaml`: `460800`, cố định theo RPLIDAR C1. Trùng số với ESP32 nhưng là cổng khác.
+- `ros2/dynamuhsim_lidar/config/c1.yaml`: `460800`, cố định theo RPLIDAR C1. Đây là cổng khác với ESP32.
 - `ROM_BAUD = 115200` trong `hw_check.py`: ROM của ESP32-S3 luôn in log khởi động ở tốc độ này.
 
-Lý do chọn 460800: ở 115200, IMU 20 Hz, encoder 20 Hz và diagnostics 1 Hz cần khoảng 106% đường truyền. Ở 460800 còn khoảng 27% (ước tính).
+Lý do chọn 921600: mỗi mẫu IMU chiếm khoảng 340 byte. Tải ước tính của cả IMU, encoder 20 Hz và diagnostics 1 Hz:
+
+| IMU | 115200 | 460800 | 921600 |
+|---|---|---|---|
+| 20 Hz | khoảng 110% | khoảng 28% | khoảng 14% |
+| **100 Hz** | quá tải | khoảng 87%, dễ trễ và hụt ping | **khoảng 44%** |
 
 ### Sau khi pull về Jetson
 
-Launch và firmware phải đổi cùng nhau. **Chỉ pull mà chưa nạp ESP32 thì robot sẽ mất kết nối**, vì Agent đã chạy 460800 còn ESP32 vẫn chạy 115200.
+Launch và firmware phải đổi cùng nhau. **Chỉ pull mà chưa nạp ESP32 thì robot sẽ mất kết nối**, vì Agent đã chạy 921600 còn ESP32 vẫn chạy 115200 hoặc 460800.
 
 1. Ngắt nguồn công suất motor, rồi dừng phiên cũ (lệnh này dừng cả web bridge).
 
@@ -68,11 +73,11 @@ ros2 topic echo /dynamuhsim/diagnostics --qos-reliability best_effort --once | g
 
 | Kết quả | Ý nghĩa |
 |---|---|
-| `link_stats` có `baud=460800` | Đúng firmware mới |
-| Có diagnostics, không có `link_stats` | Firmware cũ. Agent đang chạy 115200 |
-| Không có diagnostics | Thường là lệch baud. `hw_check` báo `OLD_BAUD` nếu ESP32 còn bản 115200 |
+| `link_stats` có `baud=921600` | Đúng firmware mới |
+| `baud` khác, hoặc không có `link_stats` | Firmware cũ, Agent đang được chạy ở baud cũ |
+| Không có diagnostics | Thường là lệch baud. `hw_check` báo `OLD_BAUD` nếu ESP32 còn bản 115200 hoặc 460800 |
 
-Tạm chạy firmware cũ khi chưa nạp được: thêm `agent_baud:=115200` vào `robot.launch.py` hoặc `wheel_odom.launch.py`.
+Tạm chạy firmware cũ khi chưa nạp được: thêm `agent_baud:=460800` (hoặc `115200`, đúng bản đang nạp) vào `robot.launch.py` hoặc `wheel_odom.launch.py`.
 
 ## 2. Hai lỗi đã sửa, không được làm hỏng lại
 
@@ -127,11 +132,15 @@ File: `include/microros/config.h`, `include/config/settings.h`, `include/config/
 | PID vận tốc | `kp 10`, `ki 45`, `kff 7`, `coulombFfPwm 80`, `velAlpha 0.45`, chu kỳ 20 ms |
 | PWM | 1000 Hz, 8 bit, tối đa 255 |
 | Tự dừng khi mất lệnh | 300 ms (`COMMAND_MS`) |
-| Chu kỳ gửi | IMU 20 Hz, encoder 20 Hz, diagnostics 1 Hz |
+| IMU | đọc và gửi 100 Hz (`IMU_SAMPLE_MS = 10`) |
+| Chu kỳ gửi khác | encoder 20 Hz, diagnostics 1 Hz |
 | I2C | SDA 16, SCL 17, 100 kHz, timeout 20 ms |
-| Thang đo ICM-20948 | ±2 g, ±250 °/s, bật lọc DLPF 23.9 Hz và 11.6 Hz |
+| Thang đo ICM-20948 | ±2 g, ±250 °/s, lọc DLPF 23.9 Hz cho cả accel và gyro |
 
 - `coulombFfPwm` tăng từ 55 lên 80 để bánh thắng ma sát sàn. Giảm xuống thì robot dễ đứng ì ở tốc độ thấp.
+- Bộ lọc IMU phải dưới 50 Hz (nửa tần số lấy mẫu). Gyro tăng từ 11.6 lên 23.9 Hz để theo kịp lúc xoay gấp.
+- Đọc một mẫu IMU mất khoảng 2,7 ms trên bus 100 kHz, tức khoảng 27% thời gian. Không cần tăng I2C lên 400 kHz.
+- IMU gửi khi có mẫu mới, không dùng bộ hẹn giờ riêng. Hai bộ hẹn giờ 10 ms sẽ lệch pha và mất mẫu.
 - Thứ tự bánh luôn là FL, FR, RL, RR.
 - Micro-ROS chỉ có 3 publisher và 1 subscriber (`microros/colcon.meta`). Thêm topic thì phải tăng giới hạn này và build lại thư viện.
 - Diagnostics có 21 trường, ước tính tối đa khoảng 1,5 KB trong giới hạn 2048 byte mỗi gói. Thêm trường dài thì phải tính lại.
@@ -192,14 +201,16 @@ File chính: `ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml`.
 | RPLIDAR C1 | `Standard`, frame `laser_frame`, đặt tại x 0.060, cao 0.240 m, yaw π |
 | D435i | RGB và depth 640x480 15 Hz, bật `align_depth`, x 0.075, cao 0.210 m |
 | IMU | x 0.005, cao 0.140 m, frame `imu_link` |
-| EKF | 30 Hz, `sensor_timeout 0.25`, chỉ lấy vx, vy, wz từ bánh và wz từ IMU |
+| EKF | 50 Hz, `sensor_timeout 0.1`, `imu0_queue_size 50`, chỉ lấy vx, vy, wz từ bánh và wz từ IMU |
 | AMCL | `OmniMotionModel`, laser 0.12 đến 8.0 m, cập nhật mỗi 0.15 m hoặc 0.15 rad |
 | SLAM | ô 0.03 m, đi tối thiểu 0.12 m, tìm vòng lặp trong 1.5 m |
 | Robot thật | `odom_source:=wheel_ekf`. `start_web_nav.sh`, `start_web_robot.sh` và `start_social_demo.sh` đã đặt sẵn |
 | Nhận diện người | YOLO26n FP16, ngưỡng 0.45, engine `~/.dynamuhsim/models/yolo26n_fp16.engine` |
 | Xác nhận người | từ 0.45, hạ xuống dưới 0.25 |
 
-- IMU gửi 20 Hz và EKF chờ tối đa 0,25 giây. Mất khoảng 5 mẫu liên tiếp là EKF coi như mất IMU.
+- IMU 100 Hz, encoder 20 Hz, EKF 50 Hz. Linorobot2 cũng chạy EKF 50 Hz với IMU 50 Hz, TurtleBot3 (OpenCR) gửi IMU 200 Hz.
+- `sensor_timeout` tính cho mọi cảm biến gộp lại. Khi chỉ mất IMU, EKF vẫn chạy bằng tốc độ bánh và không báo lỗi, nên phải xem `imu_status`.
+- Bộ đệm IMU và EKF trong odometry thích nghi tính theo số mẫu. Đổi tần số thì phải đổi theo để giữ cùng khoảng thời gian.
 - YOLO và STGCNN chạy TensorRT trên GPU, không tự chuyển sang CPU. Đổi phiên bản TensorRT thì build lại engine và build sạch `dynamuhsim_perception`.
 - Chức năng chụp ảnh biển phòng gửi OCR đã bỏ vì không dùng. Không lấy lại phần này khi gộp nhánh khác. Đánh dấu phòng và đi tới phòng vẫn giữ.
 - `TimedGrid` đã đổi kiểu. Chạy `bash setup_social.sh` sau khi đổi từ nhánh cũ sang.
@@ -212,7 +223,8 @@ File chính: `ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml`.
 
 ## 8. Chưa kiểm chứng trên robot thật
 
-- Firmware 460800 cùng hai bản sửa ở mục 2 đã build và qua test mô phỏng. **Chưa nạp và chưa đo trên ESP32 thật.**
+- Firmware 460800 đã chạy trên ESP32 thật ngày 24/12/2026: Agent, đồng bộ giờ và encoder đạt, nhưng IMU không trả lời I2C (`PROBE_NACK_ADDR`).
+- Bản IMU 100 Hz và 921600 baud mới build và qua test mô phỏng. **Chưa nạp và chưa đo trên ESP32 thật.**
 - Mecanum lai mới thử trong mô phỏng. AI tránh người khi đang chạy chưa thử với người thật.
 - IMU từng báo `PROBE_NACK_ADDR` khi bật nguội. Nguồn, dây và chip chưa được loại trừ.
 

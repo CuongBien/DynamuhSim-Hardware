@@ -85,8 +85,8 @@ class AdaptiveOdometry(Node):
             raise ValueError("Online frontend requires D1 and leaves canonical TF to the odometry supervisor")
         self.scans = Timeline(1 if self.online else 80)
         self.wheel = Timeline(400)
-        self.imu = Timeline(400)
-        self.prior = Timeline(600)
+        self.imu = Timeline(2000)  # 20 s at 100 Hz
+        self.prior = Timeline(1000)  # 20 s at 50 Hz
         self.vo = Timeline(200)
         self.vo_status = Timeline(300)
         self.extrinsics: dict[str, np.ndarray] = {}

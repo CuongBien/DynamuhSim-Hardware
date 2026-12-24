@@ -1,7 +1,7 @@
 ekf_filter_node:
   ros__parameters:
-    frequency: 30.0
-    sensor_timeout: 0.25
+    frequency: 50.0  # IMU 100 Hz, wheels 20 Hz
+    sensor_timeout: 0.1
     two_d_mode: true
     publish_tf: true
     publish_acceleration: false
@@ -30,7 +30,7 @@ ekf_filter_node:
                   false, false, false,
                   false, false, true,
                   false, false, false]
-    imu0_queue_size: 10
+    imu0_queue_size: 50  # 0.5 s at 100 Hz
     imu0_nodelay: true
     imu0_differential: false
     imu0_relative: false

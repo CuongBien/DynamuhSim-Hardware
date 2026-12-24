@@ -48,8 +48,9 @@ RADIUS, HALF_SUM = 0.031, 0.055 + 0.090
 CMD_TOPIC = '/dynamuhsim/cmd_vel'
 CAM = '/camera/camera'
 BASE_PORT, LIDAR_PORT = '/dev/dynamuhsim_base', '/dev/rplidar'
-ESP_BAUD = 460800  # Config::SERIAL_BAUD in include/config/settings.h
-ROM_BAUD = 115200  # Fixed by the ESP32-S3 boot ROM, and used by firmware built before config.md
+ESP_BAUD = 921600  # Config::SERIAL_BAUD in include/config/settings.h
+ROM_BAUD = 115200  # Fixed by the ESP32-S3 boot ROM
+OLD_BAUDS = (460800, 115200)  # Earlier esp32s3_microros builds
 MAX_WHEEL = 20.0  # rad/s, abort a motor pulse above this
 STACK = {'micro_ros_agent', 'sllidar_node', 'ydlidar_ros2_driver_node', 'realsense2_camera_node',
          'cmd_mux_node.py', 'cmd_vel_bridge_node.py', 'mecanum_odom_node.py', 'ekf_node',
@@ -100,16 +101,18 @@ def listen_esp32(port, seconds=3.0, reset=False, baud=ESP_BAUD):
         os.close(fd)
 
 
-def explain_esp32(before, old_baud, boot, after):
+def explain_esp32(before, old, boot, after):
     """(short code, advice). micro-ROS sends 0x7E framed pings while it waits for the Agent.
 
-    before/after are read at ESP_BAUD, old_baud/boot at ROM_BAUD, boot and after follow a reset.
+    before/after are read at ESP_BAUD, boot at ROM_BAUD, old maps each of OLD_BAUDS to its bytes.
+    boot and after follow a reset.
     """
     if before.count(b'\x7e') >= 2:
         return 'MICROROS_ALIVE', 'Firmware micro-ROS vẫn gửi gói nhưng Agent không kết nối được. Chạy lại một lần, rồi gửi agent.log.'
-    if old_baud.count(b'\x7e') >= 2:
-        return 'OLD_BAUD', (f'ESP32 đang mang firmware cũ {ROM_BAUD} baud, Agent dùng {ESP_BAUD}. '
-                            'Nạp lại esp32s3_microros theo config.md mục 1.')
+    for baud, data in old.items():
+        if data.count(b'\x7e') >= 2:
+            return 'OLD_BAUD', (f'ESP32 đang mang firmware cũ {baud} baud, Agent dùng {ESP_BAUD}. '
+                                'Nạp lại esp32s3_microros theo config.md mục 1.')
     boots = boot.count(b'ESP-ROM')
     if b'DOWNLOAD' in boot:
         return 'BOOTLOADER', 'ESP32 kẹt ở chế độ nạp. Thả nút BOOT, kiểm tra GPIO0 rồi bấm RESET.'
@@ -197,11 +200,12 @@ class Robot:
         self.qos = qos
         sub = self.node.create_subscription
         sub(DiagnosticArray, '/dynamuhsim/diagnostics', self.cb_diag, qos)
-        sub(Imu, '/dynamuhsim/imu/data_raw', self.cb_imu, qos)
+        fast = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=100)
+        sub(Imu, '/dynamuhsim/imu/data_raw', self.cb_imu, fast)
         sub(JointState, '/dynamuhsim/joint_states', self.cb_joint, qos)
         sub(LaserScan, '/scan', self.cb_scan, qos)
         sub(Odometry, '/wheel/odom', lambda m: self.cb_odom('wheel_odom', m), qos)
-        sub(Odometry, '/odometry/filtered', lambda m: self.cb_odom('ekf_odom', m), qos)
+        sub(Odometry, '/odometry/filtered', lambda m: self.cb_odom('ekf_odom', m), fast)
 
     def reset(self):
         self.t, self.v = {}, {}
@@ -514,10 +518,10 @@ class Checker:
                 self.stop_all()  # release the port before listening to it
                 try:
                     before = listen_esp32(BASE_PORT)
-                    old_baud = listen_esp32(BASE_PORT, baud=ROM_BAUD)
+                    old = {baud: listen_esp32(BASE_PORT, baud=baud) for baud in OLD_BAUDS}
                     boot = listen_esp32(BASE_PORT, 5.0, reset=True, baud=ROM_BAUD)
                     after = listen_esp32(BASE_PORT)
-                    code, advice = explain_esp32(before, old_baud, boot, after)
+                    code, advice = explain_esp32(before, old, boot, after)
                     text = re.sub(r'[^ -~]+', ' ', boot.decode('ascii', 'replace'))[:300]
                     add(p, 'esp32', 'uart_probe', code, '', 'MICROROS_ALIVE', 'FAIL', True,
                         f'{advice} [{len(before)} byte trước reset, {len(boot)} byte khi khởi động: {text}]')
@@ -549,9 +553,9 @@ class Checker:
         good = d.get('imu_initialized') == 'true' and d.get('imu_status') == 'OK'
         ok(p, 'imu', 'status', good, f"{d.get('imu_initialized')}/{d.get('imu_status')}", 'true/OK',
            note='Xem docs/microros_jetson.md, phần IMU mất phản hồi. PROBE_NACK_ADDR: kiểm tra VCC, GND, SDA16, SCL17.')
-        band(p, 'imu', 'rate', r.rate('imu'), 'Hz', (15, 25), (10, 30), note='Danh định 20 Hz.')
+        band(p, 'imu', 'rate', r.rate('imu'), 'Hz', (90, 110), (70, 120), note='Danh định 100 Hz.')
         if len(r.t.get('imu', [])) >= 20:
-            band(p, 'imu', 'max_gap', r.gap('imu'), 's', (0, 0.25), (0, 0.6), note='EKF timeout 0,25 s.')
+            band(p, 'imu', 'max_gap', r.gap('imu'), 's', (0, 0.1), (0, 0.25), note='Danh định 0,01 s.')
             band(p, 'imu', 'latency_median', np.median(r.arr('imu.latency_s')), 's', (-0.02, 0.1), (-0.1, 0.25),
                  note='Lệch đồng bộ thời gian ESP32 và Jetson.')
             acc = np.stack([r.arr(f'imu.a{c}') for c in 'xyz'])
@@ -673,7 +677,7 @@ class Checker:
         self.eval_lidar(p)
         self.eval_camera(p)
         self.rep.band(p, 'odometry', 'wheel_odom_rate', r.rate('wheel_odom'), 'Hz', (15, 25), (10, 30))
-        self.rep.band(p, 'odometry', 'ekf_rate', r.rate('ekf_odom'), 'Hz', (25, 35), (15, 40))
+        self.rep.band(p, 'odometry', 'ekf_rate', r.rate('ekf_odom'), 'Hz', (45, 55), (30, 60), note='Danh định 50 Hz.')
         for s in ('wheel_odom', 'ekf_odom'):
             if r.t.get(s):
                 x, y, yaw = (r.arr(f'{s}.{k}') for k in ('x', 'y', 'yaw'))

@@ -6,11 +6,11 @@
 web mặc định vẫn là `esp32-s3-devkitc-1`. Không có hai nguồn lệnh đồng thời.
 Không upload hoặc chạy motor trong quá trình tạo bản tích hợp này.
 
-### Đường truyền IMU và chuyển sang 460800 baud
+### Đường truyền IMU và chuyển sang 921600 baud
 
 Jetson `10.145.89.12` chạy ROS 2 Jazzy. IMU nối qua I²C
 (`SDA=GPIO16`, `SCL=GPIO17`, 100 kHz) tới ESP32-S3. Firmware micro-ROS mới
-dùng Serial0 qua USB-UART ở **460800 baud** tới micro-ROS Agent trên Jetson. Agent mở `/dev/dynamuhsim_base`,
+dùng Serial0 qua USB-UART ở **921600 baud** tới micro-ROS Agent trên Jetson. Agent mở `/dev/dynamuhsim_base`,
 trỏ đến `/dev/ttyACM0` tại thời điểm kiểm tra. IP `10.145.89.12` là địa chỉ mạng
 của Jetson. Firmware USB không cần cấu hình IP đích.
 
@@ -19,11 +19,11 @@ Thứ tự chuyển đổi trên robot
 1. Ngắt nguồn công suất motor, dừng các nguồn lệnh, launch, Agent và serial monitor.
 2. Từ thư mục gốc repo, kiểm tra `/dev/dynamuhsim_base` đúng là ESP32 rồi nạp
    `~/.platformio/penv/bin/pio run -e esp32s3_microros -t upload --upload-port /dev/dynamuhsim_base`.
-3. Chạy một Agent với `-b 460800` hoặc dùng launch có bật Agent. Cả
-   `robot.launch.py` và `wheel_odom.launch.py` lấy mặc định `agent_baud:=460800`.
+3. Chạy một Agent với `-b 921600` hoặc dùng launch có bật Agent. Cả
+   `robot.launch.py` và `wheel_odom.launch.py` lấy mặc định `agent_baud:=921600`.
    Nếu workspace ROS dùng bản sao, build lại `dynamuhsim_bringup` và source lại
-   workspace. Nếu đang dùng firmware cũ, tạm đặt `agent_baud:=115200` hoặc
-   `-b 115200` cho tới khi nạp bản mới.
+   workspace. Nếu đang dùng firmware cũ, tạm đặt `agent_baud` hoặc `-b`
+   đúng baud của nó (`460800` hoặc `115200`) cho tới khi nạp bản mới.
 4. Kiểm tra ba topic theo phần dưới khi xe đứng yên. Không thay baud LiDAR.
 
 Ngày 14/12/2026, Jetson nhận `/dynamuhsim/diagnostics` với `agent_connected=true`
@@ -173,7 +173,7 @@ domain ở init options của bản micro-ROS trước khi build, không chỉ �
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 docker run --rm -it --platform linux/arm64 --net=host --ipc=host \
   -e ROS_DOMAIN_ID --device "$ESP_PORT:/dev/ttyESP" \
-  "microros/micro-ros-agent:$ROS_DISTRO" serial --dev /dev/ttyESP -b 460800 -v4
+  "microros/micro-ros-agent:$ROS_DISTRO" serial --dev /dev/ttyESP -b 921600 -v4
 ```
 
 Cổng có thể đổi sau reset/flash; restart container khi device mapping thay đổi.
@@ -190,7 +190,7 @@ git clone -b "$ROS_DISTRO" https://github.com/micro-ROS/micro-ROS-Agent.git src/
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --packages-select micro_ros_agent
 source install/setup.bash
-ros2 run micro_ros_agent micro_ros_agent serial --dev "$ESP_PORT" -b 460800 -v4
+ros2 run micro_ros_agent micro_ros_agent serial --dev "$ESP_PORT" -b 921600 -v4
 ```
 
 Cần các công cụ colcon/rosdep và dependency tương ứng OS; kiểm tra rosdep đã init
@@ -216,8 +216,8 @@ một lần và accel tính bằng m/s². `orientation_covariance[0]=-1` báo kh
 và thử lại sau khoảng 100 ms. Khi đã đồng bộ, chu kỳ sync là 5 giây. Nếu hụt một lần,
 ESP32 vẫn gửi dữ liệu bằng độ lệch giờ gần nhất tối đa 30 giây và thử lại sau khoảng 100 ms.
 
-Task đọc IMU nghỉ 20 ms giữa các lần đọc. ESP32 gửi mẫu mới nhất hợp lệ.
-IMU và joint states cùng có mục tiêu 20 Hz, lệch nhau 25 ms. Mỗi vòng ROS xử lý
+Task đọc IMU chạy cố định 100 Hz (`Config::IMU_SAMPLE_MS`). ESP32 gửi ngay khi có mẫu mới,
+ở mọi vòng không bận việc khác. Joint states gửi 20 Hz. Mỗi vòng ROS xử lý
 `cmd_vel` trước, rồi thực hiện tối đa một việc trong số publish, ping và sync.
 Khi trễ, bỏ qua các lượt đã lỡ. Diagnostics gửi 1 Hz, sau một gói joint states.
 Bộ đệm TX UART0 2048 byte cho phép task quay lại xử lý lệnh khi UART còn phát.
@@ -236,11 +236,11 @@ ros2 topic hz /dynamuhsim/diagnostics
 ```
 
 Theo dõi đồng thời trong các terminal riêng trong 30 phút. Kiểm tra tần số
-gần 20/20/1 Hz, `agent_connected=true`, `time_sync=synced`, `imu_sample_seq`
+gần 100/20/1 Hz, `agent_connected=true`, `time_sync=synced`, `imu_sample_seq`
 tăng và `imu_age_ms` trong khoảng 0–299. Trong diagnostics, so sánh các bộ đếm
 từ khi khởi động ESP32 ở đầu và cuối phép đo.
 
-- `link_stats` phải có `baud=460800`. Nếu `sessions` tăng, ESP32 đã tạo lại phiên.
+- `link_stats` phải có `baud=921600`. Nếu `sessions` tăng, ESP32 đã tạo lại phiên.
   Xem thêm `ping_errors` và `sync_errors` để nhận biết timeout. `sync_age_ms` là tuổi
   của lần đồng bộ gần nhất, vượt 5000 nghĩa là đang dùng giờ giữ lại.
 - `imu_i2c_errors` đếm lỗi I²C: `write` lần ghi bị từ chối, `lost` lệnh ghi hỏng sau

@@ -25,8 +25,6 @@ inline constexpr Calibration CALIBRATION{
 };
 inline constexpr uint32_t COMMAND_MS = 300;
 inline constexpr uint32_t BAUD = Config::SERIAL_BAUD;
-// Sensor polling remains 20 ms; publish only the latest unreported sample.
-inline constexpr uint32_t IMU_PUBLISH_MS = 50;
 // false: Serial = native USB Hardware CDC/JTAG with this env's flags.
 // true: existing board USB-UART bridge via Serial0; no new UART/GPIO wiring.
 inline constexpr bool USE_UART0 = true;

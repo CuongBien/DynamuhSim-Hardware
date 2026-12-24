@@ -28,7 +28,7 @@ From the project root:
 
 The upload command is for the operator to run later. Close any Serial Monitor first and check the actual device port if USB reconnects. No filesystem upload is required.
 
-After manually uploading, use a Serial terminal at **460800 baud** (for example, `pio device monitor --port /dev/ttyACM1 --baud 460800`). The implementation/testing task does not run this monitor or upload.
+After manually uploading, use a Serial terminal at **921600 baud** (for example, `pio device monitor --port /dev/ttyACM1 --baud 921600`). The implementation/testing task does not run this monitor or upload.
 
 - Boot prints `BOOT STOPPED` and `WAITING START`. All motors are stopped; no automatic run.
 - Send **START + Enter**, using CR, LF or CRLF. Exactly one sequence runs: FR → RR → FL → RL.
@@ -86,7 +86,7 @@ Only after confirming module pin availability/wiring AND safe A/B signal levels/
 
 Do not infer GPIO-safe levels from a 5-V encoder supply. Identify whether A/B are push-pull, open-collector or another output, measure levels relative to the shared ground and verify compatibility with the actual ESP32-S3 hardware before connecting/enabling. Inputs use `INPUT` only, with no automatically enabled pull-up/down. Any required biasing/level conversion must be verified externally; it is not configured by this patch. GPIO HIGH or LOW alone does not establish encoder health.
 
-Commands at Serial 460800, each followed by Enter except `!`:
+Commands at Serial 921600, each followed by Enter except `!`:
 
 - **ENCODER**: stop every motor, cancel the sequence and enter manual-check mode. Rotate each wheel by hand. START is rejected in this mode, including when encoders are disabled.
 - **ZERO**: atomically reset all signed/valid/invalid counters to zero using current A/B as the initial state; also reset log baselines. Accepted only when the motor sequence is stopped. If running, send STOP first. Disabled encoders remain untouched.

@@ -131,7 +131,7 @@ def prompt_float(message: str, default: float) -> float:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Do nhanh encoder 4 banh bang cach day thang xe 1m.")
     parser.add_argument("--port", default="/dev/ttyACM0", help="Cong serial ESP32-S3 (mac dinh /dev/ttyACM0)")
-    parser.add_argument("--baud", type=int, default=460800, help="Baudrate (mac dinh 460800)")
+    parser.add_argument("--baud", type=int, default=921600, help="Baudrate (mac dinh 921600)")
     parser.add_argument("--no-agent", action="store_true", help="Khong tu bat micro_ros_agent")
     args = parser.parse_args()
 

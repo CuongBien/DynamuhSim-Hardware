@@ -3,7 +3,7 @@
 enum ICM_20948_Status_e { ICM_20948_Stat_Ok=0, ICM_20948_Stat_Err=1, ICM_20948_Stat_NoData=6 };
 constexpr uint8_t ICM_20948_Internal_Acc=1, ICM_20948_Internal_Gyr=2;
 constexpr uint8_t ICM_20948_Sample_Mode_Continuous=0, gpm2=0, dps250=0;
-constexpr uint8_t acc_d23bw9_n34bw4=0, gyr_d11bw6_n17bw8=0;
+constexpr uint8_t acc_d23bw9_n34bw4=0, gyr_d23bw9_n35bw9=0;
 constexpr uint8_t ICM_20948_I2C_ADDR_AD0=0x68, ICM_20948_I2C_ADDR_AD1=0x69;
 struct ICM_20948_dlpcfg_t { uint8_t a=0,g=0; };
 struct ICM_20948_fss_t { uint8_t a=0,g=0; };

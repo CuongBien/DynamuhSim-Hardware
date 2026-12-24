@@ -5,10 +5,13 @@
 namespace Config {
 // Every ESP32 firmware and every host tool must use this rate. A mismatch with
 // the micro-ROS Agent loses IMU, encoders and cmd_vel. See config.md, section 1.
-inline constexpr uint32_t SERIAL_BAUD = 460800;
+inline constexpr uint32_t SERIAL_BAUD = 921600;
 inline constexpr uint32_t COMMAND_TIMEOUT_MS = 400;
 inline constexpr uint32_t MOTOR_CONTROL_PERIOD_MS = 5;
 inline constexpr uint32_t MOTOR_REVERSE_DEADTIME_MS = 5;
+// 100 Hz. One sample takes about 2.7 ms on the 100 kHz bus. The sensor low-pass
+// filters (imu_driver.cpp) must stay below half of this rate.
+inline constexpr uint32_t IMU_SAMPLE_MS = 10;
 inline constexpr uint32_t IMU_STALE_MS = 300;
 // Recovery is separate from freshness: 300 ms stale must not reset the IMU.
 inline constexpr uint32_t IMU_NO_SAMPLE_RECOVERY_MS = 5000;

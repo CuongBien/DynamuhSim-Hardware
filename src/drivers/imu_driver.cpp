@@ -245,7 +245,7 @@ Communication::ImuReading ImuDriver::snapshot() const {
 bool ImuDriver::configureFilter() {
   ICM_20948_dlpcfg_t dlpcfg = {};
   dlpcfg.a = acc_d23bw9_n34bw4;
-  dlpcfg.g = gyr_d11bw6_n17bw8;
+  dlpcfg.g = gyr_d23bw9_n35bw9;  // Both 23.9 Hz: passes robot turns, below the 50 Hz Nyquist limit.
   return imu.setDLPFcfg(ICM_20948_Internal_Acc | ICM_20948_Internal_Gyr, dlpcfg) == ICM_20948_Stat_Ok &&
          imu.enableDLPF(ICM_20948_Internal_Acc, true) == ICM_20948_Stat_Ok &&
          imu.enableDLPF(ICM_20948_Internal_Gyr, true) == ICM_20948_Stat_Ok;
@@ -278,11 +278,12 @@ bool ImuDriver::configureBmi088() {
   delay(5);
   if (!bmiWriteReg(bmiAccAddress, 0x7D, 0x04)) return false;  // ACC_PWR_CTRL: accel on
   delay(50);
-  if (!bmiWriteReg(bmiAccAddress, 0x40, 0x98)) return false;  // ACC_CONF: OSR2 @ 100 Hz (~23 Hz BW)
+  if (!bmiWriteReg(bmiAccAddress, 0x40, 0x89)) return false;  // ACC_CONF: OSR4 @ 200 Hz (20 Hz BW)
   if (!bmiWriteReg(bmiAccAddress, 0x41, 0x00)) return false;  // ACC_RANGE: +/-3g
-  // Gyroscope: +/-500 deg/s, 100 Hz ODR / 32 Hz BW, normal mode.
+  // Gyroscope: +/-500 deg/s, 200 Hz ODR / 23 Hz BW, normal mode.
+  // Twice the 100 Hz polling rate, so that every poll finds a new sample.
   if (!bmiWriteReg(imuAddress, 0x0F, 0x02)) return false;     // GYRO_RANGE: +/-500 dps
-  if (!bmiWriteReg(imuAddress, 0x10, 0x07)) return false;     // GYRO_BANDWIDTH: 100 Hz / 32 Hz
+  if (!bmiWriteReg(imuAddress, 0x10, 0x04)) return false;     // GYRO_BANDWIDTH: 200 Hz / 23 Hz
   if (!bmiWriteReg(imuAddress, 0x11, 0x00)) return false;     // GYRO_LPM1: normal
   uint8_t accPwr = 0, gyroRange = 0;
   if (bmiReadBytes(bmiAccAddress, 0x7D, &accPwr, 1) != 0 || accPwr != 0x04) return false;
@@ -402,7 +403,7 @@ void ImuDriver::probeImu() {
 }
 
 void ImuDriver::updateBmi088(uint32_t now) {
-  if (hasSample && uint32_t(now - lastSample) < 10U) return;  // 100 Hz ODR ceiling
+  if (hasSample && uint32_t(now - lastSample) < 5U) return;  // 200 Hz ODR ceiling
   uint8_t abuf[6] = {}, gbuf[6] = {};
   const int aCode = bmiReadBytes(bmiAccAddress, 0x12, abuf, sizeof(abuf));
   if (aCode != 0) { ++imu.stats.readErrors; readFailure("bmi_acc", aCode); return; }
@@ -463,7 +464,7 @@ void ImuDriver::update() {
       lastProbe = millis();
       if (imuInitialized) {
         initializedAt = millis();
-        Serial.printf("[IMU][INFO] BMI088 ready gyro=0x%02X accel=0x%02X (±3g, ±500dps, 100Hz)\n",
+        Serial.printf("[IMU][INFO] BMI088 ready gyro=0x%02X accel=0x%02X (±3g, ±500dps, 200Hz ODR)\n",
                       imuAddress, bmiAccAddress);
       } else {
         if (!startup.firstFailure) startup.firstFailure = readStatus;
