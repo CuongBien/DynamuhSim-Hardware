@@ -99,3 +99,73 @@ def test_load_or_new_keeps_existing_rooms(tmp_path):
 @pytest.mark.parametrize("yaw", [0.0, 1.57, -2.5, math.pi - 1e-6])
 def test_quaternion_yaw_round_trip(yaw):
     assert yaw_from_quaternion(*quaternion_from_yaw(yaw)) == pytest.approx(yaw, abs=1e-9)
+
+
+def test_mark_then_go_to_room_over_ros(tmp_path, monkeypatch):
+    """Real Jazzy TF, room node and NavigateToPose action, without motors."""
+    import time
+
+    import rclpy
+    from geometry_msgs.msg import TransformStamped
+    from nav2_msgs.action import NavigateToPose
+    from rclpy.action import ActionServer
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+
+    from scripts import room_marker_node
+
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "OFF")
+    path = tmp_path / "floor_rooms.yaml"
+    tf = TransformStamped()
+    tf.header.frame_id, tf.child_frame_id = "map", "base_footprint"
+    tf.transform.translation.x = 1.25
+    tf.transform.rotation.w = 1.0
+    rclpy.init(args=["--ros-args", "-p", f"rooms_file:={path}"], domain_id=178)
+    try:
+        editor = room_marker_node.RoomMarkerNode()
+        tf.header.stamp = editor.get_clock().now().to_msg()
+        editor.tf_buffer.set_transform(tf, "test")
+        editor.execute({"op": "mark", "room": "E2.104"})
+        assert SemanticMap.load(str(path)).get("E2.104").x == 1.25
+        with pytest.raises(RuntimeError, match="disabled"):
+            editor.execute({"op": "goto", "room": "E2.104"})
+        editor.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+    goals = []
+
+    def execute(goal):
+        goals.append(goal.request.pose)
+        goal.abort() if len(goals) == 1 else goal.succeed()
+        return NavigateToPose.Result()
+
+    def wait_for(condition):
+        deadline = time.monotonic() + 5
+        while not condition() and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.05)
+        assert condition()
+
+    action = "/test_rooms/navigate"
+    rclpy.init(args=["--ros-args", "-p", f"rooms_file:={path}", "-p", "mode:=navigate",
+                     "-p", f"navigate_action:={action}"], domain_id=178)
+    executor = SingleThreadedExecutor()
+    try:
+        mock_nav = Node("test_navigation")
+        nav_server = ActionServer(mock_nav, NavigateToPose, action, execute)
+        rooms = room_marker_node.RoomMarkerNode()
+        for node in (mock_nav, rooms):
+            executor.add_node(node)
+        wait_for(rooms.navigator.client.server_is_ready)
+        with pytest.raises(RuntimeError, match="read-only"):
+            rooms.execute({"op": "delete", "room": "E2.104"})
+        for _ in range(2):  # a failed goal must not block the next one
+            rooms.execute({"op": "goto", "room": "E2.104"})
+            wait_for(lambda: rooms.navigator.room is None)
+        assert [(g.header.frame_id, g.pose.position.x) for g in goals] == [("map", 1.25)] * 2
+        nav_server.destroy()
+    finally:
+        for node in executor.get_nodes():
+            node.destroy_node()
+        executor.shutdown()
+        rclpy.try_shutdown()

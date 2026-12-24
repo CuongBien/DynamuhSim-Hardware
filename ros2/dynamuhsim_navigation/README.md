@@ -1,7 +1,7 @@
 # DynamuhSim Navigation (ROS 2 Jazzy)
 
 Xem [hướng dẫn quét bản đồ, lưu số phòng và chạy Nav2 trên Jetson](../../HUONG_DAN_MAP_NAV2.md).
-Chi tiết về [điểm phòng](README_ROOMS.md) và [gửi ảnh cho web server](README_GOAL_SNAPSHOT.md).
+Chi tiết về [điểm phòng](README_ROOMS.md).
 
 ## RViz nhận goal nhưng robot đứng yên (`Failed to make progress`)
 

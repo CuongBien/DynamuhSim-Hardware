@@ -201,6 +201,7 @@ File chính: `ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml`.
 
 - IMU gửi 20 Hz và EKF chờ tối đa 0,25 giây. Mất khoảng 5 mẫu liên tiếp là EKF coi như mất IMU.
 - YOLO và STGCNN chạy TensorRT trên GPU, không tự chuyển sang CPU. Đổi phiên bản TensorRT thì build lại engine và build sạch `dynamuhsim_perception`.
+- Chức năng chụp ảnh biển phòng gửi OCR đã bỏ vì không dùng. Không lấy lại phần này khi gộp nhánh khác. Đánh dấu phòng và đi tới phòng vẫn giữ.
 - `TimedGrid` đã đổi kiểu. Chạy `bash setup_social.sh` sau khi đổi từ nhánh cũ sang.
 
 ## 7. Mạng và thứ tự chạy

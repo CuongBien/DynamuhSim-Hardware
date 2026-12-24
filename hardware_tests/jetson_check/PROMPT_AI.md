@@ -12,7 +12,7 @@ Bạn là kỹ sư nghiệm thu phần cứng robot di động. Hãy đánh giá
 - ESP32-S3 nối Jetson qua USB-UART 460800 baud, micro-ROS. Phát diagnostics 1 Hz, IMU 20 Hz, encoder 20 Hz.
 - IMU ICM-20948, I2C 100 kHz, SDA GPIO16, SCL GPIO17. Từng lỗi ngắt quãng `PROBE_NACK_ADDR` sau khi bật nguội. `diag_imu_i2c_errors` đếm lỗi I2C từ lúc boot (`write` lần ghi bị từ chối, `lost` lệnh ghi mất hẳn, `read`, `recover`, `wire` 2 là NACK và 5 là timeout). `diag_link_stats` có `sessions`, `ping_errors`, `sync_errors`.
 - 4 motor GA25 12 V 280 RPM có encoder (900,8 xung/vòng), 2 mạch L298N, PID vận tốc trên ESP32, 4 bánh mecanum bán kính 31 mm. L298N số 1 lái FR và RR, số 2 lái FL và RL.
-- RPLIDAR C1 (10 Hz), RealSense D435i (640x480, 15 Hz), webcam USB chụp biển số phòng.
+- RPLIDAR C1 (10 Hz), RealSense D435i (640x480, 15 Hz).
 - ESP32 phải tự dừng motor sau 300 ms khi mất lệnh.
 
 ## Dữ liệu
@@ -20,7 +20,7 @@ Bạn là kỹ sư nghiệm thu phần cứng robot di động. Hãy đánh giá
 - `summary.csv`: mỗi dòng là một mục kiểm tra. `expected` là ngưỡng, `status` là PASS, WARN, FAIL, SKIP hoặc INFO, `critical=yes` là mục bắt buộc, `note` là gợi ý.
 - `timeseries.csv`: thống kê từng giây (`n`, `mean`, `min`, `max`) theo `phase`, `source`, `metric`. `jetson.vdd_in_v` là điện áp vào module, không phải điện áp pin hay adapter.
 - `motor_trace.csv` (chỉ có khi đã thử motor): vận tốc đích và vận tốc đo của từng bánh, rad/s, bánh kê khỏi mặt đất. Cột PWM chỉ cập nhật 1 Hz.
-- Pha `base`, `lidar`, `camera`, `webcam` đo riêng từng thiết bị. Pha `system` đo tất cả cùng lúc. Pha `motors` thử động cơ.
+- Pha `base`, `lidar`, `camera` đo riêng từng thiết bị. Pha `system` đo tất cả cùng lúc. Pha `motors` thử động cơ.
 
 ## Quy tắc
 
@@ -33,7 +33,7 @@ Bạn là kỹ sư nghiệm thu phần cứng robot di động. Hãy đánh giá
 ## Việc cần làm
 
 1. Kiểm tra đủ dữ liệu: các pha đã chạy, các mục SKIP, `timeseries.csv` có khoảng trống bất thường không.
-2. Đánh giá từng thành phần: Jetson và nguồn, ESP32, IMU, encoder, từng motor FL/FR/RL/RR, LiDAR, D435i, webcam, TF và odometry.
+2. Đánh giá từng thành phần: Jetson và nguồn, ESP32, IMU, encoder, từng motor FL/FR/RL/RR, LiDAR, D435i, TF và odometry.
 3. So sánh cùng một thiết bị giữa pha đo riêng và pha `system`. Tần số giảm, độ trễ hay khoảng trống tăng là dấu hiệu tranh chấp USB, CPU hoặc nguồn.
 4. Tìm bất thường mà ngưỡng bỏ sót: xu hướng nhiệt độ, RAM giảm dần, `vdd_in_v` sụt đúng lúc motor chạy, một bánh chậm hơn ba bánh còn lại, `imu_sample_seq` bị lùi.
 5. Kết luận.

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """DynamuhSim hardware acceptance check on the Jetson. Writes CSV evidence for review.
 
-Phases: static, base (ESP32/IMU/encoder), lidar, camera, webcam, system (all together),
+Phases: static, base (ESP32/IMU/encoder), lidar, camera, system (all together),
 motors (only with --motors, wheels raised, operator present).
 """
 import argparse
@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tarfile
 import termios
-import threading
 import time
 import tty
 import zlib
@@ -28,9 +27,8 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAV = ROOT / 'ros2/dynamuhsim_navigation'
-sys.path[:0] = [str(NAV / 'scripts'), str(NAV / 'dynamuhsim_control')]
+sys.path.insert(0, str(NAV / 'scripts'))
 import record_resources  # noqa: E402  (INA3221, temperature, RAM sampler of this repo)
-import room_camera  # noqa: E402  (webcam lookup and bounded capture of this repo)
 
 import rclpy  # noqa: E402
 from diagnostic_msgs.msg import DiagnosticArray  # noqa: E402
@@ -41,7 +39,7 @@ from rclpy.signals import SignalHandlerOptions  # noqa: E402
 from rclpy.time import Time  # noqa: E402
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState, LaserScan  # noqa: E402
 
-PHASES = ['static', 'base', 'lidar', 'camera', 'webcam', 'system']
+PHASES = ['static', 'base', 'lidar', 'camera', 'system']
 WHEELS = ('FL', 'FR', 'RL', 'RR')
 JOINTS = ('front_left_wheel_joint', 'front_right_wheel_joint',
           'rear_left_wheel_joint', 'rear_right_wheel_joint')
@@ -475,12 +473,6 @@ class Checker:
         if speed is not None:
             ok(p, 'camera', 'usb_speed_mbps', speed >= 5000, speed, '>= 5000', False,
                'D435i đang chạy USB 2. Đổi cổng hoặc cáp USB 3.', 'WARN')
-        try:
-            room_camera.find_webcam()
-            found, note = True, ''
-        except (RuntimeError, ValueError) as exc:
-            found, note = False, exc
-        ok(p, 'webcam', 'present', found, found, 'True', False, note, 'WARN')
         self.kernel(p, 0.0, 'kernel_errors_since_boot', critical=False)
 
     @staticmethod
@@ -659,32 +651,6 @@ class Checker:
         fx = r.latest.get('fx', 0.0)
         band(p, 'camera', 'color_fx', fx, 'px', (400, 900), (300, 1200), note='Thiếu hoặc sai camera_info.')
 
-    def webcam(self):
-        self.eval_webcam('webcam', self.shoot())
-
-    @staticmethod
-    def shoot():
-        started = time.monotonic()
-        try:
-            _, w, h, jpeg = room_camera.capture_webcam(room_camera.DEFAULT_CAMERA_NAME, 90, 12.0)
-            import cv2
-            gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
-            return w, h, float(gray.mean()), float(cv2.Laplacian(gray, cv2.CV_64F).var()), time.monotonic() - started
-        except Exception as exc:  # any failure is a result to record
-            return exc
-
-    def eval_webcam(self, p, shot):
-        failed = isinstance(shot, Exception)
-        self.rep.ok(p, 'webcam', 'capture', not failed, not failed, 'True', False, shot, 'WARN')
-        if failed:
-            return
-        w, h, bright, sharp, seconds = shot
-        self.rep.add(p, 'webcam', 'resolution', f'{w}x{h}', '', '', 'INFO', False)
-        self.rep.add(p, 'webcam', 'sharpness_laplacian', sharp, '', '', 'INFO', False, 'Thấp là mờ hoặc cảnh trơn.')
-        self.rep.band(p, 'webcam', 'brightness', bright, '0-255', (30, 225), (0, 255), False, 'Quá tối hoặc cháy sáng.')
-        self.rep.band(p, 'webcam', 'capture_time', seconds, 's', (0, 5), (0, 12), False,
-                      'goal_snapshot chỉ chờ 5 s.')
-
     def system(self):
         """All sensors through the repo's own launch file, no command source, robot stationary."""
         import tf2_ros
@@ -702,9 +668,6 @@ class Checker:
                     note=f'Thiếu: {missing}. ' + self.log_tail('system'))
         r.spin(4)
         r.reset()
-        shots = []
-        thread = threading.Thread(target=lambda: shots.append(self.shoot()), daemon=True)
-        thread.start()
         r.spin(self.args.system_duration)
         self.eval_base(p)
         self.eval_lidar(p)
@@ -723,8 +686,6 @@ class Checker:
                               ('base_link', 'camera_link'), ('camera_link', 'camera_color_optical_frame')):
             found = bool(buffer.can_transform(parent, child, Time()))
             self.rep.ok(p, 'tf', f'{parent}__{child}', found, found, 'True', note='Thiếu TF.')
-        thread.join(15)
-        self.eval_webcam(p, shots[0] if shots else RuntimeError('Webcam không trả kết quả'))
         self.eval_jetson(p)
         listener.unregister()
         r.images(False)

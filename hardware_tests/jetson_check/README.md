@@ -50,7 +50,7 @@ Script tự nghe cổng ESP32, reset nó một lần rồi ghi kết luận ở 
 
 ## Tùy chọn
 
-- `--only base,lidar`: chỉ đo vài pha trong `static,base,lidar,camera,webcam,system`.
+- `--only base,lidar`: chỉ đo vài pha trong `static,base,lidar,camera,system`.
 - `--system-duration 600`: đo tổng hợp 10 phút để tìm lỗi nguồn, nhiệt hoặc USB xuất hiện muộn. Nên chạy một lần trước khi cho xe di chuyển, vì Jetson từng tự khởi động lại.
 - `--attach`: đo hệ thống đang chạy, không mở driver.
 

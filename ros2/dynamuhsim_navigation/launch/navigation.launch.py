@@ -69,24 +69,6 @@ def _semantic_rooms_setup(context):
     return actions
 
 
-def _goal_snapshot_setup(context):
-    """Reach goal -> one photo -> web server (room recognition runs on the server)."""
-    if LaunchConfiguration("use_goal_snapshot").perform(context).lower() != "true":
-        return []
-    nav_share = get_package_share_directory("dynamuhsim_navigation")
-    overrides = {"map_name": Path(LaunchConfiguration("map").perform(context)).name}
-    url = LaunchConfiguration("snapshot_upload_url").perform(context).strip()
-    if url:
-        overrides["upload_url"] = url
-    return [Node(
-        package="dynamuhsim_navigation",
-        executable="goal_snapshot_node.py",
-        name="goal_snapshot_node",
-        parameters=[os.path.join(nav_share, "config", "goal_snapshot.yaml"), overrides],
-        output="screen",
-    )]
-
-
 def _validate_command_owner(context):
     from launch.actions import LogInfo
     supervisor = LaunchConfiguration("use_traversability_safety").perform(context).lower() == "true"
@@ -274,16 +256,6 @@ def generate_launch_description():
         "rooms_file", default_value="auto",
         description="Semantic rooms YAML. auto = <map>_rooms.yaml if it exists; none disables.",
     )
-    goal_snapshot_args = [
-        DeclareLaunchArgument(
-            "use_goal_snapshot", default_value="false", choices=["true", "false"],
-            description="Upload one photo from the dedicated USB webcam per successful Nav2 goal.",
-        ),
-        DeclareLaunchArgument(
-            "snapshot_upload_url", default_value="",
-            description="e.g. http://<PC_LAN_IP>:8000/api/robot/room-captures (token: ~/.dynamuhsim/room_capture.token)",
-        ),
-    ]
     odom_source_arg = DeclareLaunchArgument(
         "odom_source",
         default_value="lidar",
@@ -492,7 +464,6 @@ def generate_launch_description():
         keepout_arg,
         OpaqueFunction(function=_validate_keepout),
         rooms_file_arg,
-        *goal_snapshot_args,
         odom_source_arg,
         adaptive_odom_shadow_arg,
         use_agent_arg,
@@ -518,7 +489,6 @@ def generate_launch_description():
         auto_nav_arg,
         OpaqueFunction(function=_validate_command_owner),
         OpaqueFunction(function=_semantic_rooms_setup),
-        OpaqueFunction(function=_goal_snapshot_setup),
         robot_launch,
         depth_cloud_filter,
         icp_odom_node,
