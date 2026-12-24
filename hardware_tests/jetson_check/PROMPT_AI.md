@@ -9,8 +9,8 @@ Bạn là kỹ sư nghiệm thu phần cứng robot di động. Hãy đánh giá
 ## Phần cứng
 
 - Jetson Orin Nano, ROS 2 Jazzy. Từng tự khởi động lại ngày 20/12/2026, chưa rõ nguyên nhân, nghi vấn nguồn chưa được loại trừ.
-- ESP32-S3 nối Jetson qua USB-UART 115200 baud, micro-ROS. Phát diagnostics 1 Hz, IMU 20 Hz, encoder 20 Hz.
-- IMU ICM-20948, I2C 100 kHz, SDA GPIO16, SCL GPIO17. Từng lỗi ngắt quãng `PROBE_NACK_ADDR` sau khi bật nguội.
+- ESP32-S3 nối Jetson qua USB-UART 460800 baud, micro-ROS. Phát diagnostics 1 Hz, IMU 20 Hz, encoder 20 Hz.
+- IMU ICM-20948, I2C 100 kHz, SDA GPIO16, SCL GPIO17. Từng lỗi ngắt quãng `PROBE_NACK_ADDR` sau khi bật nguội. `diag_imu_i2c_errors` đếm lỗi I2C từ lúc boot (`write` lần ghi bị từ chối, `lost` lệnh ghi mất hẳn, `read`, `recover`, `wire` 2 là NACK và 5 là timeout). `diag_link_stats` có `sessions`, `ping_errors`, `sync_errors`.
 - 4 motor GA25 12 V 280 RPM có encoder (900,8 xung/vòng), 2 mạch L298N, PID vận tốc trên ESP32, 4 bánh mecanum bán kính 31 mm. L298N số 1 lái FR và RR, số 2 lái FL và RL.
 - RPLIDAR C1 (10 Hz), RealSense D435i (640x480, 15 Hz), webcam USB chụp biển số phòng.
 - ESP32 phải tự dừng motor sau 300 ms khi mất lệnh.

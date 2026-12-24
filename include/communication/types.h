@@ -23,6 +23,14 @@ struct ImuStartupDiagnostics {
   int beginCode = -1, settleCode = -1;
   const char *firstFailure = nullptr;
 };
+// Counts since boot. Growth points at IMU wiring, pull-ups or supply, not the UART.
+struct I2cStats {
+  uint32_t writeErrors = 0;  // Rejected write attempts, including ones that a retry fixed.
+  uint32_t writesLost = 0;   // Writes still rejected after the last retry.
+  uint32_t readErrors = 0;   // Incomplete reads.
+  uint32_t recoveries = 0;   // Full bus recoveries followed by a new probe.
+  int lastWriteCode = 0;     // Wire code of the last rejected write: 2 NACK, 5 timeout.
+};
 struct ImuReading {
   bool connected = false, valid = false, hasSample = false, magValid = false;
   bool initialized = false, readError = false;
@@ -33,6 +41,7 @@ struct ImuReading {
   ImuStartupDiagnostics startup{};
   const char *lastReadFailureStage = nullptr;
   int lastReadFailureCode = -1;
+  I2cStats i2c{};
 };
 struct RobotSnapshot {
   ImuReading imu{};

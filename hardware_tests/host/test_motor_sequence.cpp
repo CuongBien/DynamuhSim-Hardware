@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <algorithm>
+#include "config/settings.h"
 
 FakeSerial Serial;
 static std::array<uint32_t, 64> output{};
@@ -36,7 +37,7 @@ bool ledcWrite(uint8_t pin, uint32_t duty) {
 }
 uint32_t millis() { return clockMs; }
 void delay(uint32_t ms) { assert(ms <= 1); clockMs += ms; }
-void FakeSerial::begin(unsigned baud) { assert(baud == 115200); }
+void FakeSerial::begin(unsigned baud) { assert(baud == Config::SERIAL_BAUD); }
 int FakeSerial::printf(const char *format, ...) {
   char text[512]; va_list args;
   va_start(args, format); const int result = std::vsnprintf(text, sizeof(text), format, args); va_end(args);

@@ -3,6 +3,9 @@
 #include "config/pins.h"
 
 namespace Config {
+// Every ESP32 firmware and every host tool must use this rate. A mismatch with
+// the micro-ROS Agent loses IMU, encoders and cmd_vel. See config.md, section 1.
+inline constexpr uint32_t SERIAL_BAUD = 460800;
 inline constexpr uint32_t COMMAND_TIMEOUT_MS = 400;
 inline constexpr uint32_t MOTOR_CONTROL_PERIOD_MS = 5;
 inline constexpr uint32_t MOTOR_REVERSE_DEADTIME_MS = 5;

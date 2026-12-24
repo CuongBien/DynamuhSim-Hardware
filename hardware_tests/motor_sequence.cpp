@@ -160,7 +160,7 @@ void setup() {
     pinMode(pins.pwm, OUTPUT);
     digitalWrite(pins.pwm, LOW);
   }
-  Serial.begin(115200);
+  Serial.begin(Config::SERIAL_BAUD);
   initialized = true;
   for (auto &motor : motors) if (!motor.begin()) initialized = false;
   stopAll();

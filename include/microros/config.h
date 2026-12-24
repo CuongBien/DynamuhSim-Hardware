@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include "config/settings.h"
 #include "core/types.h"
 
 namespace MicroRosConfig {
@@ -23,8 +24,7 @@ inline constexpr Calibration CALIBRATION{
     255                        // maxPwm: allow 0..100% duty controlled dynamically from Jetson cmd_vel
 };
 inline constexpr uint32_t COMMAND_MS = 300;
-inline constexpr uint32_t BAUD = 115200;
-// Imu is ~320+ bytes on the wire: 20 Hz leaves UART 115200 room for diagnostics.
+inline constexpr uint32_t BAUD = Config::SERIAL_BAUD;
 // Sensor polling remains 20 ms; publish only the latest unreported sample.
 inline constexpr uint32_t IMU_PUBLISH_MS = 50;
 // false: Serial = native USB Hardware CDC/JTAG with this env's flags.
@@ -40,7 +40,7 @@ struct EncoderCalibration {
   std::array<Core::EncoderPins, Core::WHEEL_COUNT> pins{};
   std::array<int8_t, Core::WHEEL_COUNT> sign{1, 1, 1, 1}; // +1/-1 so forward roll is positive.
   double countsPerRev = 0.0; // x4 counts per output-wheel revolution; 0 = uncalibrated.
-  uint32_t publishMs = 50; // 20 Hz to share 115200 UART cleanly with IMU & diagnostics.
+  uint32_t publishMs = 50;
 };
 inline constexpr EncoderCalibration ENCODER{
     true,

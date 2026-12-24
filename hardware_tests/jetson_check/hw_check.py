@@ -50,6 +50,8 @@ RADIUS, HALF_SUM = 0.031, 0.055 + 0.090
 CMD_TOPIC = '/dynamuhsim/cmd_vel'
 CAM = '/camera/camera'
 BASE_PORT, LIDAR_PORT = '/dev/dynamuhsim_base', '/dev/rplidar'
+ESP_BAUD = 460800  # Config::SERIAL_BAUD in include/config/settings.h
+ROM_BAUD = 115200  # Fixed by the ESP32-S3 boot ROM, and used by firmware built before config.md
 MAX_WHEEL = 20.0  # rad/s, abort a motor pulse above this
 STACK = {'micro_ros_agent', 'sllidar_node', 'ydlidar_ros2_driver_node', 'realsense2_camera_node',
          'cmd_mux_node.py', 'cmd_vel_bridge_node.py', 'mecanum_odom_node.py', 'ekf_node',
@@ -74,13 +76,13 @@ def ask(prompt):
     return input(prompt).strip()
 
 
-def listen_esp32(port, seconds=3.0, reset=False):
+def listen_esp32(port, seconds=3.0, reset=False, baud=ESP_BAUD):
     """Raw bytes from the ESP32 UART. reset pulses EN through DTR/RTS like esptool (GPIO0 stays high)."""
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         tty.setraw(fd)
         attrs = termios.tcgetattr(fd)
-        attrs[4] = attrs[5] = termios.B115200
+        attrs[4] = attrs[5] = getattr(termios, f'B{baud}')
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
         if reset:
             rts, dtr = (bit.to_bytes(4, sys.byteorder) for bit in (termios.TIOCM_RTS, termios.TIOCM_DTR))
@@ -100,18 +102,24 @@ def listen_esp32(port, seconds=3.0, reset=False):
         os.close(fd)
 
 
-def explain_esp32(before, after):
-    """(short code, advice). micro-ROS sends 0x7E framed pings while it waits for the Agent."""
+def explain_esp32(before, old_baud, boot, after):
+    """(short code, advice). micro-ROS sends 0x7E framed pings while it waits for the Agent.
+
+    before/after are read at ESP_BAUD, old_baud/boot at ROM_BAUD, boot and after follow a reset.
+    """
     if before.count(b'\x7e') >= 2:
         return 'MICROROS_ALIVE', 'Firmware micro-ROS vẫn gửi gói nhưng Agent không kết nối được. Chạy lại một lần, rồi gửi agent.log.'
-    boots = after.count(b'ESP-ROM')
-    if b'DOWNLOAD' in after:
+    if old_baud.count(b'\x7e') >= 2:
+        return 'OLD_BAUD', (f'ESP32 đang mang firmware cũ {ROM_BAUD} baud, Agent dùng {ESP_BAUD}. '
+                            'Nạp lại esp32s3_microros theo config.md mục 1.')
+    boots = boot.count(b'ESP-ROM')
+    if b'DOWNLOAD' in boot:
         return 'BOOTLOADER', 'ESP32 kẹt ở chế độ nạp. Thả nút BOOT, kiểm tra GPIO0 rồi bấm RESET.'
     if after.count(b'\x7e') >= 2:
         return 'RECOVERED_BY_RESET', 'Trước reset ESP32 im lặng, sau reset micro-ROS hoạt động. Chạy lại script.'
     if boots > 1:
         return 'BOOT_LOOP', 'ESP32 khởi động lặp: nguồn yếu hoặc firmware lỗi.'
-    if boots or after:
+    if boots or boot or after:
         return 'NOT_MICROROS', ('ESP32 khởi động được nhưng không gửi micro-ROS. Nhiều khả năng đang mang firmware khác '
                                 '(bản web hoặc bản test motor). Nạp lại esp32s3_microros.')
     return 'SILENT', ('Chip USB-UART có mặt nhưng ESP32 không phát gì kể cả sau reset. Kiểm tra đèn nguồn và 5 V của ESP32, '
@@ -499,7 +507,7 @@ class Checker:
 
     def base(self):
         self.launch('agent', 'ros2', 'run', 'micro_ros_agent', 'micro_ros_agent', 'serial', '--dev', BASE_PORT,
-                    '-b', '115200')
+                    '-b', str(ESP_BAUD))
         self.check_base('base', self.args.duration)
 
     def check_base(self, p, duration):
@@ -514,11 +522,13 @@ class Checker:
                 self.stop_all()  # release the port before listening to it
                 try:
                     before = listen_esp32(BASE_PORT)
-                    after = listen_esp32(BASE_PORT, 5.0, reset=True)
-                    code, advice = explain_esp32(before, after)
-                    text = re.sub(r'[^ -~]+', ' ', after.decode('ascii', 'replace'))[:300]
+                    old_baud = listen_esp32(BASE_PORT, baud=ROM_BAUD)
+                    boot = listen_esp32(BASE_PORT, 5.0, reset=True, baud=ROM_BAUD)
+                    after = listen_esp32(BASE_PORT)
+                    code, advice = explain_esp32(before, old_baud, boot, after)
+                    text = re.sub(r'[^ -~]+', ' ', boot.decode('ascii', 'replace'))[:300]
                     add(p, 'esp32', 'uart_probe', code, '', 'MICROROS_ALIVE', 'FAIL', True,
-                        f'{advice} [{len(before)} byte trước reset, {len(after)} byte sau reset: {text}]')
+                        f'{advice} [{len(before)} byte trước reset, {len(boot)} byte khi khởi động: {text}]')
                 except OSError as exc:
                     add(p, 'esp32', 'uart_probe', '', '', '', 'SKIP', True, f'Không nghe được {BASE_PORT}: {exc}')
             return False
@@ -528,7 +538,7 @@ class Checker:
         r.spin(duration)
         self.eval_base(p)
         for key in ('stop_reason', 'calibration', 'transport', 'imu_startup', 'imu_first_sample_ms',
-                    'imu_i2c_detail', 'encoder_available'):
+                    'imu_i2c_detail', 'imu_i2c_errors', 'link_stats', 'publish_errors', 'encoder_available'):
             add(p, 'esp32', f'diag_{key}', r.diag.get(key, ''), '', '', 'INFO')
         return True
 
@@ -746,7 +756,7 @@ class Checker:
         self.rep.add(p, 'motor', 'stack', 'full sensor stack' if self.procs else 'agent only', '', '', 'INFO')
         if not self.procs:
             self.launch('agent', 'ros2', 'run', 'micro_ros_agent', 'micro_ros_agent', 'serial', '--dev', BASE_PORT,
-                        '-b', '115200')
+                        '-b', str(ESP_BAUD))
             r.diag = {}
         ready = r.spin(25, lambda: r.diag.get('motor_enabled') == 'true' and r.diag.get('time_sync') == 'synced'
                        and r.diag.get('encoder_available', '').startswith('ready') and 'joint' in r.t)

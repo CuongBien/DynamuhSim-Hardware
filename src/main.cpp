@@ -143,7 +143,7 @@ void setup() {
     pinMode(pins.pwm, OUTPUT);
     digitalWrite(pins.pwm, LOW);
   }
-  Serial.begin(115200);
+  Serial.begin(Config::SERIAL_BAUD);
   bool pwmReady = true;
   for (size_t i = 0; i < Core::WHEEL_COUNT; ++i) {
     const bool ready = motors[i].begin();

@@ -40,7 +40,7 @@ Dùng bài test riêng `motor-sequence`, không gửi CAL vào firmware web chí
 ```sh
 ~/.platformio/penv/bin/pio device list
 ~/.platformio/penv/bin/pio run -e motor-sequence -j 1 -t upload
-~/.platformio/penv/bin/pio device monitor -e motor-sequence --baud 115200
+~/.platformio/penv/bin/pio device monitor -e motor-sequence --baud 460800
 ```
 
 Lệnh trên dành cho người vận hành tự chạy. Chỉ nối một ESP32 để tự dò cổng;

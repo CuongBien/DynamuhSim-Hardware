@@ -36,7 +36,7 @@ Tại project root, đóng Serial Monitor trước khi upload (đổi cổng the
 ~/.platformio/penv/bin/platformio run
 ~/.platformio/penv/bin/platformio device list
 ~/.platformio/penv/bin/platformio run -t upload --upload-port /dev/ttyACM0
-~/.platformio/penv/bin/platformio device monitor --port /dev/ttyACM0 --baud 115200
+~/.platformio/penv/bin/platformio device monitor --port /dev/ttyACM0 --baud 460800
 ```
 
 Không cần `uploadfs`. Để ngắt nguồn công suất motor trong lần thử Wi-Fi/IMU đầu. Dự kiến có log `[WIFI][INFO] LAN connected, ESP32 IP=...`, `[SERVER][INFO] Backend synchronized by STOP handshake`. Dashboard `http://192.168.1.19:8000/` sẽ báo online sau polling; IMU vẫn có thể unavailable độc lập. HTTP 401: token lệch; 403: kiểm tra subnet/LAN guard; 409 telemetry: session hoặc sequence; lỗi âm: kết nối/timeout. Nếu máy mới có client isolation/firewall, kiểm tra đường ESP32→Ubuntu mà không vô hiệu hóa toàn bộ firewall.

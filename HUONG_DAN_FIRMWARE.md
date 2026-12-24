@@ -33,7 +33,7 @@ pio run -t buildfs
 pio device list
 pio run -t upload --upload-port /dev/ttyACM0
 pio run -t uploadfs --upload-port /dev/ttyACM0
-pio device monitor --port /dev/ttyACM0 --baud 115200
+pio device monitor --port /dev/ttyACM0 --baud 460800
 ```
 
 Thay cổng bằng cổng thật; có thể là `/dev/ttyUSB0` hoặc COM trên Windows. Chọn đúng USB UART/native USB và BOOT/RESET theo board thực tế. Chưa xác minh biến thể flash/PSRAM nên firmware giữ cấu hình board `esp32-s3-devkitc-1`, không bật PSRAM hoặc đổi sơ đồ phân vùng. Kiểm tra biến thể board trước khi nạp. Upload filesystem ghi lại vùng filesystem; nạp lại mỗi khi sửa `data/index.html`. Firmware không tự format filesystem nếu mount thất bại.

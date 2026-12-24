@@ -270,6 +270,71 @@ void rejectUnsafeRecovery() {
   ICM_20948_I2C::beginCalls = 0;
   clockMs = 0;
 }
+// SparkFun caches the bank before its write is known to succeed. One rejected
+// bank select used to leave the driver reading bank 2 until NO_SAMPLE_TIMEOUT (5 s).
+void rejectedWritesDoNotLoseTheBank() {
+  Drivers::ImuDriver driver;
+  driver.begin();
+  clockMs += 250;
+  driver.update();
+  auto poll = [&]() { clockMs += 20; driver.update(); return driver.snapshot(); };
+  assert(poll().sampleSeq == 1);
+  const unsigned settled = Wire.bankWrites[1];
+  for (unsigned i = 2; i <= 50; ++i) assert(poll().sampleSeq == i);
+  assert(Wire.bankWrites[1] == settled);  // No bank switch per sample.
+  assert(std::abs(driver.snapshot().axes[3] - 1) < .0001f && std::abs(driver.snapshot().axes[5] - 3) < .0001f);
+
+  // A failed read makes the bank unknown; a single rejected reselect is retried in the same poll.
+  Wire.failReads = true;
+  assert(poll().sampleSeq == 50 && driver.snapshot().i2c.readErrors == 1);
+  Wire.failReads = false;
+  Wire.sensorBank = 2;
+  Wire.rejectWrites = 1;
+  assert(poll().sampleSeq == 51);
+  assert(driver.snapshot().i2c.writeErrors == 1 && driver.snapshot().i2c.writesLost == 0);
+  assert(driver.snapshot().i2c.lastWriteCode == 2);
+
+  // Every retry rejected: report the bank stage, then recover on the next poll.
+  Wire.failReads = true;
+  poll();
+  Wire.failReads = false;
+  Wire.sensorBank = 2;
+  Wire.rejectWrites = 3;
+  auto sample = poll();
+  assert(sample.sampleSeq == 51 && sample.readError && !std::strcmp(sample.lastReadFailureStage, "bank"));
+  assert(sample.i2c.writeErrors == 4 && sample.i2c.writesLost == 1);
+  assert(poll().sampleSeq == 52 && !driver.snapshot().readError);
+
+  // A bus timeout is not retried, so one poll never stacks several 20 ms waits.
+  Wire.failReads = true;
+  poll();
+  Wire.failReads = false;
+  Wire.rejectCode = 5;
+  Wire.rejectWrites = 3;
+  sample = poll();
+  assert(sample.i2c.writeErrors == 5 && sample.i2c.lastWriteCode == 5 && Wire.rejectWrites == 2);
+  Wire.rejectWrites = 0;
+  assert(poll().sampleSeq == 53);
+
+  // The sensor left bank 0 without any failed transfer.
+  Wire.sensorBank = 2;
+  assert(poll().sampleSeq == 53 && !std::strcmp(driver.snapshot().readStatus, "NO_NEW_DATA"));
+  assert(poll().sampleSeq == 54);
+  assert(ICM_20948_I2C::beginCalls == 1 && driver.snapshot().i2c.recoveries == 0);
+
+  // Wrong full-scale readback must not be published with the +/-2 g scale.
+  Wire = {};
+  ICM_20948_I2C::accRange = 1;
+  Drivers::ImuDriver wrongRange;
+  wrongRange.begin();
+  clockMs += 250;
+  wrongRange.update();
+  assert(!wrongRange.snapshot().initialized && !std::strcmp(wrongRange.snapshot().readStatus, "SETTLE_CFG_FAIL"));
+  ICM_20948_I2C::accRange = gpm2;
+  Wire = {};
+  ICM_20948_I2C::beginCalls = 0;
+  clockMs = 0;
+}
 int main() {
   retryAfterFailedWireEnd();
   retryAfterPartialWireBegin();
@@ -277,6 +342,7 @@ int main() {
   addressOnlyProbeFails();
   longDisconnectThenReconnect();
   rejectUnsafeRecovery();
+  rejectedWritesDoNotLoseTheBank();
   Drivers::ImuDriver driver;
   ICM_20948_I2C::noMag=true; // Failed full begin can recover real six-axis mode.
   driver.begin(); clockMs+=250; driver.update();
@@ -285,7 +351,7 @@ int main() {
   clockMs+=20;driver.update();const auto initial=driver.snapshot();
   assert(initial.valid && initial.sampleSeq==1 && !initial.magValid);
   assert(initial.axes[0]==0 && std::abs(initial.axes[2]-9.80665f)<.0001f);
-  ICM_20948_I2C::ready=false;
+  Wire.ready=false;
   clockMs+=100;driver.update();sample=driver.snapshot();
   assert(sample.valid && sample.initialized && !std::strcmp(sample.readStatus,"NO_NEW_DATA"));
   assert(sample.lastUpdate==initial.lastUpdate && sample.sampleSeq==initial.sampleSeq);
@@ -293,9 +359,9 @@ int main() {
   assert(!sample.valid && sample.initialized && sample.connected && sample.hasSample);
   assert(sample.sampleSeq==initial.sampleSeq && sample.lastUpdate==initial.lastUpdate);
   assert(ICM_20948_I2C::beginCalls==1); // 300-ms stale did not reinitialize.
-  ICM_20948_I2C::ready=true;clockMs+=20;driver.update();sample=driver.snapshot();
+  Wire.ready=true;clockMs+=20;driver.update();sample=driver.snapshot();
   assert(sample.valid && sample.sampleSeq==2 && sample.lastUpdate==clockMs);
-  ICM_20948_I2C::transportStatus=ICM_20948_Stat_NoData;
+  Wire.failReads=true;
   clockMs+=20;driver.update();sample=driver.snapshot();
   assert(sample.valid && sample.readError && sample.sampleSeq==2);
   assert(!std::strcmp(sample.lastReadFailureStage, "ready"));
@@ -305,23 +371,23 @@ int main() {
   assert(!sample.valid && !sample.initialized && !sample.connected && sample.readError);
   assert(sample.lastUpdate==beforeError.lastUpdate && sample.sampleSeq==beforeError.sampleSeq);
   assert(!std::strcmp(sample.readStatus,"BUS_ERROR_TIMEOUT"));
-  ICM_20948_I2C::transportStatus=ICM_20948_Stat_Ok;
+  Wire.failReads=false;
   clockMs+=20;driver.update();assert(ICM_20948_I2C::beginCalls==2); // Immediate bus recovery.
   clockMs+=250;driver.update();assert(driver.snapshot().lastUpdate==beforeError.lastUpdate);
   clockMs+=20;driver.update();assert(driver.snapshot().sampleSeq==3);
-  ICM_20948_I2C::burstStatus=ICM_20948_Stat_NoData;
+  Wire.failBurst=true;
   clockMs+=20;driver.update();assert(driver.snapshot().sampleSeq==3);
   assert(!std::strcmp(driver.snapshot().lastReadFailureStage, "agmt"));
   assert(driver.snapshot().lastReadFailureCode == ICM_20948_Stat_NoData);
-  ICM_20948_I2C::burstStatus=ICM_20948_Stat_Ok;
-  ICM_20948_I2C::ready=false;
+  Wire.failBurst=false;
+  Wire.ready=false;
   const auto beforeNoData=driver.snapshot();
   clockMs+=Config::IMU_NO_SAMPLE_RECOVERY_MS;driver.update();sample=driver.snapshot();
   assert(!sample.valid && !sample.initialized && sample.connected);
   assert(!std::strcmp(sample.readStatus,"NO_SAMPLE_TIMEOUT"));
   assert(sample.sampleSeq==beforeNoData.sampleSeq && sample.lastUpdate==beforeNoData.lastUpdate);
   clockMs+=20;driver.update();assert(ICM_20948_I2C::beginCalls==3); // Immediate no-sample recovery.
-  clockMs+=250;driver.update();ICM_20948_I2C::ready=true;clockMs+=20;driver.update();
+  clockMs+=250;driver.update();Wire.ready=true;clockMs+=20;driver.update();
   assert(driver.snapshot().valid && driver.snapshot().sampleSeq==4);
-  std::cout<<"PASS: probe recovery, identity checks, fresh/stale, I2C and no-sample backoff, real units, mag unavailable\n";
+  std::cout<<"PASS: probe recovery, rejected I2C writes, identity checks, fresh/stale, I2C and no-sample backoff, real units, mag unavailable\n";
 }

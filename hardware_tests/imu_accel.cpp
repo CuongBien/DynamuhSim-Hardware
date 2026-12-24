@@ -2,7 +2,7 @@
 #include <Wire.h>
 #include <ICM_20948.h>
 #include <cmath>
-#include "config/pins.h"
+#include "config/settings.h"
 
 namespace {
 constexpr uint32_t I2C_HZ = 100000, RETRY_MS = 5000, READ_MS = 20;
@@ -255,7 +255,7 @@ void setup() {
     pinMode(pins.in1, OUTPUT); digitalWrite(pins.in1, LOW);
     pinMode(pins.in2, OUTPUT); digitalWrite(pins.in2, LOW);
   }
-  Serial.begin(115200);
+  Serial.begin(Config::SERIAL_BAUD);
   Serial.println("[BOOT] IMU-only test; all motor EN/IN outputs LOW; no PWM/network/encoder");
   const bool busReady = Wire.begin(Config::SDA_PIN, Config::SCL_PIN); // Once per boot.
   Wire.setClock(I2C_HZ);

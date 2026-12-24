@@ -9,6 +9,11 @@ namespace {
 constexpr int expectedId = 0xEA;
 constexpr int bmi088GyroId = 0x0F;
 constexpr int bmi088AccId = 0x1E;
+constexpr uint8_t unknownBank = 255;  // Same "not selected yet" value as SparkFun's begin().
+constexpr int writeAttempts = 3;
+constexpr uint8_t wireTimeout = 5;
+
+int16_t joinBytes(uint8_t high, uint8_t low) { return int16_t(uint16_t(high) << 8 | low); }
 
 struct IdentityRead {
   int pointerCode;
@@ -71,6 +76,87 @@ uint8_t probeBmi088Accel() {
   return 0;
 }
 }  // namespace
+
+void CheckedIcm20948::forgetBank() { _device._last_bank = unknownBank; }
+
+ICM_20948_Status_e CheckedIcm20948::writeChecked(uint8_t reg, uint8_t *data, uint32_t len, void *user) {
+  auto &self = *static_cast<CheckedIcm20948 *>(user);
+  for (int attempt = 0; attempt < writeAttempts; ++attempt) {
+    if (attempt) delayMicroseconds(200);
+    self._i2c->beginTransmission(self._addr);
+    bool queued = self._i2c->write(reg) == 1;
+    for (uint32_t i = 0; i < len; ++i) queued = self._i2c->write(data[i]) == 1 && queued;
+    const uint8_t code = self._i2c->endTransmission(true);
+    if (queued && code == 0) return ICM_20948_Stat_Ok;
+    ++self.stats.writeErrors;
+    self.stats.lastWriteCode = code;
+    if (code == wireTimeout) break;  // A held bus needs recovery; do not stack 20 ms timeouts.
+  }
+  ++self.stats.writesLost;
+  self.forgetBank();
+  return ICM_20948_Stat_Err;
+}
+
+ICM_20948_Status_e CheckedIcm20948::readChecked(uint8_t reg, uint8_t *data, uint32_t len, void *user) {
+  auto &self = *static_cast<CheckedIcm20948 *>(user);
+  self._i2c->beginTransmission(self._addr);
+  const bool queued = self._i2c->write(reg) == 1;
+  // ESP32 defers the write and repeated START until requestFrom(), which reports 0 on failure.
+  if (self._i2c->endTransmission(!queued) == 0 && queued &&
+      self._i2c->requestFrom(self._addr, size_t(len), true) == len) {
+    for (uint32_t i = 0; i < len; ++i) data[i] = uint8_t(self._i2c->read());
+    return ICM_20948_Stat_Ok;
+  }
+  while (self._i2c->available()) self._i2c->read();
+  ++self.stats.readErrors;
+  self.forgetBank();  // The sensor may have reset; do not trust the cache.
+  return ICM_20948_Stat_NoData;
+}
+
+ICM_20948_Status_e CheckedIcm20948::beginChecked(TwoWire &wire, bool ad0) {
+  // Same setup as ICM_20948_I2C::begin() without DMP, but its startup writes are checked too.
+  _i2c = &wire;
+  _addr = ad0 ? ICM_20948_I2C_ADDR_AD1 : ICM_20948_I2C_ADDR_AD0;
+  _serif.write = writeChecked;
+  _serif.read = readChecked;
+  _serif.user = this;
+  _device._serif = &_serif;
+  _device._dmp_firmware_available = false;
+  _device._firmware_loaded = false;
+  _device._last_bank = _device._last_mems_bank = unknownBank;
+  return status = startupDefault(false);
+}
+
+bool CheckedIcm20948::cacheRanges() {
+  getAGMT();  // Reads both ranges back from bank 2; accX() and gyrX() then use agmt.fss.
+  if (status != ICM_20948_Stat_Ok) return false;
+  if (agmt.fss.a != gpm2 || agmt.fss.g != dps250) {
+    status = ICM_20948_Stat_Err;
+    return false;
+  }
+  return setBank(0) == ICM_20948_Stat_Ok;
+}
+
+ICM_20948_Status_e CheckedIcm20948::readSample() {
+  // The same 23-byte burst as getAGMT(), without switching to bank 2 and back per sample.
+  uint8_t raw[23] = {};
+  if (setBank(0) != ICM_20948_Stat_Ok) return status;
+  status = _serif.read(AGB0_REG_ACCEL_XOUT_H, raw, sizeof(raw), _serif.user);
+  if (status != ICM_20948_Stat_Ok) return status;
+  agmt.acc.axes.x = joinBytes(raw[0], raw[1]);
+  agmt.acc.axes.y = joinBytes(raw[2], raw[3]);
+  agmt.acc.axes.z = joinBytes(raw[4], raw[5]);
+  agmt.gyr.axes.x = joinBytes(raw[6], raw[7]);
+  agmt.gyr.axes.y = joinBytes(raw[8], raw[9]);
+  agmt.gyr.axes.z = joinBytes(raw[10], raw[11]);
+  agmt.tmp.val = joinBytes(raw[12], raw[13]);
+  agmt.magStat1 = raw[14];
+  agmt.mag.axes.x = joinBytes(raw[16], raw[15]);  // AK09916 is little-endian.
+  agmt.mag.axes.y = joinBytes(raw[18], raw[17]);
+  agmt.mag.axes.z = joinBytes(raw[20], raw[19]);
+  agmt.magStat2 = raw[22];
+  return status;
+}
 
 bool ImuDriver::beginBus() {
   ++startup.attempt;
@@ -152,6 +238,7 @@ Communication::ImuReading ImuDriver::snapshot() const {
   sample.startup = startup;
   sample.lastReadFailureStage = lastReadFailureStage;
   sample.lastReadFailureCode = lastReadFailureCode;
+  sample.i2c = imu.stats;
   for (size_t i = 0; i < 9; ++i) sample.axes[i] = readings[i];
   return sample;
 }
@@ -297,7 +384,7 @@ void ImuDriver::probeImu() {
     }
     imuAddress = address;
     identityKnown = true;
-    startupStatus = imu.begin(Wire, address == 0x69); // AD0 bit, not full address.
+    startupStatus = imu.beginChecked(Wire, address == 0x69); // AD0 bit, not full address.
     readCode = int(startupStatus);
     startup.beginCode = readCode;
     if (logErrors) Serial.printf("[IMU][INFO] addr=0x%02X verified WHO_AM_I=0xEA begin_status=%d; settling 250 ms\n",
@@ -318,9 +405,9 @@ void ImuDriver::updateBmi088(uint32_t now) {
   if (hasSample && uint32_t(now - lastSample) < 10U) return;  // 100 Hz ODR ceiling
   uint8_t abuf[6] = {}, gbuf[6] = {};
   const int aCode = bmiReadBytes(bmiAccAddress, 0x12, abuf, sizeof(abuf));
-  if (aCode != 0) { readFailure("bmi_acc", aCode); return; }
+  if (aCode != 0) { ++imu.stats.readErrors; readFailure("bmi_acc", aCode); return; }
   const int gCode = bmiReadBytes(imuAddress, 0x02, gbuf, sizeof(gbuf));
-  if (gCode != 0) { readFailure("bmi_gyr", gCode); return; }
+  if (gCode != 0) { ++imu.stats.readErrors; readFailure("bmi_gyr", gCode); return; }
   auto le16 = [](const uint8_t *p) -> int16_t {
     return static_cast<int16_t>(uint16_t(p[0]) | (uint16_t(p[1]) << 8));
   };
@@ -391,7 +478,8 @@ void ImuDriver::update() {
     const bool identified = identityStatus == ICM_20948_Stat_Ok && identity == expectedId;
     identityKnown = identified;
     magAvailable = identified && startupStatus == ICM_20948_Stat_Ok;
-    imuInitialized = identified && (magAvailable || startSixAxis()) && configureFilter();
+    imuInitialized = identified && (magAvailable || startSixAxis()) && configureFilter() &&
+                     imu.cacheRanges();
     readStatus = imuInitialized ? "WAITING_SAMPLE" : (identified ? "SETTLE_CFG_FAIL" : "SETTLE_NO_ID");
     readCode = int(imu.status);
     startup.settleCode = readCode;
@@ -425,13 +513,16 @@ void ImuDriver::update() {
     return;
   }
   // SparkFun NoData means either DRDY=0 or a short I2C transaction. Read the
-  // same register through its bound callback; setBank keeps the cache coherent.
+  // same register through the checked callback. setBank(0) costs no bus traffic
+  // unless an earlier failure made the bank unknown.
   const auto bankStatus = imu.setBank(0);
   if (bankStatus != ICM_20948_Stat_Ok) { readFailure("bank", bankStatus); return; }
   uint8_t ready = 0;
   const auto readyStatus = imu._serif.read(AGB0_REG_INT_STATUS_1, &ready, 1, imu._serif.user);
   if (readyStatus != ICM_20948_Stat_Ok) { readFailure("ready", readyStatus); return; }
   if (!(ready & 1)) {
+    // At 1.1 kHz a 20 ms poll should always find data; reselect bank 0 before the next one.
+    imu.forgetBank();
     readStatus = "NO_NEW_DATA"; readCode = 0;
     failurePending = readError = false;
     const uint32_t since = sampleValid && hasSample ? lastSample : initializedAt;
@@ -439,8 +530,7 @@ void ImuDriver::update() {
       recover("NO_SAMPLE_TIMEOUT");
     return; // Keep last good axes, timestamp and counter. Snapshot applies stale.
   }
-  imu.getAGMT();
-  if (imu.status != ICM_20948_Stat_Ok) { readFailure("agmt", imu.status); return; }
+  if (imu.readSample() != ICM_20948_Stat_Ok) { readFailure("agmt", imu.status); return; }
   constexpr float MG_TO_MS2 = 9.80665f / 1000.0f;
   const std::array<float, 6> next = {imu.accX() * MG_TO_MS2, imu.accY() * MG_TO_MS2,
                                    imu.accZ() * MG_TO_MS2, imu.gyrX(), imu.gyrY(), imu.gyrZ()};
@@ -478,6 +568,7 @@ void ImuDriver::readFailure(const char *stage, int code) {
   if (uint32_t(millis()-firstFailure) >= 600U) recover("BUS_ERROR_TIMEOUT");
 }
 void ImuDriver::recover(const char *reason) {
+  ++imu.stats.recoveries;
   busReady = false;
   imuInitialized = false;
   settling = false;

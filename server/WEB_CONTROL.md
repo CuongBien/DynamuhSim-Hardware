@@ -30,7 +30,7 @@ Terminal khác, thoát Serial Monitor cũ trước khi upload:
 ~/.platformio/penv/bin/pio device list
 ~/.platformio/penv/bin/pio run -e esp32-s3-devkitc-1 -j 1
 ~/.platformio/penv/bin/pio run -e esp32-s3-devkitc-1 -j 1 -t upload
-~/.platformio/penv/bin/pio device monitor -e esp32-s3-devkitc-1 --baud 115200
+~/.platformio/penv/bin/pio device monitor -e esp32-s3-devkitc-1 --baud 460800
 ```
 
 PIO tự dò khi chỉ có một board. Nếu có nhiều cổng, chọn đúng cổng từ device
