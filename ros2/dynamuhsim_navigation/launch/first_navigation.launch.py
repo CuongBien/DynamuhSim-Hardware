@@ -11,7 +11,7 @@ from launch_ros.actions import Node
 from dynamuhsim_control.motion_config import drive_mode_overrides
 from dynamuhsim_control.social import social_overrides
 from dynamuhsim_control.social_launch import (
-    camera_actions, camera_argument, forecaster_actions, social_arguments, social_settings,
+    camera_actions, camera_argument, forecaster_actions, model_veto, social_arguments, social_settings,
 )
 
 
@@ -26,7 +26,8 @@ def launch_nodes(context):
     controller_drive, smoother_drive, bridge_drive = drive_mode_overrides(
         params, LaunchConfiguration("drive_mode").perform(context))
     mode, planning, _, weight = social_settings(context)
-    social_drive = social_overrides(params, controller_drive, weight, planning) if mode == "mppi" else {}
+    social_drive = (social_overrides(params, controller_drive, weight, planning, model_veto(context))
+                    if mode == "mppi" else {})
     controller_output = "/e062/controller_cmd_vel"
     smoothed_output = "/e062/smoothed_cmd_vel"
     collision_output = "/e062/collision_cmd_vel"

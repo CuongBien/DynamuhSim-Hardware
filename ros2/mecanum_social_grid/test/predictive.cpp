@@ -1,4 +1,5 @@
 #include <iostream>
+#include <string>
 #include "../src/predictive.hpp"
 
 #define CHECK(condition) if (!(condition)) {std::cerr << "Failed line " << __LINE__ << ": " #condition "\n"; return 1;}
@@ -19,6 +20,64 @@ Grid scene(double x, double y, double vx, double vy)
   return g;
 }
 
+// A person walking at (0, .5) m/s towards the route. The model bends smoothly to velocity w over 0.5 s.
+Grid bending(double y, double wx, double wy, double x = 1.2)
+{
+  auto g = scene(x, y, 0., .5);
+  auto & f = g.forecasts.front();
+  for (int k = 1; k < 13; ++k) {
+    const double u = std::min(1., (k-.5)/5.);
+    f.x[k] = f.x[k-1] + .1*u*wx;
+    f.y[k] = f.y[k-1] + .1*((1.-u)*.5 + u*wy);
+  }
+  return g;
+}
+
+bool same(const Reference & a, const Reference & b)
+{
+  return a.active == b.active && a.speed == b.speed && a.offset == b.offset && a.passing == b.passing &&
+         a.nominal.id == b.nominal.id && a.nominal.neural == b.nominal.neural && a.nominal.ttc == b.nominal.ttc &&
+         a.nominal.tcpa == b.nominal.tcpa && a.nominal.distance == b.nominal.distance;
+}
+
+// Ablation E3: the model may overrule the straight line, only beyond its own 1.2 s.
+int check_model_veto(const std::vector<Point> & path, const Config & cfg)
+{
+  auto clear = [](const Reference &) {return true;};
+  auto decide = [&](const Grid & g, bool veto) {
+      Memory memory;
+      return plan(path, .4, hypotheses(g, .15, veto), cfg, 1., memory, clear);
+    };
+  // The person turns away and the model says so. The straight line alone makes the robot yield.
+  for (double wx : {-.5, .5}) {
+    const auto turned = bending(-1.5, wx, -.2);
+    const auto old = decide(turned, false);
+    CHECK(old.active && !old.nominal.neural && old.nominal.ttc > 1.05);
+    CHECK(std::string(old.action()) == "YIELD" || std::string(old.action()) == "STOP");
+    CHECK(!decide(turned, true).active);
+    // The rollouts are not charged for that line either, whatever the reference is.
+    const auto on = hypotheses(turned, .15, true), off = hypotheses(turned, .15, false);
+    auto straight = [](double t) {return Point{.06+.4*t, 0.};};
+    CHECK(penalty(old, on, cfg, 1.75, straight) < penalty(old, off, cfg, 1.75, straight));
+  }
+  // Must still react, exactly as before: a real crossing, whether the model follows it, sees nothing or stands still.
+  auto agrees = bending(-1.5, 0., .5), missing = scene(1.2, -1.5, 0., .5), standing = scene(1., .29, 0., 0.);
+  auto slightly = bending(-1.5, .15, .45), slow = bending(-1.5, .1, 0.);
+  for (const auto & g : {agrees, missing, standing, slightly, slow}) {
+    CHECK(decide(g, true).active && same(decide(g, true), decide(g, false)));
+  }
+  // A turn that still ends on the route, and a conflict inside the first 1.2 s.
+  CHECK(decide(bending(-1.5, -.35, .4), true).active);
+  auto near = bending(-.8, .5, -.2, .8);
+  CHECK(decide(near, false).nominal.ttc < 1. && decide(near, true).active);
+  // One person turning away does not hide another who crosses.
+  auto two = bending(-1.5, .5, -.2);
+  two.forecasts.push_back(missing.forecasts.front());
+  two.forecasts.back().id = 8;
+  CHECK(decide(two, true).active && decide(two, true).nominal.id == 8);
+  return 0;
+}
+
 int main()
 {
   const std::vector<Point> path{{0.06, 0.}, {1.56, 0.}};
@@ -26,6 +85,7 @@ int main()
   cfg.cruise = 0.4;
   Memory memory;
   auto clear = [](const Reference &) {return true;};
+  CHECK(check_model_veto(path, cfg) == 0);
   auto crossing = scene(1.2, -1.5, 0., .5);
   auto people = hypotheses(crossing, .15);
   CHECK(people.size() == 2 && people[1].last == 10);

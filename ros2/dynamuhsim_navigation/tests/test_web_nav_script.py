@@ -52,6 +52,21 @@ def test_defaults_enable_fused_v3_and_can_be_overridden(home):
     assert social(run(home, "social_mode:=off")[1]) == ("off", "fused", "grid")
     assert social(run(home, "social_mode:=shadow", "social_source:=yolo_rgbd")[1]) == ("shadow", "yolo_rgbd", "grid")
     assert social(run(home, "social_planning:=grid")[1]) == ("mppi", "fused", "grid")
+    assert social(run(home, "social_profile:=cv8")[1]) == ("mppi", "fused", "predictive")
+    eth = home / "dynamuhsim_ros2_ws/install/mecanum_social_grid/share/mecanum_social_grid/model/stgcnn_eth.onnx"
+    eth.parent.mkdir()
+    eth.write_text("weights")
+    assert social(run(home, "social_profile:=eth")[1]) == ("mppi", "fused", "grid")
+    result, _ = run(home, "social_profile:=tutr")
+    assert result.returncode == 1 and "tutr.onnx is missing" in result.stderr
+    eth.with_name("tutr.onnx").write_text("weights")
+    assert social(run(home, "social_profile:=tutr")[1]) == ("mppi", "fused", "predictive")
+    result, _ = run(home, "social_profile:=imm")
+    assert result.returncode == 1 and "imm.yaml is missing" in result.stderr
+    config = eth.parents[1] / "config/imm.yaml"
+    config.parent.mkdir()
+    config.write_text("parameters")
+    assert social(run(home, "social_profile:=imm")[1]) == ("mppi", "fused", "predictive")
     assert not any(key.startswith("camera_") for key in run(home)[1])
 
 

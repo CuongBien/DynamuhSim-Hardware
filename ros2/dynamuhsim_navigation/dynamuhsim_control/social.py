@@ -7,7 +7,7 @@ import yaml
 DEFAULT_WEIGHT = 8.0
 
 
-def add_social_critic(params, weight, planning="grid"):
+def add_social_critic(params, weight, planning="grid", model_veto=True):
     if planning not in ("grid", "predictive"):
         raise ValueError("Bad social_planning")
     local = params["local_costmap"]["local_costmap"]["ros__parameters"]
@@ -46,10 +46,11 @@ def add_social_critic(params, weight, planning="grid"):
             separation=0.65,
             passing_separation=0.45,  # only for people standing in the way of a narrow route
             deceleration=0.30,
+            model_veto=bool(model_veto),  # ablation E3: false restores the plain straight-line hypothesis
         )
 
 
-def social_overrides(profiles, controller_drive, weight, planning):
+def social_overrides(profiles, controller_drive, weight, planning, model_veto=True):
     """Controller parameters adding the social critic to launches that pass profile files to Nav2."""
     merged = {}
     for path in profiles:
@@ -57,7 +58,7 @@ def social_overrides(profiles, controller_drive, weight, planning):
     mppi = merged["controller_server"]["ros__parameters"]["FollowPath"]
     for key, value in controller_drive.items():
         mppi[key.removeprefix("FollowPath.")] = value
-    add_social_critic(merged, weight, planning)
+    add_social_critic(merged, weight, planning, model_veto)
     return {
         "FollowPath.critics": mppi["critics"],
         **{f"FollowPath.SocialGridCritic.{key}": value for key, value in mppi["SocialGridCritic"].items()},

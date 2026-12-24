@@ -24,7 +24,7 @@ from dynamuhsim_control.motion_config import (
     apply_flat_floor_limits, apply_strafe_policy, resolve_drive_mode,
 )
 from dynamuhsim_control.social import add_social_critic
-from dynamuhsim_control.social_launch import forecaster_actions, social_arguments, social_settings
+from dynamuhsim_control.social_launch import forecaster_actions, model_veto, social_arguments, social_settings
 from dynamuhsim_control.semantic_map import rooms_path_for_map, validate_rooms_file
 
 
@@ -171,7 +171,7 @@ def _nav2_bringup_setup(context, *args, **kwargs):
         add_keepout_filters(base_cfg)
     mode, planning, _, weight = social_settings(context)
     if mode == "mppi":
-        add_social_critic(base_cfg, weight, planning)
+        add_social_critic(base_cfg, weight, planning, model_veto(context))
     social_actions = forecaster_actions(context)
     runtime_config = tempfile.TemporaryDirectory(prefix="dynamuhsim_nav2_")
     directory = Path(runtime_config.name)

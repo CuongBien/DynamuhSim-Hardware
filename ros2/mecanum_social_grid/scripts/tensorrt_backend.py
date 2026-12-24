@@ -6,12 +6,35 @@ Tensor addresses / execute_async_v3 follow NVIDIA's TensorRT 10 Python API.
 
 import ctypes as ct
 from ctypes.util import find_library
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
 import tempfile
 
 import numpy as np
+
+
+@dataclass(frozen=True)
+class Spec:
+    """FP32 input and output tensors of one architecture: name to shape for n people."""
+
+    inputs: dict
+    outputs: dict
+    precision: str = "fp32"  # inside the engine
+
+    @property
+    def tensors(self):
+        return {**self.inputs, **self.outputs}
+
+
+SPECS = {
+    "stgcnn": Spec({"v": lambda n: (1, 2, 8, n), "a": lambda n: (8, n, n)}, {"params": lambda n: (1, 5, 12, n)}),
+    "tutr": Spec({"ped": lambda n: (n, 8, 2), "neighbours": lambda n: (n, 8, 8, 2), "mask": lambda n: (n, 8, 8)},
+                 {"paths": lambda n: (n, 50, 12, 2), "logits": lambda n: (n, 50)}, "fp16"),
+}
+ENGINE_OVERRIDES = {"full52": "DYNAMUHSIM_SOCIAL_ENGINE", "eth": "DYNAMUHSIM_SOCIAL_ETH_ENGINE",
+                    "tutr": "DYNAMUHSIM_SOCIAL_TUTR_ENGINE"}
 
 
 class CudaRuntime:
@@ -72,29 +95,41 @@ def load_tensorrt():
     except ImportError as exc:
         raise RuntimeError("TensorRT Python bindings missing. Run bash setup_social.sh on the Jetson (JetPack TensorRT 10).") from exc
     if int(trt.__version__.split(".")[0]) < 10:
-        raise RuntimeError("Social-STGCNN requires TensorRT 10 or newer.")
+        raise RuntimeError("Social forecasting requires TensorRT 10 or newer.")
     return trt
 
 
+def network(model):
+    """Profile and ONNX graph the engine of this model file is built from."""
+    from stgcnn_core import checked_profile
+
+    data = model.read_bytes()
+    profile = checked_profile(model, data)
+    if profile.model == "tutr":
+        from tutr_onnx import batched
+        data = batched(data, half=True)
+    return profile, data
+
+
 def engine_path(model, trt, cuda):
-    from stgcnn_core import ETH
-    # An existing Full52 override must never be reused for the ETH checkpoint.
-    override = os.environ.get("DYNAMUHSIM_SOCIAL_ETH_ENGINE" if model.name == ETH.filename
-                              else "DYNAMUHSIM_SOCIAL_ENGINE")
+    profile, data = network(model)
+    # One override per model: an existing Full52 engine must never be loaded for other weights.
+    override = os.environ.get(ENGINE_OVERRIDES[profile.name])
     if override:
         return Path(override).expanduser()
-    digest = hashlib.sha256(model.read_bytes()).hexdigest()[:16]
+    digest = hashlib.sha256(data).hexdigest()[:16]
     cache = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
-    return cache / "dynamuhsim/stgcnn" / f"{digest}-trt{trt.__version__}-{cuda.device}-fp32-v1.engine"
+    precision = SPECS[profile.model].precision
+    return cache / "dynamuhsim" / profile.model / f"{digest}-trt{trt.__version__}-{cuda.device}-{precision}-v1.engine"
 
 
 def build_engine(model, target=None, *, force=False):
-    """Build a GPU-only FP32 engine covering every supported pedestrian count."""
-    from stgcnn_core import MAX_TRACKS, checked_profile
+    """Build a GPU-only engine covering every supported pedestrian count."""
+    from stgcnn_core import MAX_TRACKS
 
     model = Path(model)
-    data = model.read_bytes()
-    checked_profile(model, data)
+    social, data = network(model)
+    spec = SPECS[social.model]
     cuda, trt = CudaRuntime(), load_tensorrt()
     target = Path(target) if target else engine_path(model, trt, cuda)
     logger = trt.Logger(trt.Logger.WARNING)
@@ -103,33 +138,37 @@ def build_engine(model, target=None, *, force=False):
         # or rewrite a working engine on a memory-constrained Jetson.
         with trt.Runtime(logger) as runtime:
             engine = runtime.deserialize_cuda_engine(target.read_bytes())
-            if engine is None or {engine.get_tensor_name(i) for i in range(engine.num_io_tensors)} != {"v", "a", "params"}:
+            if engine is None or {engine.get_tensor_name(i) for i in range(engine.num_io_tensors)} != set(spec.tensors):
                 raise RuntimeError(f"Invalid cached engine {target}. Rebuild with tensorrt_backend.py --model {model} --force.")
             del engine
         print(f"Reusing validated TensorRT engine -> {target}", flush=True)
         return target
     builder = trt.Builder(logger)
     builder.max_threads = 1
-    network = builder.create_network(0)
-    parser = trt.OnnxParser(network, logger)
+    flags = 0
+    if spec.precision == "fp16" and int(trt.__version__.split(".")[0]) < 11:
+        # Take precision from the ONNX types. TensorRT 11 always does and has no FP16 builder flag.
+        flags = 1 << int(trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED)
+    graph = builder.create_network(flags)
+    parser = trt.OnnxParser(graph, logger)
     if not parser.parse(data):
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(str(parser.get_error(i)) for i in range(parser.num_errors)))
-    # The adjacency output is diagnostic-only; the predictor needs params alone.
-    for index in reversed(range(network.num_outputs)):
-        tensor = network.get_output(index)
-        if tensor.name != "params":
-            network.unmark_output(tensor)
+    # Social-STGCNN's adjacency output is diagnostic-only; the predictor needs params alone.
+    for index in reversed(range(graph.num_outputs)):
+        tensor = graph.get_output(index)
+        if tensor.name not in spec.outputs:
+            graph.unmark_output(tensor)
     profile = builder.create_optimization_profile()
-    profile.set_shape("v", (1, 2, 8, 1), (1, 2, 8, 4), (1, 2, 8, MAX_TRACKS))
-    profile.set_shape("a", (8, 1, 1), (8, 4, 4), (8, MAX_TRACKS, MAX_TRACKS))
+    for name, shape in spec.inputs.items():
+        profile.set_shape(name, shape(1), shape(4), shape(MAX_TRACKS))
     config = builder.create_builder_config()
     config.add_optimization_profile(profile)
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 256 * 1024 * 1024)
     # Keep forecast accuracy comparable to the reference CPU model.
     config.clear_flag(trt.BuilderFlag.TF32)
     config.max_aux_streams = 0
-    print(f"Building Social-STGCNN TensorRT GPU engine ({cuda.device}, FP32, N=1..{MAX_TRACKS}) -> {target}", flush=True)
-    serialized = builder.build_serialized_network(network, config)
+    print(f"Building {social.name} TensorRT GPU engine ({cuda.device}, {spec.precision.upper()}, N=1..{MAX_TRACKS}) -> {target}", flush=True)
+    serialized = builder.build_serialized_network(graph, config)
     if serialized is None:
         raise RuntimeError("TensorRT engine build failed; see TensorRT errors above.")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -155,6 +194,8 @@ class TensorRTEngine:
     def __init__(self, model):
         from stgcnn_core import MAX_TRACKS
 
+        model = Path(model)
+        self.spec = SPECS[network(model)[0].model]
         self.raster_kernel = None
         self.buffers = {}
         self.contexts, self.graphs = {}, {}
@@ -172,24 +213,22 @@ class TensorRTEngine:
         if self.engine is None:
             raise RuntimeError(f"Cannot load TensorRT engine {path}. Rebuild with bash setup_social.sh on this Jetson.")
         names = {self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)}
-        if names != {"v", "a", "params"}:
+        if names != set(self.spec.tensors):
             raise RuntimeError("Unexpected TensorRT engine I/O; rebuild with bash setup_social.sh.")
         try:
             self.cuda.check(self.cuda.lib.cudaStreamCreateWithFlags(ct.byref(self.stream), 1))
             # Blocking event synchronization lets the CPU sleep while GPU work runs.
             self.cuda.check(self.cuda.lib.cudaEventCreateWithFlags(ct.byref(self.done), 3))
-            shapes = {"v": (1, 2, 8, MAX_TRACKS), "a": (8, MAX_TRACKS, MAX_TRACKS),
-                      "params": (1, 5, 12, MAX_TRACKS)}
-            for name, shape in shapes.items():
+            for name, shape in self.spec.tensors.items():
                 if self.engine.get_tensor_dtype(name) != trt.float32:
                     raise RuntimeError(f"Expected FP32 tensor: {name}")
                 pointer = ct.c_void_p()
-                self.cuda.check(self.cuda.lib.cudaMalloc(ct.byref(pointer), int(np.prod(shape)) * 4))
+                self.cuda.check(self.cuda.lib.cudaMalloc(ct.byref(pointer), int(np.prod(shape(MAX_TRACKS))) * 4))
                 self.buffers[name] = pointer
             self.outputs = {}
             for n in range(1, MAX_TRACKS + 1):
-                self.inputs[n] = {"v": self.pinned((1, 2, 8, n)), "a": self.pinned((8, n, n))}
-                self.outputs[n] = self.pinned((1, 5, 12, n))
+                self.inputs[n] = {name: self.pinned(shape(n)) for name, shape in self.spec.inputs.items()}
+                self.outputs[n] = {name: self.pinned(shape(n)) for name, shape in self.spec.outputs.items()}
             # One fixed-shape context/graph per true N avoids padding fake people.
             # Replaying a graph replaces dozens of CPU kernel-launch submissions.
             for n in self.outputs:
@@ -259,11 +298,12 @@ class TensorRTEngine:
         for name, pointer in self.buffers.items():
             if not context.set_tensor_address(name, pointer.value):
                 raise RuntimeError(f"Cannot bind TensorRT tensor {name}")
-        for name, shape in {"v": (1, 2, 8, n), "a": (8, n, n)}.items():
-            if not context.set_input_shape(name, shape):
-                raise RuntimeError(f"TensorRT rejected input shape for {name}: {shape}")
-        if tuple(context.get_tensor_shape("params")) != self.outputs[n].shape:
-            raise RuntimeError("Unexpected TensorRT params shape.")
+        for name, value in self.inputs[n].items():
+            if not context.set_input_shape(name, value.shape):
+                raise RuntimeError(f"TensorRT rejected input shape for {name}: {value.shape}")
+        for name, value in self.outputs[n].items():
+            if tuple(context.get_tensor_shape(name)) != value.shape:
+                raise RuntimeError(f"Unexpected TensorRT {name} shape.")
         # First enqueue after a shape change prepares internal TRT resources.
         self.copy_inputs(n)
         if not context.execute_async_v3(self.stream.value):
@@ -276,8 +316,8 @@ class TensorRTEngine:
         try:
             self.copy_inputs(n)
             enqueued = context.execute_async_v3(self.stream.value)
-            out = self.outputs[n]
-            self.cuda.check(self.cuda.lib.cudaMemcpyAsync(ct.c_void_p(out.ctypes.data), self.buffers["params"], out.nbytes, 2, self.stream))
+            for name, out in self.outputs[n].items():
+                self.cuda.check(self.cuda.lib.cudaMemcpyAsync(ct.c_void_p(out.ctypes.data), self.buffers[name], out.nbytes, 2, self.stream))
         except Exception as exc:
             capture_error = exc
         finally:
@@ -298,16 +338,18 @@ class TensorRTEngine:
         self.cuda.check(self.cuda.lib.cudaEventRecord(self.done, self.stream))
         self.cuda.check(self.cuda.lib.cudaEventSynchronize(self.done))
 
-    def __call__(self, v, adjacency):
-        n = v.shape[-1]
-        if n not in self.outputs or v.shape != (1, 2, 8, n) or adjacency.shape != (8, n, n):
+    def __call__(self, *values):
+        """Inputs in the order of the spec. The outputs are reused by the next call."""
+        shapes = [value.shape for value in values]
+        n = next((n for n, views in self.inputs.items() if [v.shape for v in views.values()] == shapes), None)
+        if n is None:
             raise ValueError("TensorRT expects 1..12 tracks with 8 observations.")
-        np.copyto(self.inputs[n]["v"], v)
-        np.copyto(self.inputs[n]["a"], adjacency)
-        out = self.outputs[n]
+        for view, value in zip(self.inputs[n].values(), values):
+            np.copyto(view, value)
         self.cuda.check(self.cuda.lib.cudaGraphLaunch(self.graphs[n], self.stream))
         self.wait()
-        return out
+        out = tuple(self.outputs[n].values())
+        return out if len(out) > 1 else out[0]
 
     def close(self):
         # Context must release its references before freeing bound device buffers.
@@ -338,7 +380,7 @@ class TensorRTEngine:
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Build Social-STGCNN TensorRT GPU engine, without ROS/drivers.")
+    parser = argparse.ArgumentParser(description="Build a social forecast TensorRT GPU engine, without ROS/drivers.")
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--force", action="store_true", help="Rebuild even if the cached engine is valid")

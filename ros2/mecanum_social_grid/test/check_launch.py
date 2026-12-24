@@ -12,6 +12,7 @@ from ament_index_python.packages import get_package_share_directory
 from dynamuhsim_control.social import add_social_critic
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument
+from launch_ros.utilities import evaluate_parameters
 
 NAV = Path(get_package_share_directory("dynamuhsim_navigation"))
 LAUNCH = runpy.run_path(str(NAV / "launch/navigation.launch.py"))
@@ -76,6 +77,79 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(extra["lateral_speed"], 0.25 if strafe == "true" else 0.0)
             self.assertEqual(old, {k: extra[k] for k in old})
             self.assertEqual(v3, base)
+
+    def test_forecast_ablation_switches_reach_the_node(self):
+        from dynamuhsim_control.social_launch import forecaster_actions
+
+        names = ("social_fused_ids", "social_warm_start", "social_warm_start_std")
+        self.assertEqual([self.drive_context()[k] for k in names], ["true", "true", "0.35"])
+        share = Path(get_package_share_directory("mecanum_social_grid"))
+        describe = runpy.run_path(str(share / "launch/social_depth.launch.py"))["generate_launch_description"]
+        for values, typed in ((("true", "true", "0.35"), (True, True, 0.35)),
+                              (("false", "true", "0.35"), (False, True, 0.35)),
+                              (("true", "false", "0.5"), (True, False, 0.5))):
+            context = LaunchContext()
+            context.launch_configurations.update(self.drive_context(**dict(zip(names, values))))
+            group, = forecaster_actions(context)
+            include = next(a for a in group.get_sub_entities() if hasattr(a, "launch_arguments"))
+            passed = {k: v if isinstance(v, str) else v.perform(context) for k, v in include.launch_arguments}
+            self.assertEqual(tuple(passed[k] for k in names), values)
+            context.launch_configurations.update(passed)
+            node = next(a for a in describe().entities if getattr(a, "node_executable", None) == "social_stgcnn")
+            params = evaluate_parameters(context, node._Node__parameters)[0]
+            self.assertEqual(tuple(params[k] for k in names), typed)
+
+    def test_profiles_that_may_drive_v3_match_the_models(self):
+        import sys
+        from dynamuhsim_control import social_launch
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        from stgcnn_core import PROFILES
+
+        self.assertEqual(social_launch.PROFILES, {name: p.predictive for name, p in PROFILES.items()})
+        for profile in ("cv8", "tutr", "imm"):
+            self.assertEqual(self.drive_context(social_profile=profile)["social_planning"], "predictive")
+            runtime(social_mode="mppi", social_profile=profile, social_planning="predictive")
+        self.assertEqual(self.drive_context(social_profile="eth")["social_planning"], "grid")
+
+    def test_imm_config_reaches_the_node_and_needs_real_measurements(self):
+        from dynamuhsim_control.social_launch import forecaster_actions
+
+        def context(**options):
+            result = LaunchContext()
+            result.launch_configurations.update(self.drive_context(**options))
+            return result
+
+        self.assertEqual(self.drive_context()["social_imm_config"], "")
+        drive = context(social_profile="imm", social_imm_config="/data/mine.yaml")
+        group, = forecaster_actions(drive)
+        include = next(a for a in group.get_sub_entities() if hasattr(a, "launch_arguments"))
+        drive.launch_configurations.update({k: v if isinstance(v, str) else v.perform(drive) for k, v in include.launch_arguments})
+        share = Path(get_package_share_directory("mecanum_social_grid"))
+        for launch, executable in (("social_depth", "social_stgcnn"), ("social_demo", "social_demo")):
+            describe = runpy.run_path(str(share / f"launch/{launch}.launch.py"))["generate_launch_description"]
+            for action in describe().entities:
+                if isinstance(action, DeclareLaunchArgument):
+                    action.execute(drive)
+            node = next(a for a in describe().entities if getattr(a, "node_executable", None) == executable)
+            params = evaluate_parameters(drive, node._Node__parameters)[0]
+            self.assertEqual((params["social_profile"], params["social_imm_config"]), ("imm", "/data/mine.yaml"))
+        with self.assertRaisesRegex(ValueError, "social_fused_ids"):
+            forecaster_actions(context(social_profile="imm", social_fused_ids="false"))
+
+    def test_model_veto_switch_reaches_the_critic(self):
+        self.assertEqual(self.drive_context()["social_model_veto"], "true")
+        for value in ("true", "false"):
+            _, cfg = runtime(social_mode="mppi", social_planning="predictive", social_model_veto=value)
+            critic = cfg["controller_server"]["ros__parameters"]["FollowPath"]["SocialGridCritic"]
+            self.assertIs(critic["model_veto"], value == "true")
+
+    def test_diagnostic_uses_the_critic_age_limit(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/social_check.py"
+        limit = runpy.run_path(str(script))["CRITIC_AGE_MS"]
+        _, cfg = runtime(social_mode="mppi")
+        critic = cfg["controller_server"]["ros__parameters"]["FollowPath"]["SocialGridCritic"]
+        self.assertEqual(limit, 1000 * critic["max_age"])
 
     def test_alignment_only_when_required(self):
         self.assertEqual(self.drive_context()["social_source"], "fused")

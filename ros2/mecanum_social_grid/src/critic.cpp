@@ -87,7 +87,7 @@ class SocialGridCritic : public CriticFunction
     d.action = action;
     const auto & c = ref.nominal;
     d.track_id = c.id;
-    d.hypothesis = !c.id ? "none" : (c.neural ? "full52" : "velocity");
+    d.hypothesis = !c.id ? "none" : (c.neural ? "model" : "velocity");
     d.ttc_s = c.ttc;
     d.tcpa_s = c.tcpa;
     d.dcpa_m = c.id ? c.distance : -1.;
@@ -115,8 +115,9 @@ public:
       param(cfg_.radius, "separation", 0.65, ParameterType::Static);
       param(cfg_.decel, "deceleration", 0.30, ParameterType::Static);
       param(cfg_.passing, "passing_separation", 0.45, ParameterType::Static);
+      param(cfg_.veto, "model_veto", true, ParameterType::Static);
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
-      RCLCPP_INFO(logger_, "V3 Full52 predictive critic, 3.5 s, separation %.2f m", cfg_.radius);
+      RCLCPP_INFO(logger_, "V3 predictive critic, 3.5 s, separation %.2f m", cfg_.radius);
     }
     if (!(weight_ >= 0 && std::isfinite(weight_) && max_age_ > 0 && max_age_ < 1.2 &&
       cfg_.valid())) {
@@ -154,7 +155,7 @@ public:
     v3::Reference ref;
     std::vector<v3::Person> people;
     if (predictive_) {
-      people = v3::hypotheses(*g, age);
+      people = v3::hypotheses(*g, age, cfg_.veto);
       ref = reference(data, people, rclcpp::Time(g->header.stamp).seconds());
     }
     float low = std::numeric_limits<float>::infinity(), high = 0.f;

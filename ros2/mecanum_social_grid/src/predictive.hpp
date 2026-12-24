@@ -27,6 +27,7 @@ using Curve = std::array<Point, steps + 1>;
 struct Config
 {
   double cruise = 0.48, lateral = 0., radius = 0.65, decel = 0.30, passing = 0.45;
+  bool veto = true;  // ablation E3, see hypotheses()
   bool valid() const
   {
     return cruise > 0 && cruise <= 2 && lateral >= 0 && lateral <= 1 &&
@@ -42,9 +43,31 @@ struct Person
   int last;
   Curve xy{};
   bool standing = false;
+  // Straight line only: beyond sample doubt_from it counts where the model's continuation is near too.
+  int doubt_from = steps + 1;
+  Curve model{};
 };
 
-inline std::vector<Person> hypotheses(const Grid & g, double age)
+inline double segment_squared(Point a, Point b)
+{
+  const Point d = b-a;
+  const double dd = d.squared();
+  return (dd > 1.e-14 ? a+d*std::clamp(-a.dot(d)/dd, 0., 1.) : a).squared();
+}
+
+// The model overrules sample i of the straight line, for a robot moving between two points.
+// Its continuation gets less certain with time, so the clearance it must show grows by 0.3 m/s.
+inline bool overruled(const Person & p, int i, Point robot0, Point robot1, double radius)
+{
+  if (i <= p.doubt_from) {return false;}
+  const double clearance = radius + 0.3*(i-p.doubt_from)*dt;
+  return segment_squared(p.model[i-1]-robot0, p.model[i]-robot1) > clearance*clearance;
+}
+
+// Two hypotheses per person: the model up to 1.2 s and a straight line up to 3.5 s. With veto,
+// a model that clearly shows a walking person turning limits the straight line beyond 1.2 s.
+// It never adds a conflict. A still, slow or missing model output changes nothing.
+inline std::vector<Person> hypotheses(const Grid & g, double age, bool veto = false)
 {
   std::vector<Person> people;
   if (g.step_ns != 100000000u || !(age >= 0. && age <= 0.6)) {return people;}
@@ -68,6 +91,13 @@ inline std::vector<Person> hypotheses(const Grid & g, double age)
       }
     }
     cv.standing = nn.standing = v.squared() < 0.15*0.15;
+    const Point end{f.x[12], f.y[12]}, w = (end - Point{f.x[8], f.y[8]})*(1./(4*dt));
+    if (veto && !cv.standing && w.squared() >= 0.25*v.squared()) {
+      for (int k = 0; k <= steps; ++k) {
+        cv.model[k] = k <= nn.last ? nn.xy[k] : end + w*(age + k*dt - 12*dt);
+      }
+      if ((cv.model[steps]-cv.xy[steps]).squared() > 0.65*0.65) {cv.doubt_from = nn.last;}
+    }
     people.push_back(cv);
     people.push_back(nn);
   }
@@ -95,7 +125,7 @@ inline Conflict closest(const Curve & robot, const Person & p, double radius)
   for (int i = 1; i <= p.last; ++i) {
     const Point b = p.xy[i] - robot[i], d = b-a;
     const double dd = d.squared();
-    if (dd > 1.e-14) {
+    if (dd > 1.e-14 && !overruled(p, i, robot[i-1], robot[i], radius)) {
       const double u = std::clamp(-a.dot(d)/dd, 0., 1.);
       const double dist = (a+d*u).squared();
       if (dist < best) {
@@ -321,6 +351,7 @@ double penalty(
   for (const auto & p : people) {
     const double radius = ref.squeeze && p.standing ? cfg.passing : cfg.radius;
     for (int i = 1; i <= p.last; ++i) {
+      if (overruled(p, i, rollout[i], rollout[i], radius)) {continue;}
       const double d2 = (rollout[i]-p.xy[i]).squared();
       const double confidence = p.neural ? 1. : 1.-0.4*i/steps;
       peak = std::max(peak, confidence*(1.-d2/(radius*radius)));

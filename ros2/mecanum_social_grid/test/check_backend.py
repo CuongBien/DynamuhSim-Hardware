@@ -1,5 +1,6 @@
 """Backend selection must never silently send requested GPU inference to CPU."""
 
+import ctypes as ct
 import os
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ import numpy as np
 
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
-from stgcnn_core import Predictor
+from stgcnn_core import PROFILES, Predictor
 
 
 class BackendTests(unittest.TestCase):
@@ -57,7 +58,219 @@ class BackendTests(unittest.TestCase):
                 predict(np.zeros((1, 8, 2)))
 
 
+    def test_tutr_gpu_failure_is_fatal_without_cpu_fallback(self):
+        from tutr_core import Tutr
+        module, ort = MagicMock(), MagicMock()
+        with patch.dict(os.environ, {}, clear=True), patch.dict(sys.modules, {"tensorrt_backend": module, "onnxruntime": ort}):
+            self.assertEqual(Tutr(PKG / "model/tutr.onnx").backend, "tensorrt")
+            module.TensorRTEngine.side_effect = RuntimeError("GPU unavailable")
+            with self.assertRaisesRegex(RuntimeError, "GPU unavailable"):
+                Tutr(PKG / "model/tutr.onnx")
+        ort.InferenceSession.assert_not_called()
+
+    def test_tutr_gpu_error_during_a_frame_is_not_hidden(self):
+        from tutr_core import Tutr
+        module, ort = MagicMock(), MagicMock()
+        with patch.dict(sys.modules, {"tensorrt_backend": module, "onnxruntime": ort}):
+            predict = Tutr(PKG / "model/tutr.onnx", backend="tensorrt")
+            predict.net.side_effect = RuntimeError("CUDA error")
+            with self.assertRaisesRegex(RuntimeError, "CUDA error"):
+                predict(np.zeros((1, 8, 2)))
+        ort.InferenceSession.assert_not_called()
+
+    def test_a_loader_refuses_the_weights_of_another_architecture(self):
+        from tutr_core import Tutr
+        for cls, name in ((Tutr, "stgcnn.onnx"), (Predictor, "tutr.onnx")):
+            with self.assertRaisesRegex(ValueError, "architecture"):
+                cls(PKG / "model" / name, backend="cpu")
+
+
+class FakeGpu:
+    """CUDA and TensorRT calls of TensorRTEngine on host memory, with ONNX Runtime doing the arithmetic.
+
+    As on a GPU, work submitted during a graph capture is recorded and does not run until the graph is launched.
+    """
+
+    device = "fake"
+
+    def __init__(self, inputs, outputs):
+        self.lib, self.inputs, self.outputs = self, inputs, outputs
+        self.memory, self.recording, self.graphs, self.contexts = {}, None, {}, 0
+
+    def check(self, code):
+        if code:
+            raise RuntimeError(f"CUDA error {code}")
+
+    def allocate(self, pointer, size, *_):
+        block = ct.create_string_buffer(size)
+        self.memory[ct.addressof(block)] = block
+        pointer._obj.value = ct.addressof(block)
+        return 0
+
+    cudaMalloc = cudaHostAlloc = allocate
+
+    def submit(self, work):
+        work() if self.recording is None else self.recording.append(work)
+        return 0
+
+    def cudaMemcpyAsync(self, target, source, size, *_):
+        return self.submit(lambda to=target.value, start=source.value: ct.memmove(to, start, size))
+
+    def cudaStreamBeginCapture(self, *_):
+        self.recording = []
+        return 0
+
+    def cudaStreamEndCapture(self, _, graph):
+        graph._obj.value = len(self.graphs) + 1
+        self.graphs[graph._obj.value], self.recording = self.recording, None
+        return 0
+
+    def cudaGraphInstantiateWithFlags(self, executable, graph, _):
+        executable._obj.value = graph.value
+        return 0
+
+    def cudaGraphLaunch(self, executable, _):
+        for work in self.graphs[executable.value]:
+            work()
+        return 0
+
+    def cudaFree(self, pointer):
+        del self.memory[pointer.value]
+        return 0
+
+    cudaFreeHost = cudaFree
+
+    def __getattr__(self, name):
+        if name.startswith("cuda"):
+            return lambda *_: 0  # streams, events and destruction
+        raise AttributeError(name)
+
+    # TensorRT: module, Runtime and engine.
+    __version__, float32 = "10.16", "float32"
+
+    def Logger(self, _):
+        return None
+
+    Logger.WARNING = 0
+
+    def Runtime(self, _):
+        return self
+
+    def deserialize_cuda_engine(self, data):
+        import onnxruntime as ort
+        self.net = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
+        self.names = [*self.inputs, *self.outputs]
+        self.num_io_tensors = len(self.names)
+        return self
+
+    def get_tensor_name(self, i):
+        return self.names[i]
+
+    def get_tensor_dtype(self, _):
+        return self.float32
+
+    def create_execution_context(self):
+        self.contexts += 1
+        return FakeContext(self)
+
+
+class FakeContext:
+    def __init__(self, gpu):
+        self.gpu, self.address, self.shape = gpu, {}, {}
+
+    def set_tensor_address(self, name, address):
+        self.address[name] = address
+        return True
+
+    def set_input_shape(self, name, shape):
+        self.shape[name] = shape
+        return True
+
+    def view(self, name, shape):
+        return np.ctypeslib.as_array(ct.cast(self.address[name], ct.POINTER(ct.c_float)), shape=shape)
+
+    def run(self):
+        return self.gpu.net.run(self.gpu.outputs, {k: self.view(k, s).copy() for k, s in self.shape.items()})
+
+    def get_tensor_shape(self, name):
+        return self.run()[self.gpu.outputs.index(name)].shape
+
+    def execute_async_v3(self, _):
+        def work():
+            for name, value in zip(self.gpu.outputs, self.run()):
+                self.view(name, value.shape)[...] = value
+        self.gpu.submit(work)
+        return True
+
+
+class EngineCallTests(unittest.TestCase):
+    """Buffers, shapes and graph replay of TensorRTEngine. Real kernels and FP16 need check_gpu.py on the Jetson."""
+
+    def test_every_model_reads_and_writes_its_own_tensors(self):
+        import tensorrt_backend as backend
+        from ros_predictor import MODELS
+        from tutr_core import HALF_TOLERANCE
+
+        rng = np.random.default_rng(3)
+        for name, variable, inputs, outputs, limit in (
+                ("full52", "DYNAMUHSIM_SOCIAL_ENGINE", ["v", "a"], ["params"], 1e-5),
+                ("eth", "DYNAMUHSIM_SOCIAL_ETH_ENGINE", ["v", "a"], ["params"], 1e-5),
+                ("tutr", "DYNAMUHSIM_SOCIAL_TUTR_ENGINE", ["ped", "neighbours", "mask"], ["paths", "logits"], HALF_TOLERANCE[0])):
+            path = PKG / "model" / PROFILES[name].filename
+            load, gpu = MODELS[PROFILES[name].model], FakeGpu(inputs, outputs)
+            with tempfile.TemporaryDirectory() as tmp:
+                engine = Path(tmp) / "test.engine"
+                engine.write_bytes(backend.network(path)[1])
+                with patch.object(backend, "CudaRuntime", return_value=gpu), \
+                        patch.object(backend, "load_tensorrt", return_value=gpu), patch.dict(os.environ, {variable: str(engine)}):
+                    fast = load(path, backend="tensorrt")
+            reference = load(path, backend="cpu")
+            self.assertEqual((gpu.contexts, len(gpu.graphs)), (12, 12))
+            for n in (1, 12, 4, 2, 12):
+                history = (rng.normal(0, .035, (n, 8, 2)).cumsum(1) + rng.uniform(-2, 2, (n, 1, 2))).astype(np.float32)
+                if name == "tutr":
+                    for a, b, bound in zip(fast.candidates(history), reference.candidates(history), HALF_TOLERANCE):
+                        np.testing.assert_allclose(a, b, rtol=0, atol=bound)
+                else:
+                    np.testing.assert_allclose(fast(history), reference(history), rtol=0, atol=limit)
+            with self.assertRaisesRegex(ValueError, "1..12"):
+                fast(np.zeros((13, 8, 2), np.float32))
+            fast.close()
+            self.assertEqual(gpu.memory, {}, "every buffer is freed")
+
+
 class EngineCacheTests(unittest.TestCase):
+    def test_tutr_builds_a_half_precision_engine_for_one_to_twelve_people(self):
+        import tensorrt_backend as backend
+        for version, flags in (("10.13", 1 << 3), ("11.5", 0)):
+            trt = MagicMock(__version__=version)
+            trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED = 3
+            builder = trt.Builder.return_value
+            builder.create_network.return_value.num_outputs = 0
+            builder.build_serialized_network.return_value = b"plan"
+            with tempfile.TemporaryDirectory() as tmp, patch.object(backend, "CudaRuntime"), \
+                    patch.object(backend, "load_tensorrt", return_value=trt):
+                backend.build_engine(PKG / "model/tutr.onnx", Path(tmp) / "tutr.engine")
+                self.assertEqual((Path(tmp) / "tutr.engine").read_bytes(), b"plan")
+            builder.create_network.assert_called_once_with(flags)
+            shapes = {c.args[0]: c.args[1:] for c in builder.create_optimization_profile.return_value.set_shape.call_args_list}
+            self.assertEqual(shapes, {"ped": ((1, 8, 2), (4, 8, 2), (12, 8, 2)),
+                                      "neighbours": ((1, 8, 8, 2), (4, 8, 8, 2), (12, 8, 8, 2)),
+                                      "mask": ((1, 8, 8), (4, 8, 8), (12, 8, 8))})
+
+    def test_tutr_engine_has_its_own_cache_and_override(self):
+        from tensorrt_backend import engine_path
+        trt, cuda = MagicMock(__version__="10.0"), MagicMock(device="sm87")
+        full, tutr = PKG / "model/stgcnn.onnx", PKG / "model/tutr.onnx"
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": "/c", "DYNAMUHSIM_SOCIAL_ENGINE": "/tmp/full.engine"}, clear=True):
+            path = engine_path(tutr, trt, cuda)
+            self.assertEqual(path.parent, Path("/c/dynamuhsim/tutr"))
+            self.assertTrue(path.name.endswith("-trt10.0-sm87-fp16-v1.engine"), path.name)
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": "/c", "DYNAMUHSIM_SOCIAL_TUTR_ENGINE": "/tmp/tutr.engine"}, clear=True):
+            self.assertEqual(engine_path(tutr, trt, cuda), Path("/tmp/tutr.engine"))
+            # Engines already built for Full52 stay valid.
+            self.assertEqual(engine_path(full, trt, cuda), Path("/c/dynamuhsim/stgcnn/365263639e4182da-trt10.0-sm87-fp32-v1.engine"))
+
     def test_profiles_use_different_weights_and_engine_overrides(self):
         from tensorrt_backend import engine_path
         full = PKG / "model/stgcnn.onnx"

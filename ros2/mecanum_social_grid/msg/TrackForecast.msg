@@ -1,4 +1,4 @@
-# Full52 observations and effective (including held) network path in odom.
+# Effective path in odom: Full52, held in place, or constant velocity for a new fused person.
 # Index 0 is the observation, indices 1..12 are spaced by 100 ms.
 uint64 id
 float32[13] x

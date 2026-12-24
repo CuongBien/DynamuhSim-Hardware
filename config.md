@@ -156,7 +156,7 @@ File: `include/microros/config.h`, `include/config/settings.h`, `include/config/
 - Launch lái robot mới, kể cả launch thử nghiệm, phải có đủ thoát kẹt và AI tránh người. Dùng lại `dynamuhsim_control/social_launch.py` và `motion_config.py`.
 - Giới hạn lùi `min_velocity[0]` của `velocity_smoother` phải âm. Đặt bằng 0 thì bước lùi thoát kẹt bị chặn.
 - Giới hạn ngang phải khớp giữa MPPI `vy_max` và `velocity_smoother`. Smoother bằng 0 thì robot không bao giờ đi ngang.
-- V3 (`predictive`) chỉ chạy với `mppi` và `full52`. `eth` phải dùng `social_planning:=grid`.
+- V3 (`predictive`) chỉ chạy với `mppi` và model bước 100 ms (`full52`, `cv8`, `tutr`, `imm`). `eth` phải dùng `social_planning:=grid`.
 
 ## 5. Nav2 và MPPI
 

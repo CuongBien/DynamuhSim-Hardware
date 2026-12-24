@@ -17,6 +17,7 @@ int main(int argc, char ** argv)
   std::ifstream input(argv[1], std::ios::binary | std::ios::ate);
   if (!input || input.tellg() <= 0) {return 3;}
   const bool moving = argc > 2 && std::string(argv[2]) == "moving";
+  std::ifstream person(std::string(argv[1]) + ".xy");  // true position at each control step
   constexpr int frames = 111;
   rclcpp::SerializedMessage buffer(input.tellg() / (moving ? frames : 1));
   auto & bytes = buffer.get_rcl_serialized_message();
@@ -71,7 +72,7 @@ int main(int argc, char ** argv)
     blank.forecasts.clear();
     std::fill(blank.data.begin(), blank.data.end(), 0);
     double base = 0., response = 0.;
-    double yaw = 0., min_distance = 100., first_slow = -1., lowest_speed = 1.;
+    double yaw = 0., min_distance = 100., first_slow = -1., lowest_speed = 1., last_slow = -1.;
     auto tick = std::chrono::steady_clock::now();
     for (int i = 0; i < 24 + (moving ? frames : 18); ++i) {
       if (moving) {
@@ -95,8 +96,11 @@ int main(int argc, char ** argv)
       if (moving && frame >= 0) {
         auto & p = pose.pose.position;
         const double t = frame*.05;
-        min_distance = std::min(min_distance, std::hypot(1.2-p.x, -1.5+.5*(t+.15)-p.y));
+        double x, y;
+        if (!(person >> x >> y)) {return 7;}
+        min_distance = std::min(min_distance, std::hypot(x-p.x, y-p.y));
         if (speed.linear.x < .35 && first_slow < 0) {first_slow = t;}
+        if (speed.linear.x < .35) {last_slow = t;}
         lowest_speed = std::min(lowest_speed, speed.linear.x);
         p.x += .05*(speed.linear.x*std::cos(yaw)-speed.linear.y*std::sin(yaw));
         p.y += .05*(speed.linear.x*std::sin(yaw)+speed.linear.y*std::cos(yaw));
@@ -109,10 +113,12 @@ int main(int argc, char ** argv)
       }
     }
     std::cout << "RESULT " << base << " " << response << " " << last.action << " "
-              << last.ttc_s << " " << last.tcpa_s << " " << last.dcpa_m << std::endl;
+              << last.ttc_s << " " << last.tcpa_s << " " << last.dcpa_m << " "
+              << last.hypothesis << std::endl;
     if (moving) {
       std::cout << "MOVING " << first_slow << " " << min_distance << " "
-                << lowest_speed << " " << speed.linear.x << std::endl;
+                << lowest_speed << " " << speed.linear.x << " "
+                << last_slow << " " << pose.pose.position.x << std::endl;
     }
     map->cleanup();
   }

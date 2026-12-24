@@ -50,9 +50,10 @@ def markers(header, state, radius):
         source = "Depth geometry | unclassified objects\n"
     step_s = state.get("step_ns", STEP_NS) / 1e9
     profile = state.get("social_profile", "full52")
+    model = {"cv": "Constant velocity", "tutr": "TUTR", "imm": "Kalman CV+CT"}.get(state.get("model"), "Social-STGCNN")
     caption = (
         f"{source}"
-        f"Social-STGCNN {profile} | {'TensorRT GPU' if state.get('backend') == 'tensorrt' else 'CPU reference'} | {route}\n"
+        f"{model} {profile} | {'TensorRT GPU' if state.get('backend') == 'tensorrt' else 'CPU reference'} | {route}\n"
         f"{health} | AI moving: {moving} | held: {len(state['tracks']) - moving} | warming: {state.get('warming', 0)}\n"
         f"8 observations / {7 * step_s:.1f} s -> 12 future points / {12 * step_s:.1f} s\n"
         f"{timing}\n"
@@ -70,7 +71,7 @@ def markers(header, state, radius):
                 label += (f" | #{d['track_id']} {d['hypothesis']} | TTC {d['ttc_s']:.2f} s"
                           f" | TCPA {d['tcpa_s']:.2f} s | DCPA {d['dcpa_m']:.2f} m")
         text(0, "behavior", [base[0], base[1] + 1.9], 0.4, label, CURRENT)
-        positions = {int(row["id"]): row["xy"] for row in state["tracks"]}
+        positions = {int(row["id"]): row["xy"] for row in [*state["tracks"], *state.get("warming_tracks", [])]}
         for motion in state["motion"]:
             xy = positions[motion["id"]]
             line = create(motion["id"], "recent_velocity", Marker.LINE_STRIP,
@@ -82,7 +83,12 @@ def markers(header, state, radius):
         key, xy = row["id"], row["xy"]
         dot = create(key, "warming", Marker.SPHERE, 0.12, (1.0, 0.85, 0.1, 1.0))
         dot.pose.position = point(xy, 0.12)
-        text(key, "warming_id", xy, 0.38, f"#{key} collecting {7 * step_s:.1f} s history", (1.0, 0.85, 0.1, 1.0))
+        by_velocity = row.get("forecast_source") == "velocity"
+        text(key, "warming_id", xy, 0.38, f"#{key} collecting {7 * step_s:.1f} s history"
+             + (" | velocity forecast" if by_velocity else ""), (1.0, 0.85, 0.1, 1.0))
+        if by_velocity:
+            line = create(key, "warming_forecast", Marker.LINE_STRIP, 0.045, (1.0, 0.85, 0.1, 1.0))
+            line.points = [point(p, 0.12) for p in [xy, *row["path"]]]
 
     for row in state["tracks"]:
         key = row["id"]

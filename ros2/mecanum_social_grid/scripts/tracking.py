@@ -1,6 +1,7 @@
-"""Constant-velocity Kalman filter for association and short coasting. Stored samples are observations only."""
+"""Observed histories: association with a constant-velocity Kalman filter, or the fusion's own identities."""
 
 from collections import deque
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -9,22 +10,45 @@ from stgcnn_core import MAX_TRACKS, STEP_NS
 
 # Association uses camera timestamps, independent of the network's history stride.
 MAX_GAP_NS = 500_000_000
+# The fusion publishes stamps through double seconds, so one measurement returns up to a microsecond off.
+SAME_NS = 10_000
+# Slower people are treated as standing, faster ones as a bad match.
+MIN_SPEED, MAX_SPEED = 0.12, 3.0
+
+
+# RGB-D noise model and gates of the fusion: camera_* in dynamuhsim_perception/config/dynamic_perception.yaml.
+CAMERA = {"lateral_std_base_m": 0.03, "lateral_std_per_m": 0.015, "depth_std_base_m": 0.03,
+          "depth_std_quad_coeff": 0.012, "min_depth_m": 0.25, "max_depth_m": 8.0,
+          "chi2_gate": 18.42, "max_assoc_dist_m": 0.85}
+
+
+def camera_noise(offset):
+    """XY covariance in odom of an RGB-D person at this offset from the robot. Depth error follows the ray."""
+    distance = np.linalg.norm(offset)
+    depth = np.clip(distance, CAMERA["min_depth_m"], CAMERA["max_depth_m"])
+    along = CAMERA["depth_std_base_m"] + CAMERA["depth_std_quad_coeff"] * depth**2
+    across = CAMERA["lateral_std_base_m"] + CAMERA["lateral_std_per_m"] * depth
+    ray = offset / distance if distance > 1e-6 else np.array([1.0, 0.0])
+    return across**2 * np.eye(2) + (along**2 - across**2) * np.outer(ray, ray)
 
 
 def assign(a, b, gate):
-    """Maximum cardinality within gate, then minimum sum of XY distances."""
+    """Maximum cardinality within gate (one value or one per pair), then minimum sum of XY distances."""
     if not len(a) or not len(b):
         return []
     distances = cdist(a, b)
-    cost = np.where(distances <= gate, distances, gate * (min(distances.shape) + 1))
+    gate = np.broadcast_to(gate, distances.shape)
+    cost = np.where(distances <= gate, distances, gate.max() * (min(distances.shape) + 1))
     i, j = linear_sum_assignment(cost)
-    return [(int(u), int(v)) for u, v in zip(i, j) if distances[u, v] <= gate]
+    return [(int(u), int(v)) for u, v in zip(i, j) if distances[u, v] <= gate[u, v]]
 
 
 class Track:
-    def __init__(self, t, xy):
+    def __init__(self, t, xy, r=None):
         self.state = np.r_[xy, 0.0, 0.0]
         self.cov = np.diag([0.05**2, 0.05**2, 1.0, 1.0])
+        if r is not None:
+            self.cov[:2, :2] = r
         self.samples = deque([(t, xy)], maxlen=100)
 
     def advance(self, t):
@@ -34,9 +58,10 @@ class Track:
         g = np.vstack([np.eye(2) * dt**2 / 2, np.eye(2) * dt])
         return f @ self.state, f @ self.cov @ f.T + 2.0**2 * g @ g.T
 
-    def update(self, t, xy):
+    def update(self, t, xy, r=None):
         x, p = self.advance(t)
-        r = np.eye(2) * 0.05**2
+        if r is None:
+            r = np.eye(2) * 0.05**2
         k = np.linalg.solve(p[:2, :2] + r, p[:2, :]).T
         self.state = x + k @ (xy - x[:2])
         a = np.eye(4)
@@ -72,12 +97,22 @@ def resample(samples, t, step_ns=STEP_NS):
 
 
 class Tracker:
-    def __init__(self, step_ns=STEP_NS):
+    """noise(offset from the robot) gives the XY covariance of a detection. None keeps 5 cm at any range.
+
+    After each step, measurements lists that frame's accepted detections as (ID, ns, xy, covariance or None),
+    never a predicted position, and known holds every ID still kept.
+    """
+
+    filtered = False  # the detections did not go through another filter
+
+    def __init__(self, step_ns=STEP_NS, noise=None):
         self.step_ns = step_ns
+        self.noise = noise
         self.tracks = {}
         self.time = None
         self.counter = 0
         self.coasting = 0
+        self.measurements, self.known = [], set()
 
     def step(self, t, center, xy):
         """Match observations at the current image stamp (integer ns).
@@ -101,17 +136,29 @@ class Tracker:
         }
         ids = list(self.tracks)
         estimates = [v.advance(t)[0][:2] for v in self.tracks.values()]
-        used = set()
-        for i, j in assign(estimates, xy, 0.36):
+        gate, slack = 0.36, np.full(len(xy), 0.09)
+        noise = [None] * len(xy)
+        if self.noise is not None and len(xy):
+            noise = [self.noise(p - center) for p in xy]
+            # Both the prediction and the detection carry this noise. Range alone widens the gate: a new track
+            # with unknown velocity must not reach for the person beside it. Chi-square and cap of the fusion.
+            deviation = np.sqrt(2 * np.linalg.eigvalsh(np.array(noise))[:, -1])
+            gate = np.clip(np.sqrt(CAMERA["chi2_gate"]) * deviation, 0.36, CAMERA["max_assoc_dist_m"])
+            slack = np.maximum(slack, 3 * deviation)
+        used, accepted = set(), []
+        for i, j in assign(estimates, xy, gate):
             track = self.tracks[ids[i]]
             pt, prev = track.samples[-1]
-            if np.linalg.norm(xy[j] - prev) <= 0.09 + 3.0 * (t - pt) * 1e-9:
-                track.update(t, xy[j])
+            if np.linalg.norm(xy[j] - prev) <= slack[j] + 3.0 * (t - pt) * 1e-9:
+                track.update(t, xy[j], noise[j])
+                accepted.append((ids[i], t, xy[j], noise[j]))
                 used.add(j)
         for j, p in enumerate(xy):
             if j not in used:
                 self.counter += 1
-                self.tracks[str(self.counter)] = Track(t, p)
+                self.tracks[str(self.counter)] = Track(t, p, noise[j])
+                accepted.append((str(self.counter), t, p, noise[j]))
+        self.measurements, self.known = accepted, set(self.tracks)
         histories, warm = {}, {}
         for k, v in self.tracks.items():
             h = v.history(t, self.step_ns)
@@ -126,6 +173,90 @@ class Tracker:
         missed = missed[:MAX_TRACKS - len(histories) - len(warm)]
         self.coasting = len(missed)
         histories.update(missed)
+        return histories, warm
+
+
+@dataclass(frozen=True)
+class FusedPerson:
+    """One person as published by the fusion: position and velocity predicted to the message stamp."""
+
+    id: int
+    xy: tuple
+    velocity: tuple
+    covariance: tuple  # row-major 4x4 of [x, y, vx, vy]
+    tracking_state: int
+    lidar_stamp: int | None  # ns of the last real measurement, None if this sensor never saw them
+    camera_stamp: int | None
+
+    @property
+    def measured(self):
+        return max((s for s in (self.lidar_stamp, self.camera_stamp) if s is not None), default=None)
+
+    def velocity_std(self):
+        """Standard deviation in m/s along the least certain direction. inf when the fusion gave none."""
+        a, b, c, d = (self.covariance[i] for i in (10, 11, 14, 15))
+        if not np.isfinite([a, b, c, d]).all() or a <= 0 or d <= 0:
+            return np.inf
+        return float(np.sqrt((a + d) / 2 + np.hypot((a - d) / 2, (b + c) / 2)))
+
+    def start_velocity(self, max_std):
+        """Velocity to forecast with before a full history exists, or None if it is not reliable."""
+        std, speed = self.velocity_std(), np.hypot(*self.velocity)
+        if not (std <= max_std and speed <= MAX_SPEED):  # also rejects NaN
+            return None
+        # A speed within its own deviation is what a standing person looks like.
+        return np.zeros(2) if speed < max(MIN_SPEED, std) else np.array(self.velocity, dtype=float)
+
+
+class FusedHistories:
+    """Histories under the fusion's IDs. The fusion alone associates and predicts people.
+
+    A person exists here only while the fusion reports them, for at most MAX_GAP_NS after their
+    last LiDAR or camera measurement. Samples are stored at measurement time, never from a prediction.
+    measurements and known are those of Tracker, for the samples stored in the last step.
+    """
+
+    coasting = 0  # nothing is extrapolated here
+    filtered = True  # positions and covariances come out of the fusion's EKF
+
+    def __init__(self, step_ns=STEP_NS):
+        self.step_ns = step_ns
+        self.samples = {}
+        self.time = None
+        self.measurements, self.known = [], set()
+
+    def step(self, t, center, people):
+        if t <= 0 or not np.isfinite(center).all() or (self.time is not None and t <= self.time):
+            raise ValueError("Bad detection or time reversal")
+        self.time = t
+        present, accepted = {}, []
+        for person in people:
+            stamp = person.measured
+            if stamp is None or t - stamp > MAX_GAP_NS + SAME_NS:
+                continue
+            key, xy = str(person.id), np.asarray(person.xy, dtype=float)
+            stamp = t if t - stamp < SAME_NS else stamp
+            rows = self.samples.setdefault(key, deque(maxlen=100))
+            if rows and stamp - rows[-1][0] > MAX_GAP_NS:
+                rows.clear()  # do not interpolate across a long absence
+            if not rows or stamp > rows[-1][0] + SAME_NS:
+                # The fusion moved the estimate at constant velocity since the measurement. Undo that.
+                velocity = np.asarray(person.velocity, dtype=float)
+                back = velocity * (t - stamp) * 1e-9 if np.isfinite(velocity).all() else 0.0
+                rows.append((stamp, xy - back))
+                accepted.append((key, stamp, xy - back, np.reshape(person.covariance, (4, 4))[:2, :2]))
+            present[key] = xy
+        self.samples = {k: v for k, v in self.samples.items() if t - v[-1][0] <= MAX_GAP_NS + SAME_NS}
+        self.measurements, self.known = accepted, set(self.samples)
+        histories, warm = {}, {}
+        for key in sorted(present, key=lambda k: np.linalg.norm(present[k] - center))[:MAX_TRACKS]:
+            rows, xy = self.samples[key], present[key]
+            # End at the position reported for t. It is not a sample unless it was measured at t.
+            h = resample(rows if rows[-1][0] == t else [*rows, (t, xy)], t, self.step_ns)
+            if h is None:
+                warm[key] = xy
+            else:
+                histories[key] = h
         return histories, warm
 
 

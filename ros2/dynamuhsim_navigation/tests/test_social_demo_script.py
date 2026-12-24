@@ -168,6 +168,16 @@ def test_navigation_uses_predictive_planning_by_default(tmp_path):
         assert f"social_planning:={planning}" in command(invoke(*args, f"map:={path}"))
 
 
+@pytest.mark.parametrize("profile", ["cv8", "tutr", "imm"])
+def test_other_100_ms_models_drive_v3_like_full52(tmp_path, profile):
+    path = tmp_path / "test.yaml"
+    path.touch()
+    full = command(invoke("--navigate", f"map:={path}"))
+    other = command(invoke("--navigate", f"map:={path}", f"social_profile:={profile}"))
+    assert "social_planning:=predictive" in other
+    assert other == [s.replace("social_profile:=full52", f"social_profile:={profile}") for s in full]
+
+
 def test_predictive_requires_live_full52_mppi(tmp_path):
     path = tmp_path / "test.yaml"
     path.touch()

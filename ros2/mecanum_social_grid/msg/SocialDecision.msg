@@ -3,6 +3,7 @@ std_msgs/Header header
 builtin_interfaces/Time observation_stamp
 string action
 uint64 track_id
+# model (see social_profile in /social/tracks), velocity (straight line) or none.
 string hypothesis
 # Nominal route. -1 means no threshold crossing / no valid measurement.
 float32 ttc_s

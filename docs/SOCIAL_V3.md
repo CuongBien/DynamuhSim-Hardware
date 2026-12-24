@@ -1,6 +1,6 @@
-# V3 · Full52 và nhường đường sớm trong MPPI
+# V3 · Dự báo người và nhường đường sớm trong MPPI
 
-V3 dùng `social_mode:=mppi social_profile:=full52 social_planning:=predictive`.
+V3 dùng `social_mode:=mppi social_planning:=predictive` với `social_profile:=full52` (mặc định), `cv8`, `tutr` hoặc `imm`.
 Đây là mặc định của mọi launch điều hướng, với `social_weight:=8.0`. Thêm
 `social_planning:=grid` để dùng cách chấm cũ. ETH chỉ dùng được với `grid`. Launch từ chối kết hợp V3 với ETH, shadow hoặc off. Demo tổng hợp
 `--synthetic` chỉ chạy dự báo, nên không dùng để kiểm tra quyết định của MPPI.
@@ -51,9 +51,10 @@ web vì mặc định các lớp depth và traversability khác demo độc lậ
 
 1. [Tracker](../ros2/mecanum_social_grid/scripts/tracking.py) ước lượng vận tốc
    XY trong odom bằng hồi quy trên 0,7 s. Khi vận tốc hai đoạn lệch trên
-   0,30 m/s, dùng 0,4 s cuối. ID chưa đủ 8 mẫu chỉ tham gia lưới hiện tại.
-   Khi bộ nhận diện sót người đã đủ lịch sử, tracker ngoại suy vị trí tối đa 0,5 s
-   và giữ nguyên ID. Trường `coasting` trong `/social/tracks` đếm các ID này.
+   0,30 m/s, dùng 0,4 s cuối. Với `yolo_rgbd` và `depth`, ID chưa đủ 8 mẫu chỉ
+   tham gia lưới hiện tại, và khi bộ nhận diện sót người đã đủ lịch sử, tracker
+   ngoại suy vị trí tối đa 0,5 s, giữ nguyên ID. Trường `coasting` trong
+   `/social/tracks` đếm các ID này. Nguồn `fused` xử lý khác, xem mục dưới.
    [Node dự báo](../ros2/mecanum_social_grid/scripts/stgcnn_node.py) ghép
    vận tốc và đường Full52 đã xử lý đứng yên vào chính bản tin lưới.
 2. [Bộ lập kế hoạch](../ros2/mecanum_social_grid/src/predictive.hpp) bù tuổi
@@ -85,7 +86,74 @@ web vì mặc định các lớp depth và traversability khác demo độc lậ
    Các critic bám tuyến, kiểm tra vật cản, giới hạn truyền động và Collision
    Monitor vẫn hoạt động. Không thay đổi tuyến toàn cục hay phát lệnh motor riêng.
 
+## Nguồn fused và các cờ ablation
+
+Bộ hợp nhất là nơi duy nhất ghép ID và ngoại suy. Node dự báo dùng thẳng ID đó, chỉ
+lưu mẫu khi có mốc đo LiDAR hoặc camera mới, và đưa mẫu về đúng thời điểm đo. Người bị
+bỏ khỏi bản tin thì mất dự báo ngay. Người còn trong bản tin nhưng quá 0,5 s không có
+phép đo thật cũng bị bỏ. Nếu bộ hợp nhất đổi ID, lịch sử bắt đầu lại.
+
+Người chưa đủ 0,7 s lịch sử được dự báo bằng vận tốc của bộ hợp nhất, trên cả lưới
+lẫn `grid.forecasts`, khi độ lệch chuẩn vận tốc (hướng kém chắc chắn nhất) không quá
+`social_warm_start_std`. Mặc định 0,35 m/s: sau 1,2 s sai lệch 1σ là 0,42 m, còn nằm
+trong độ rộng 0,45 m của vùng chi phí. Tốc độ dưới 0,12 m/s hoặc nhỏ hơn chính độ
+lệch chuẩn được coi là đứng yên. Vận tốc không đạt thì giữ vị trí hiện tại trên lưới và
+không gửi vào `grid.forecasts`. Chỉ áp dụng cho model bước 100 ms (Full52, CV8, TUTR, IMM).
+
+| Cấu hình | `social_fused_ids` | `social_warm_start` | Hành vi |
+|---|---|---|---|
+| E0 | `false` | bất kỳ | Như commit 1678a65 |
+| E1 | `true` | `false` | ID và mốc đo của bộ hợp nhất |
+| E2, mặc định | `true` | `true` | E1 và dự báo sớm bằng vận tốc |
+
+Trong `/social/tracks`, `forecast_source` là `model`, `velocity` hoặc `hold`,
+`measurement_age_ms` là tuổi phép đo thật theo ID, `fused_ids` và `warm_start` cho biết
+cấu hình đang chạy. `/social/decision` có thể ghi `model` cho người đang dự báo
+bằng vận tốc, vì bản tin lưới không mang nguồn dự báo.
+
+## Khi model và đường thẳng mâu thuẫn (E3)
+
+Mỗi người có hai giả thuyết: đường của model đến 1,2 s và đường thẳng đến 3,5 s. Với
+`social_model_veto:=true` (mặc định), sau 1,2 s đường thẳng chỉ được tính là xung đột khi
+đường model kéo dài theo vận tốc cuối cũng nằm gần robot. Biên cho phép bắt đầu bằng
+khoảng cách ưu tiên và rộng thêm 0,3 m mỗi giây, vì phần kéo dài kém chắc chắn dần.
+Cơ chế này chỉ bớt xung đột, không thêm. Đường thẳng giữ nguyên tác dụng khi
+
+- xung đột nằm trong 1,2 s đầu,
+- người đứng yên, hoặc model cho tốc độ dưới một nửa tốc độ đo được,
+- hai đường cách nhau không quá 0,65 m sau 3,5 s, gồm cả người mới dự báo bằng vận tốc.
+
+`social_model_veto:=false` là cách tính cũ. Lợi ích phụ thuộc model có đoán được cú rẽ
+trước khi nhìn thấy nó hay không. Trong mô phỏng, Full52 hiếm khi làm được.
+
+## Nhiễu theo khoảng cách của nguồn yolo_rgbd
+
+Tracker dùng cùng mô hình nhiễu với bộ hợp nhất (`camera_*` trong
+[dynamic_perception.yaml](../ros2/dynamuhsim_perception/config/dynamic_perception.yaml)).
+Nhiễu đo, ngưỡng ghép ID (0,36 đến 0,85 m) và bước nhảy cho phép tăng theo khoảng cách từ
+robot. Giá trị nằm trong `CAMERA` của `tracking.py`. `check_forecast.py` báo lỗi nếu lệch
+với file YAML. Nguồn `depth` và E0 giữ ngưỡng cố định.
+
+## Giao diện model và CV8
+
+Mọi model nhận N × 8 × 2 vị trí và trả N × 12 × 2 vị trí trong odom (`Model` trong
+[stgcnn_core.py](../ros2/mecanum_social_grid/scripts/stgcnn_core.py)). V3 chấp nhận
+model có 8 điểm quan sát, 12 điểm dự báo và bước 100 ms, không xét tên. ETH có bước
+400 ms nên chỉ dùng với `grid`. `cv8` là mốc sàn: đường thẳng bình phương tối thiểu qua
+8 điểm, chạy CPU, không cần ONNX hay TensorRT. `tutr` xem
+[mục TUTR](E09_DEPTH_STGCNN.md#tutr), `imm` xem [mục IMM](E09_DEPTH_STGCNN.md#imm). IMM có trạng thái
+theo ID: node gọi `observe()` sau mỗi khung của tracker và `people()` để dự báo. Khi thêm model, khai báo profile trong
+`stgcnn_core.py`, lớp nạp trong `MODELS` của `ros_predictor.py`, `PROFILES` của `social_launch.py`, `choices` của hai launch social và
+hai script khởi động.
+
 ## Đọc kết quả
+
+Đo nhanh trên robot đứng yên bằng lệnh sau. Ý nghĩa các trường và ngưỡng nằm trong
+[hướng dẫn E09](E09_DEPTH_STGCNN.md).
+
+```bash
+ros2 run mecanum_social_grid social_check.py --source fused --mode mppi --seconds 30
+```
 
 | Trường trên /social/decision | Ý nghĩa |
 |---|---|
@@ -94,7 +162,7 @@ web vì mặc định các lớp depth và traversability khác demo độc lậ
 | LEFT, RIGHT | Ưu tiên né theo bên trái hoặc phải của tuyến |
 | GRID | Có lưới nhưng chưa có giả thuyết hợp lệ |
 | BASE | Thiếu lưới hợp lệ, sai thời gian hoặc cũ quá 600 ms. Chỉ còn các critic nền |
-| hypothesis, track_id | full52 hoặc velocity và ID cần theo dõi |
+| hypothesis, track_id | `model` (tên ở `social_profile` của `/social/tracks`) hoặc `velocity` (đường thẳng), và ID cần theo dõi |
 | target_speed_mps, lateral_offset_m | Tham chiếu mềm, chỉ có ý nghĩa khi có kế hoạch |
 | weighted_spread | Chênh lệch chi phí social cao nhất và thấp nhất giữa các ứng viên |
 

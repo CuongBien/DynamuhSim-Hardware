@@ -35,6 +35,7 @@ if [[ "$backend" == tensorrt ]]; then
     # Build outside navigation startup: tactic selection must not compete with Nav2.
     "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn.onnx"
     "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn_eth.onnx"
+    "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/tutr.onnx"
     "$venv/bin/python" "$pkg/test/check_gpu.py"
 fi
 mkdir -p "$ws"
@@ -81,7 +82,11 @@ if [[ "$backend" == tensorrt ]]; then
     DYNAMUHSIM_TEST_BACKEND=tensorrt "$venv/bin/python" "$pkg/test/check_forecast.py"
 fi
 "$venv/bin/python" "$pkg/test/check_backend.py"
+"$venv/bin/python" "$pkg/test/check_imm.py"
 /usr/bin/python3 "$pkg/test/check_launch.py"
 ros2 run mecanum_social_grid social_stgcnn --self-test
 ros2 run mecanum_social_grid social_stgcnn --self-test eth
+ros2 run mecanum_social_grid social_stgcnn --self-test cv8
+ros2 run mecanum_social_grid social_stgcnn --self-test tutr
+ros2 run mecanum_social_grid social_stgcnn --self-test imm
 echo "Ready. Source $ws/install/setup.bash for standalone ROS commands."

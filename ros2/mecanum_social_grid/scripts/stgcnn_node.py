@@ -26,11 +26,12 @@ from stgcnn_core import (
     RADIUS,
     RESOLUTION,
     SIZE,
+    STEP_NS,
     preview_slice,
     forecast,
 )
 from tf2_ros import Buffer, TransformException, TransformListener
-from tracking import Tracker, recent_motion
+from tracking import FusedHistories, FusedPerson, Tracker, camera_noise, recent_motion
 from visualization_msgs.msg import MarkerArray
 
 
@@ -48,16 +49,37 @@ def grid_message(header, origin, data, step_ns):
     )
 
 
-def predictive_tracks(ready, paths):
-    """Pair only fully observed tracks with their final rasterized paths."""
+def predictive_tracks(ready, warm, starts, paths):
+    """Pair fully observed tracks, then new people with a reliable velocity, with their rasterized paths.
+
+    paths is the output of forecast(). Held new people stay on the grid only.
+    """
+    rows = [(key, path, *recent_motion(history))
+            for (key, history), path in zip(ready.items(), paths[len(warm):], strict=True)]
+    rows += [(key, path, starts[key], False) for key, path in zip(warm, paths) if key in starts]
     forecasts = []
-    for (key, history), path in zip(ready.items(), paths, strict=True):
-        velocity, turning = recent_motion(history)
+    for key, path, velocity, turning in rows:
         forecasts.append(TrackForecast(
             id=int(key), x=path[:, 0].tolist(), y=path[:, 1].tolist(),
             vx=float(velocity[0]), vy=float(velocity[1]), turning=turning,
         ))
     return forecasts
+
+
+def check_planning(planning, mode, profile):
+    """V3 needs MPPI and a model with the step and point count that the critic reads."""
+    if planning not in ("grid", "predictive"):
+        raise ValueError("social_planning must be grid or predictive")
+    if planning == "predictive" and not (mode == "mppi" and profile.predictive):
+        raise ValueError(f"predictive requires MPPI and 8 -> 12 points at 100 ms. {profile.name} has "
+                         f"{profile.observed} -> {profile.predicted} points at {profile.step_ns // 10**6} ms")
+
+
+def check_measurements(stateful, source, fused_ids):
+    """A filter must not be updated with positions that the fusion extrapolated to the message time."""
+    if stateful is True and source == "fused" and not fused_ids:
+        raise ValueError("social_profile:=imm needs social_fused_ids:=true: E0 reports extrapolated positions "
+                         "as measurements")
 
 
 def pose(tf):
@@ -73,20 +95,26 @@ FUSED_TOPIC = "/perception/fused_objects"
 
 
 def fused_points(msg):
-    """Extract confirmed/coasted fused people (CLASS_PERSON with live semantic confidence) in odom."""
+    """Confirmed/coasted fused people (CLASS_PERSON with live semantic confidence) in odom, as FusedPerson."""
     if msg.header.frame_id != "odom":
         raise ValueError("Expected fused objects in odom")
-    points = []
+    people = []
     for obj in msg.objects:
         # TRACKING_TENTATIVE=0; CLASS_PERSON=1
         if obj.tracking_state == 0:
             continue
         if obj.class_id != 1 or obj.semantic_confidence < 0.25:
             continue
-        p = obj.position
+        p, v = obj.position, obj.velocity
         if all(map(math.isfinite, (p.x, p.y))):
-            points.append((float(p.x), float(p.y)))
-    return points
+            people.append(FusedPerson(
+                id=int(obj.id), xy=(p.x, p.y), velocity=(v.x, v.y),
+                covariance=tuple(obj.covariance), tracking_state=int(obj.tracking_state),
+                # A negative age means this sensor never measured the person.
+                lidar_stamp=Time.from_msg(obj.last_lidar_stamp).nanoseconds if obj.lidar_age_s >= 0 else None,
+                camera_stamp=Time.from_msg(obj.last_camera_stamp).nanoseconds if obj.camera_age_s >= 0 else None,
+            ))
+    return people
 
 
 def human_points(msg):
@@ -113,16 +141,22 @@ class SocialForecast(Node):
         self.profile = self.predict.profile
         self.mode = self.declare_parameter("social_mode", "shadow").value
         self.planning = self.declare_parameter("social_planning", "grid").value
-        if self.planning not in ("grid", "predictive") or (
-            self.planning == "predictive" and (self.profile.name != "full52" or self.mode != "mppi")
-        ):
-            raise ValueError("predictive requires Full52 and MPPI")
+        check_planning(self.planning, self.mode, self.profile)
         self.decision = None
         if self.planning == "predictive":
             self.create_subscription(SocialDecision, "/social/decision", self.on_decision, 1)
         self.source = self.declare_parameter("social_source", "yolo_rgbd").value
         if self.source not in ("yolo_rgbd", "fused", "depth"):
             raise ValueError("social_source must be yolo_rgbd, fused or depth")
+        # Ablation E0: false re-associates fused positions and trusts them as measurements, as in 1678a65.
+        self.fused_ids = self.declare_parameter("social_fused_ids", True).value
+        check_measurements(self.predict.stateful, self.source, self.fused_ids)
+        # Ablation E2: forecast new fused people by velocity while their history is still too short.
+        # Default limit: 1.2 s x 0.35 m/s = 0.42 m, so one deviation stays within the 0.45 m cost spread.
+        self.warm_start = self.declare_parameter("social_warm_start", True).value
+        self.warm_start_std = self.declare_parameter("social_warm_start_std", 0.35).value
+        if not (math.isfinite(self.warm_start_std) and self.warm_start_std > 0):
+            raise ValueError("social_warm_start_std must be positive")
         self.last_center = [0.0, 0.0]
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
@@ -164,7 +198,7 @@ class SocialForecast(Node):
         self.create_timer(0.01, self.process)
         self.create_timer(0.05, self.report_waiting)
         self.get_logger().info(
-            f"{self.source} + Social-STGCNN {self.profile.name} backend={self.predict.backend}: {topic} -> {self.grid.topic_name}"
+            f"{self.source} + {self.profile.model} {self.profile.name} backend={self.predict.backend}: {topic} -> {self.grid.topic_name}"
         )
 
     def on_decision(self, msg):
@@ -229,7 +263,9 @@ class SocialForecast(Node):
     def reset_stream(self):
         self.decision = None
         self.last_output_stamp = None
-        self.tracker = Tracker(self.profile.step_ns)
+        native = self.source == "fused" and self.fused_ids
+        self.tracker = (FusedHistories(self.profile.step_ns) if native
+                        else Tracker(self.profile.step_ns, camera_noise if self.source == "yolo_rgbd" else None))
         self.pending = deque(maxlen=5)
         self.info = None
         self.last_stamp = 0
@@ -312,6 +348,7 @@ class SocialForecast(Node):
             return
 
         start = perf_counter()
+        people = None
         try:
             if self.source == "yolo_rgbd":
                 # The detector already localized all people in odom. No raw images,
@@ -322,7 +359,8 @@ class SocialForecast(Node):
             elif self.source == "fused":
                 p = base.transform.translation
                 center = np.array([p.x, p.y])
-                points = fused_points(msg)
+                people = fused_points(msg)
+                points = [person.xy for person in people]
             else:
                 from depth_geometry import read_depth
 
@@ -331,8 +369,15 @@ class SocialForecast(Node):
                 optical = pose(camera.transform)
                 points = read_depth(msg, self.info, optical, robot[2], self.dilate)
             sensed = perf_counter()
-            ready, warm = self.tracker.step(stamp, center, points)
-            paths, tracks = forecast(self.predict, ready, warm)
+            native = isinstance(self.tracker, FusedHistories)
+            ready, warm = self.tracker.step(stamp, center, people if native else points)
+            starts = {}
+            if native and self.warm_start and self.profile.step_ns == STEP_NS:
+                starts = {str(p.id): p.start_velocity(self.warm_start_std) for p in people if str(p.id) in warm}
+                starts = {key: velocity for key, velocity in starts.items() if velocity is not None}
+            if self.predict.stateful is True:
+                self.predict.observe(self.tracker)
+            paths, tracks = forecast(self.predict, ready, warm, starts, stamp)
             origin, costs, mask = self.predict.raster(center, paths, with_mask=bool(self.mask.get_subscription_count()))
         except ValueError as exc:
             self.reject(str(exc))
@@ -340,7 +385,7 @@ class SocialForecast(Node):
         header = Header(stamp=msg.header.stamp, frame_id="odom")
         grid = grid_message(header, origin, costs, self.profile.step_ns)
         if self.planning == "predictive":
-            grid.forecasts = predictive_tracks(ready, paths[len(warm):])
+            grid.forecasts = predictive_tracks(ready, warm, starts, paths)
         age = self.get_clock().now().nanoseconds - stamp
         max_age = 400_000_000 if self.source == "fused" else MAX_AGE_NS
         if not 0 <= age <= max_age:
@@ -389,7 +434,6 @@ class SocialForecast(Node):
             sensing_ms = (sensed - start) * 1000
             state = {
                 **self.profile.status(),
-                "model": "stgcnn",
                 "backend": self.predict.backend,
                 "mode": self.mode,
                 "raster_backend": "cuda" if paths and self.predict.backend == "tensorrt" else "cpu",
@@ -404,12 +448,22 @@ class SocialForecast(Node):
                 "decision": self.decision_status(),
                 "motion": [{"id": f.id, "vx": f.vx, "vy": f.vy, "turning": f.turning}
                            for f in grid.forecasts],
-                "warming_tracks": [{"id": key, "xy": xy.tolist()} for key, xy in warm.items()],
+                "warm_start": native and self.warm_start,
+                "warming_tracks": [
+                    {"id": key, "xy": xy.tolist(),
+                     **({"forecast_source": "velocity", "path": path[1:].tolist()} if key in starts
+                        else {"forecast_source": "hold"})}
+                    for (key, xy), path in zip(warm.items(), paths)
+                ],
                 "heights_m": heights,
                 "sensors": sensors,
                 "detections": len(points),
                 "warming": len(warm),
                 "coasting": self.tracker.coasting,
+                "fused_ids": native,
+                "measurement_age_ms": {
+                    key: round((stamp - self.tracker.samples[key][-1][0]) / 1e6, 1) for key in (*ready, *warm)
+                } if native else None,
                 "dropped": len(points) - len(paths) + self.tracker.coasting,
                 "rejected": self.rejected,
                 "age_ms": age / 1e6,
@@ -430,13 +484,17 @@ def main():
         predict = load_predictor(sys.argv[2] if len(sys.argv) > 2 else "full52")
         # Also exercise the native ROS message bindings in the deployed interpreter.
         sample = np.arange(32).reshape(2, 8, 2) * 0.04
-        np.testing.assert_allclose(
-            predict(sample)[:, -1],
-            [[1.6611633, 1.0943942], [2.7521498, 1.7971512]] if predict.profile.name == "eth"
-            else [[1.5888495, 1.4093304], [2.2176466, 2.0816998]],
-            atol=1e-4,
-        )
-        for n in (1, 4, 12):
+        if predict.profile.name == "tutr":
+            # Two people passing at 1 m/s. Their best mode leads by 0.31, so FP16 rounding cannot swap it.
+            walk = np.arange(8) * 0.1
+            sample = np.stack([np.c_[walk, 0 * walk], np.c_[2 - walk, 1 + 0 * walk]])
+        reference = {"full52": [[1.5888495, 1.4093304], [2.2176466, 2.0816998]],
+                     "eth": [[1.6611633, 1.0943942], [2.7521498, 1.7971512]],
+                     "cv8": [[1.52, 1.56], [2.16, 2.2]],
+                     "imm": [[1.52, 1.56], [2.16, 2.2]],  # the walk itself: the filter still settles after 0.7 s
+                     "tutr": [[1.8549707, 0.0108221], [0.1450289, 0.9891781]]}[predict.profile.name]
+        np.testing.assert_allclose(predict(sample)[:, -1], reference, atol=predict.tolerance)
+        for n in (1, 4, 8, 12):
             h = {str(i): sample[i % 2] for i in range(n)}
             samples = []
             for i in range(55):
@@ -448,8 +506,9 @@ def main():
                     raise RuntimeError("Invalid grid")
                 if i >= 5:
                     samples.append((perf_counter() - start) * 1000)
-            print(f"{predict.backend} {predict.profile.name} + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
-        print("Social-STGCNN self-test OK")
+            p50, p95 = np.percentile(samples, (50, 95))
+            print(f"{predict.backend} {predict.profile.name} + grid, N={n}, p50={p50:.2f} ms, p95={p95:.2f} ms")
+        print(f"{predict.profile.name} self-test OK")
         predict.close()
         return
     rclpy.init()

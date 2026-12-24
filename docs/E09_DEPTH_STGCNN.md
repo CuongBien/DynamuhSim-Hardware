@@ -22,7 +22,67 @@ chỉ thấy chân. Chế độ này không chạy YOLO và có thể bắt cả
 Hai chế độ dùng chung tracker, model và critic. Không tự đổi nguồn khi lỗi.
 
 [V3 Full52](SOCIAL_V3.md) thêm `social_planning:=predictive` khi chạy MPPI.
-Đây là mặc định với `mppi` + `full52`. Chế độ `grid` hỗ trợ cả hai checkpoint.
+Đây là mặc định với `mppi` và `full52`, `cv8`, `tutr` hoặc `imm`. Chế độ `grid` hỗ trợ mọi model.
+
+## TUTR
+
+`social_profile:=tutr` chạy TUTR Full52 qua cùng giao diện model. Mỗi người có hệ tọa độ
+riêng (gốc ở vị trí cuối), tối đa 7 người gần nhất trong 2 m. Model cho 50 quỹ đạo kèm
+điểm. Node dùng quỹ đạo điểm cao nhất. Chỉ số của nó nằm ở `tracks[].mode` trong
+`/social/tracks`. Hai mode đứng đầu thường gần bằng điểm nhau, nên một thay đổi nhỏ ở đầu
+vào hoặc phép làm tròn có thể đổi mode và làm đường dự báo nhảy.
+
+`tutr.onnx` xuất với batch 1. [tutr_onnx.py](../ros2/mecanum_social_grid/scripts/tutr_onnx.py)
+sửa các hằng số shape khi nạp để chạy mọi người trong một batch, không cần checkpoint. File
+gốc không đổi và vẫn được kiểm SHA-256. Engine TensorRT build từ bản FP16 của cùng đồ thị,
+đầu vào và đầu ra giữ FP32. Kiểu dữ liệu nằm trong ONNX nên dùng được cả TensorRT 10 và 11.
+Sai số cho phép so với CPU: 0,01 m trên cả 50 quỹ đạo và 0,1 điểm.
+
+## IMM
+
+`social_profile:=imm` chạy bộ lọc Kalman hai mô hình: vận tốc đều (CV) và rẽ đều (CT). Chỉ
+dùng NumPy trên CPU, không cần ONNX hay TensorRT. Mỗi khung có phép đo, bộ lọc trộn trạng
+thái, dự đoán, cập nhật rồi tính lại xác suất từng mô hình
+([imm_core.py](../ros2/mecanum_social_grid/scripts/imm_core.py)).
+
+Đầu ra là trung bình có trọng số của hai mô hình tại 12 điểm cách nhau 0,1 s. Mỗi người trong
+`/social/tracks` có thêm `model_probability` (`cv`, `ct`), `turn_rate` (rad/s) và `covariance`
+(12 bộ `[xx, xy, yy]`, m²). MPPI chưa dùng ba trường này.
+
+Trạng thái theo từng ID:
+
+| Sự kiện | Trạng thái |
+|---|---|
+| Phép đo thật đầu tiên của ID | Tạo mới, vận tốc chưa biết |
+| Phép đo thật tiếp theo | Dự đoán đến đúng mốc đo rồi cập nhật |
+| Khung không có phép đo của ID | Giữ nguyên. Dự báo tính từ trạng thái cũ, không ghi lại |
+| Mất đo quá `max_gap_s` rồi có lại | Bắt đầu lại từ phép đo mới |
+| Tracker bỏ ID, hoặc đồng hồ, frame odom hay luồng dữ liệu đặt lại | Xóa |
+
+Vị trí ngoại suy không bao giờ được dùng để cập nhật. Vì vậy `imm` từ chối chạy với nguồn
+`fused` khi `social_fused_ids:=false` (E0).
+
+**Lọc hai lần.** Vị trí từ nguồn `fused` đã qua EKF của bộ hợp nhất. Với LiDAR, vị trí còn qua
+bộ lọc của tracker LiDAR trước đó. Sai số giữa các khung vì thế tương quan với nhau, còn IMM
+coi chúng độc lập. Hậu quả là IMM bắt cú rẽ chậm hơn và hiệp phương sai nhỏ hơn sai số thật.
+`fused_covariance_scale` lớn hơn 1 làm hiệp phương sai đúng hơn nhưng tăng độ trễ khi rẽ. Khi
+đánh giá offline, dùng phép đo thô. Khi chạy thật, chỉ `yolo_rgbd` có phép đo chưa qua lọc.
+
+Tham số nằm trong [imm.yaml](../ros2/mecanum_social_grid/config/imm.yaml). Giá trị hiện tại
+chọn trên quỹ đạo tổng hợp, chưa phải trên người thật. `social_imm_config:=/đường/dẫn/imm.yaml`
+dùng file khác mà không cần build lại.
+
+Chỉnh tham số trên tập validation, rồi chấm một lần trên tập test:
+
+```bash
+python3 ros2/mecanum_social_grid/tools/tune_imm.py --data raw.csv --output ~/imm_val.yaml
+python3 ros2/mecanum_social_grid/tools/forecast_eval.py --data raw.csv --split test --config ~/imm_val.yaml
+```
+
+CSV cần các cột `recording, person, stamp_ns, x, y, split`. Cột tùy chọn nằm trong phần đầu của
+`forecast_eval.py`. Script chỉnh tham số chỉ nhận `split=val` và từ chối một bản ghi nằm ở hai
+tập. Dữ liệu xuất từ `fused` phải kèm `--filtered`. Bỏ `--data` thì cả hai script dùng quỹ đạo
+tổng hợp, và kết quả đó không nói gì về người thật.
 
 ## Đổi thời gian dự báo giữa Full52 và ETH
 
@@ -33,6 +93,9 @@ Tham số chỉ đọc trong phiên, độc lập với `social_mode`, `social_b
 |---|---|---|---|---|
 | `full52` (mặc định) | `stgcnn.onnx`, đầu vào đềximét | 100 ms | 0,7 s | 1,2 s |
 | `eth` | [ONNX ETH](../ros2/mecanum_social_grid/model/stgcnn_eth.onnx), đầu vào mét | 400 ms | 2,8 s | 4,8 s |
+| `cv8` | Không có. Hồi quy vận tốc không đổi trên 8 điểm | 100 ms | 0,7 s | 1,2 s |
+| `tutr` | [ONNX TUTR](../ros2/mecanum_social_grid/model/NOTICE-TUTR.md), đầu vào mét | 100 ms | 0,7 s | 1,2 s |
+| `imm` | Không có. [imm.yaml](../ros2/mecanum_social_grid/config/imm.yaml) | 100 ms | Mọi phép đo của ID, tối thiểu 0,7 s | 1,2 s |
 
 Tracker vẫn nhận quan sát ở nhịp cảm biến. Khoảng 400 ms dùng để nội suy
 lịch sử và đặt mốc tương lai, không phải chu kỳ camera. Trong lúc thu lịch sử
@@ -143,17 +206,17 @@ TensorRT chạy bằng CUDA Graph. CPU chờ bằng blocking event và chỉ nh�
 nhỏ. Vẫn có một lần chép RGB từ ROS vào buffer mapped. Ảnh debug chỉ được vẽ
 khi có người xem. Python nhận vị trí người, không nhận thêm ảnh raw depth.
 
-`social_backend:=tensorrt` điều khiển riêng Social-STGCNN. Model này dùng
+`social_backend:=tensorrt` điều khiển riêng model dự báo. Model dùng
 TensorRT GPU, pinned host buffers và CUDA Graph riêng cho từng số track 1–12 để giảm chi phí CPU gửi kernel. Chờ GPU qua
 blocking event, tái sử dụng buffer và không thêm người giả để padding.
-FP32 giữ đầu ra gần bản tham chiếu; setup kiểm tra sai số với `rtol/atol=2e-4`.
+Với Full52 và ETH, FP32 giữ đầu ra gần bản tham chiếu; setup kiểm tra sai số với `rtol/atol=2e-4`.
 
-Engine được lưu trong `~/.cache/dynamuhsim/stgcnn/` (hoặc `XDG_CACHE_HOME`),
+Engine được lưu trong `~/.cache/dynamuhsim/stgcnn/` và `~/.cache/dynamuhsim/tutr/` (hoặc `XDG_CACHE_HOME`),
 tên chứa mã model, phiên bản TensorRT và kiến trúc GPU. Runtime chỉ nạp engine,
 không build trong callback hay âm thầm fallback CPU. GPU/CUDA/engine không sẵn
 sàng sẽ báo lỗi và hướng dẫn chạy lại setup. Có thể chỉ định engine đã build
-bằng `DYNAMUHSIM_SOCIAL_ENGINE` cho Full52 và `DYNAMUHSIM_SOCIAL_ETH_ENGINE`
-cho ETH. Setup kiểm tra từng engine riêng. Không dùng engine từ nguồn
+bằng `DYNAMUHSIM_SOCIAL_ENGINE` cho Full52, `DYNAMUHSIM_SOCIAL_ETH_ENGINE`
+cho ETH và `DYNAMUHSIM_SOCIAL_TUTR_ENGINE` cho TUTR. Setup kiểm tra từng engine riêng. Không dùng engine từ nguồn
 không tin cậy. Engine không được commit vì phụ thuộc Jetson/TensorRT.
 
 ```bash
@@ -186,8 +249,11 @@ Kiểm tra GPU độc lập, không chạy robot, trong terminal đã source ROS
   ros2/mecanum_social_grid/test/check_gpu.py
 ```
 
+Thêm tên profile (`check_gpu.py tutr`) để chỉ kiểm tra một model. `--cpu-only` chỉ đo bản CPU
+trên máy không có GPU. Khi không có cờ này, thiếu GPU là lỗi.
+
 Script đối chiếu 1–12 track, đổi kích thước qua lại, người đứng yên, rồi in
-latency và **CPU time mỗi suy luận** của cả hai backend. Đây là benchmark
+P50/P95 với 1, 4, 8, 12 người và **CPU time mỗi suy luận** của cả hai backend. Đây là benchmark
 model trên dữ liệu tổng hợp, không phải tổng tải phần cứng khi navigation.
 API theo [tài liệu TensorRT 10 của NVIDIA](https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/inference-library/python-api-docs.html).
 
@@ -226,7 +292,7 @@ bị bỏ do độ trễ hoặc thiếu TF. Số liệu thay đổi theo lần p
 
 Kiểm tra với controller ở trạng thái inactive đã xác nhận MPPI đăng ký
 `/social/grid` cho cả hai kiểu truyền động. Có lượt thử ảnh mẫu bị gián đoạn
-quá 250 ms. Công cụ đo dùng mốc 250 ms, còn critic hiện dùng 600 ms. Đo lại bằng
+quá 250 ms. Với RGB-D, công cụ đo dùng mốc 250 ms, còn critic hiện dùng 600 ms. Đo lại bằng
 `social_check.py` và kiểm tra `grid_expirations` trước khi dùng thử có giám sát.
 
 ## Kiểm tra khi Jetson khởi động lại hoặc nghi thiếu RAM
@@ -573,18 +639,31 @@ và khi không có người để xem vật nào bị nhận nhầm.
 ```bash
 source /opt/ros/jazzy/setup.bash
 source ~/dynamuhsim_ros2_ws/install/local_setup.bash
-ros2 run mecanum_social_grid social_check.py --mode shadow --seconds 30
+ros2 run mecanum_social_grid social_check.py --source fused --mode shadow --seconds 30
 ```
+
+`--source` phải trùng `social_source` đang chạy. `start_web_nav.sh` mặc định `fused`.
+Launch riêng `social_depth.launch.py` mặc định `yolo_rgbd`, khi đó bỏ `--source fused`.
+Nếu chọn sai, công cụ báo nguồn đang chạy ở dòng cuối.
+
+| Ngưỡng | `yolo_rgbd`, `depth` | `fused` |
+|---|---|---|
+| Lưới đến quá cũ, tính vào `stale_or_invalid` | 250 ms | 400 ms, bằng giới hạn đầu vào của node |
+| Lưới hết hạn trước lưới kế tiếp, tính vào `grid_expirations` | 250 ms | 600 ms, bằng `max_age` của critic |
 
 | Kết quả | Cách đọc |
 |---|---|
 | `observed` | Mong đợi `true` khi có người đi ngang. Kiểm tra nguồn phát duy nhất, lưới có chi phí và có dự báo chuyển động. |
 | `controller_subscribed` | `false` ở shadow, `true` khi ghép MPPI. |
 | `moving_frames_by_id` | Số khung có dự báo chuyển động theo ID. Đối chiếu với số người và số lần ra khỏi trường nhìn. |
-| `age_p95_ms`, `compute_p95_ms` | Tuổi lưới phía nhận tính từ stamp ảnh và thời gian xử lý tại node sau khi có TF. |
-| `grid_expirations`, `continuous_after_first_grid` | Mong đợi 0 và `true`. Nếu lưới cũ hết hạn trước khi có lưới mới, MPPI có lúc chỉ dùng các critic gốc. So sánh `max_between_rgbd_ms` với `max_between_grids_ms` và xem `stale_or_invalid` để tìm đoạn bị gián đoạn. |
+| `measurement_age_p95_ms` | Chỉ có với `fused`. Tuổi phép đo LiDAR hoặc camera gần nhất của từng người so với stamp lưới. |
+| `publish_age_p95_ms`, `age_p95_ms`, `compute_p95_ms` | Tuổi lưới lúc node phát, tuổi lưới lúc công cụ nhận và thời gian xử lý tại node sau khi có TF. |
+| `forecast_sources`, `fused_configurations` | Số lượt dự báo bằng `model`, `velocity` hoặc `hold`, và cấu hình E0, E1 hay E2 đang chạy. |
+| `grid_expirations`, `continuous_after_first_grid` | Mong đợi 0 và `true`. Nếu lưới cũ hết hạn trước khi có lưới mới, MPPI có lúc chỉ dùng các critic gốc. So sánh `max_between_rgbd_ms`, `max_between_fused_ms` với `max_between_grids_ms` và xem `stale_or_invalid` để tìm đoạn bị gián đoạn. |
 | `inference_backends`, `grid_backends` | STGCNN mặc định là `tensorrt`. Khi có người, lưới dùng `cuda`. Lưới rỗng dùng `cpu`. |
 | `people.boxes`, `people.poses_odom` | Tổng số lượt nhận diện và lượt có tọa độ 3D. Một người có thể xuất hiện trong nhiều ảnh. |
+| `sensor_ages_by_id` | Chỉ có với `fused`. Tuổi LiDAR và camera của từng ID: lần cuối, P95, lớn nhất và số bản tin mà cảm biến đó chưa từng đo người này. |
+| `people.fused_people`, `measured_by_lidar`, `measured_by_camera` | Số lượt người bộ hợp nhất gửi cho dự báo, và số lượt được từng cảm biến đo ngay trong bản tin đó. |
 | `yolo_p95_ms`, `rgbd_with_tf_p95_ms` | Thời gian nhận diện và tổng xử lý detector gồm depth và TF. Hai giá trị đã lồng nhau. |
 | `camera_height_tf_m` | Chỉ có khi dùng `social_source:=depth` và kiểm tra với `--source depth`. |
 
@@ -613,7 +692,7 @@ người đi ngang một lần nữa.
 ```bash
 ros2 param get /controller_server FollowPath.critics
 ros2 param get /controller_server FollowPath.SocialGridCritic.cost_weight
-ros2 run mecanum_social_grid social_check.py --mode mppi --seconds 30
+ros2 run mecanum_social_grid social_check.py --source fused --mode mppi --seconds 30
 ```
 
 Tìm `SocialGridCritic`, trọng số 8,0 và `controller_subscribed` bằng `true`.

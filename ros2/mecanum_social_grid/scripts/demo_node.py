@@ -53,11 +53,13 @@ class SocialDemo(Node):
         t = (stamp - self.started) * 1e-9
         start = perf_counter()
         ready, warm = self.tracker.step(stamp, np.zeros(2), observations(t, self.scenario))
-        paths, tracks = forecast(self.predict, ready, warm)
+        if self.predict.stateful:
+            self.predict.observe(self.tracker)
+        paths, tracks = forecast(self.predict, ready, warm, t=stamp)
         origin, costs, _ = self.predict.raster(np.zeros(2), paths, with_mask=False)
         state = {
             **self.profile.status(),
-            "source": "synthetic", "model": "stgcnn", "mode": "demo",
+            "source": "synthetic", "mode": "demo",
             "backend": self.predict.backend,
             "scenario": self.scenario, "frame": "odom", "stamp": stamp * 1e-9,
             "base_xy": [0.0, 0.0], "tracks": tracks, "warming": len(warm),

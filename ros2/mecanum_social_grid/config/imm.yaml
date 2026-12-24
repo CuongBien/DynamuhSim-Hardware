@@ -1,0 +1,26 @@
+# IMM forecaster, social_profile:=imm. Every parameter is required. Units are in the names.
+# Chosen on SYNTHETIC validation walks, not on real people. tools/tune_imm.py searches the ones marked (tuned).
+
+# Measurement noise
+raw_std_m: 0.05                # per axis, when a detection comes without its own covariance
+fused_covariance_scale: 1.0    # (tuned with --filtered) fused positions were filtered before, so their covariance is
+                               # too small. Raising this makes the reported covariance honest, but turns lag more.
+
+# Constant velocity and coordinated turn
+cv_accel_psd: 0.1              # (tuned) m^2/s^3, white acceleration of a straight walk. Synthetic walks alone would
+                               # pick 0.01: they have no body sway.
+ct_accel_psd: 0.5              # (tuned) m^2/s^3, white acceleration of a turn
+turn_rate_std_radps: 1.7       # (tuned) spread of turn rates
+turn_time_constant_s: 1.4      # (tuned) how long a turn rate lasts
+cv_mean_time_s: 3.0            # (tuned) mean time before a straight walk becomes a turn
+ct_mean_time_s: 0.6            # (tuned) mean time before a turn becomes a straight walk
+
+# New people
+init_ct_probability: 0.2       # (tuned)
+init_velocity_std_mps: 1.2     # same as the fusion
+
+# Limits
+max_speed_mps: 3.0             # same as the tracker
+max_turn_rate_radps: 3.0
+max_gap_s: 0.5                 # same as the tracker. A longer absence starts the filter over.
+min_probability: 0.001         # keeps both models able to come back

@@ -1,4 +1,4 @@
-"""Compare Full52 modes on fixed and moving synthetic scenes, real Jazzy MPPI, no driver or cmd_vel."""
+"""Compare grid and V3 modes on fixed and moving synthetic scenes, real Jazzy MPPI, no driver or cmd_vel."""
 import os
 from pathlib import Path
 import subprocess
@@ -14,34 +14,62 @@ from dynamuhsim_control.social import add_social_critic
 
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
-from stgcnn_core import Predictor, forecast
+from imm_core import Config, Imm
+from ros_predictor import MODELS
+from stgcnn_core import PROFILES, ConstantVelocity, forecast
 from stgcnn_node import grid_message, predictive_tracks
 
 
-def probe(directory, predictor, omni, mode, y, vy, moving=False):
+def turning_away(t):
+    """Walk towards the route at 0.5 m/s, then bend away from it within 0.5 s from t = 0.9 s."""
+    s = np.linspace(0, max(t, 0), 200)
+    heading = np.pi / 2 - np.radians(115) * np.clip((s - .9) / .5, 0, 1)
+    step = .5 * np.gradient(s) if t > 0 else np.zeros(200)
+    return [1.2 + step @ np.cos(heading), -1.5 + min(t, 0) * .5 + step @ np.sin(heading)]
+
+
+class KnowsTheTurn(ConstantVelocity):
+    """Perfect predictor for turning_away(). Shows what V3 does with a right forecast, whatever the model."""
+
+    frame = 0
+
+    def __call__(self, history):
+        t = self.frame * .05
+        self.frame += 1
+        return np.array([[turning_away(t + .1*k) for k in range(1, 13)]], np.float32)
+
+
+def probe(directory, predictor, omni, mode, y, vy, moving=False, away=False, veto=True):
+    """moving returns first time below 0.35 m/s, closest distance, lowest and final speed, last time below, travel."""
     cfg = yaml.safe_load((PKG.parent / "dynamuhsim_navigation/config/nav2_mecanum.yaml").read_text())
     apply_strafe_policy(cfg, omni)
-    add_social_critic(cfg, 6., mode)
+    add_social_critic(cfg, 6., mode, veto)
     mppi = cfg["controller_server"]["ros__parameters"]["FollowPath"]
     mppi["SocialGridCritic"]["topic"] = "/test/v3_grid"
     params = directory / "probe.yaml"
     params.write_text(yaml.safe_dump({"v3_probe": {"ros__parameters": {"FollowPath": mppi}}}))
     payload = directory / "sample.cdr"
+    persons = []
     with payload.open("wb") as handle:
         for frame in range(111 if moving else 1):
             # A turn from +X to +Y 400 ms before the first exposure.
             def position(t):
+                if away:
+                    return turning_away(t)
                 if moving and t < -.4:
                     return [1.2+vy*(t+.4), y-.4*vy]
                 return [1.2, y+vy*t]
 
+            if moving:
+                persons.append(position(frame*.05+.15))
             history = {"1": np.array([position(t+frame*.05) for t in np.arange(-7, 1)*.1])}
             paths, _ = forecast(predictor, history, {})
             origin, costs, _ = predictor.raster(np.zeros(2), paths)
             grid = grid_message(Header(frame_id="odom"), origin, costs, predictor.profile.step_ns)
             if mode == "predictive":
-                grid.forecasts = predictive_tracks(history, paths)
+                grid.forecasts = predictive_tracks(history, {}, {}, paths)
             handle.write(serialize_message(grid))
+    Path(f"{payload}.xy").write_text("\n".join(f"{px} {py}" for px, py in persons))
     result = subprocess.run([sys.argv[1], str(payload), "moving" if moving else "fixed",
                              "--ros-args", "--params-file",
                              str(params), "--log-level", "warn"], stdout=subprocess.PIPE,
@@ -52,15 +80,19 @@ def probe(directory, predictor, omni, mode, y, vy, moving=False):
     fields = row.split()
     if moving:
         return list(map(float, fields[1:]))
+    assert mode == "grid" or fields[-1] in ("model", "velocity", "none"), row
     return float(fields[2]), fields[3]
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or int(os.getenv("ROS_DOMAIN_ID", "0")) <= 0:
-        raise SystemExit("Use an unused ROS_DOMAIN_ID and pass the path to optimizer_probe")
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["full52"], ["cv8"], ["tutr"], ["imm"]) or int(os.getenv("ROS_DOMAIN_ID", "0")) <= 0:
+        raise SystemExit("Use an unused ROS_DOMAIN_ID and pass the path to optimizer_probe, then optionally cv8, tutr or imm")
     os.environ.pop("ROS_LOCALHOST_ONLY", None)
     os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
-    predictor = Predictor(PKG / "model/stgcnn.onnx", backend="cpu")
+    profile = PROFILES[(sys.argv[2:] or ["full52"])[0]]
+    predictor = (MODELS[profile.model](PKG / "model" / profile.filename, backend="cpu") if profile.filename
+                 else Imm(Config.load(yaml.safe_load((PKG / "config/imm.yaml").read_text()))) if profile.name == "imm"
+                 else ConstantVelocity())
     with tempfile.TemporaryDirectory() as tmp:
         for omni in (False, True):
             base, _ = probe(Path(tmp), predictor, omni, "grid", -1.5, .5)
@@ -73,3 +105,10 @@ if __name__ == "__main__":
             old = probe(Path(tmp), predictor, omni, "grid", -1.5, .5, moving=True)
             new = probe(Path(tmp), predictor, omni, "predictive", -1.5, .5, moving=True)
             assert 0 <= new[0] < 1.0 and new[1] > old[1] and new[3] > .30
+            # E3 leaves a real crossing alone. MPPI samples randomly: repeated runs differ by up to 0.05 m.
+            plain = probe(Path(tmp), predictor, omni, "predictive", -1.5, .5, moving=True, veto=False)
+            assert abs(new[0] - plain[0]) <= .10 and new[1] > plain[1] - .10
+            # Someone about to turn away, forecast correctly: the robot gets further and keeps its distance.
+            before = probe(Path(tmp), KnowsTheTurn(), omni, "predictive", 0, 0, moving=True, away=True, veto=False)
+            after = probe(Path(tmp), KnowsTheTurn(), omni, "predictive", 0, 0, moving=True, away=True)
+            assert after[1] > .80 and after[5] > before[5]

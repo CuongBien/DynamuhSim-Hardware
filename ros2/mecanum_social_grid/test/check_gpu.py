@@ -1,7 +1,13 @@
-"""Real GPU parity + CPU-time benchmark, with no ROS graph or robot hardware."""
+"""Real GPU parity + latency benchmark, with no ROS graph or robot hardware.
 
+check_gpu.py [profile ...]             compare TensorRT with the CPU reference, then time both
+check_gpu.py --cpu-only [profile ...]  time the CPU reference on a host without a GPU
+"""
+
+import argparse
 import json
 from pathlib import Path
+import platform
 import sys
 from time import perf_counter, process_time
 
@@ -9,51 +15,81 @@ import numpy as np
 
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
-from stgcnn_core import MAX_TRACKS, PROFILES, Predictor
+from ros_predictor import MODELS
+from stgcnn_core import MAX_TRACKS, PROFILES
+from tutr_core import HALF_TOLERANCE
+
+COUNTS = (1, 4, 8, 12)
 
 
-def benchmark(predict, history, repeats=100):
+def benchmark(predict, history, repeats=200):
     for _ in range(10):
         predict(history)
     latency = []
     cpu = process_time()
-    start = perf_counter()
     for _ in range(repeats):
         tick = perf_counter()
         predict(history)
         latency.append((perf_counter() - tick) * 1000)
-    wall_ms = (perf_counter() - start) * 1000
     cpu_ms = (process_time() - cpu) * 1000
-    return {"wall_mean_ms": wall_ms / repeats, "cpu_mean_ms": cpu_ms / repeats,
-            "latency_p95_ms": float(np.percentile(latency, 95))}
+    p50, p95 = np.percentile(latency, (50, 95))
+    return {name: round(float(value), 3) for name, value in
+            (("p50_ms", p50), ("p95_ms", p95), ("wall_mean_ms", np.mean(latency)), ("cpu_mean_ms", cpu_ms / repeats))}
 
 
-def check(profile):
-    model = PKG / "model" / profile.filename
-    cpu = Predictor(model, backend="cpu")
-    gpu = Predictor(model, backend="tensorrt")
+def people(rng, n):
+    history = rng.normal(0, 0.035, (n, 8, 2)).astype(np.float32).cumsum(1)
+    return history + rng.uniform(-2, 2, (n, 1, 2)).astype(np.float32)
+
+
+def compare(profile, cpu, gpu, history):
+    """Largest path and score error, and how many people got another mode. TUTR is checked on all 50 candidates."""
+    if profile.model != "tutr":
+        expected, actual = cpu(history), gpu(history)
+        np.testing.assert_allclose(actual, expected, rtol=2e-4, atol=2e-4)
+        return np.abs(actual - expected).max(), 0.0, 0
+    (paths, scores), (gpu_paths, gpu_scores) = (p.candidates(history)[:2] for p in (cpu, gpu))
+    np.testing.assert_allclose(gpu_paths, paths, rtol=0, atol=HALF_TOLERANCE[0])
+    np.testing.assert_allclose(gpu_scores, scores, rtol=0, atol=HALF_TOLERANCE[1])
+    changed = int((scores.argmax(1) != gpu_scores.argmax(1)).sum())
+    return np.abs(gpu_paths - paths).max(), np.abs(gpu_scores - scores).max(), changed
+
+
+def check(profile, backends):
+    predictors = {}
     rng = np.random.default_rng(52)
-    results = []
+    report = {"social_profile": profile.name, "machine": platform.machine()}
     try:
-        # Exercise dynamic shapes in both directions; never pad fake pedestrians.
-        for n in [*range(1, MAX_TRACKS + 1), 4, 1, 12, 2]:
-            history = rng.normal(0, 0.035, (n, 8, 2)).astype(np.float32).cumsum(1)
-            history += rng.uniform(-2, 2, (n, 1, 2)).astype(np.float32)
-            expected, actual = cpu(history), gpu(history)
-            np.testing.assert_allclose(actual, expected, rtol=2e-4, atol=2e-4)
-        # A stationary graph has a zero Laplacian; also exercise realistic offsets.
-        still = np.tile([1.6, -0.2], (3, 8, 1)).astype(np.float32)
-        np.testing.assert_allclose(gpu(still), cpu(still), rtol=2e-4, atol=2e-4)
-        for n in (1, 4, 12):
-            history = rng.normal(0, 0.04, (n, 8, 2)).astype(np.float32).cumsum(1)
-            results.append({"tracks": n, "cpu": benchmark(cpu, history), "tensorrt": benchmark(gpu, history)})
-        print(json.dumps({"social_profile": profile.name, "gpu_parity": "PASS", "track_counts": "1..12 + shape changes",
-                          "engine": gpu.net.path, "benchmark": results}, indent=2), flush=True)
+        for backend in backends:
+            predictors[backend] = MODELS[profile.model](PKG / "model" / profile.filename, backend=backend)
+        if "tensorrt" in predictors:
+            cpu, gpu = predictors["cpu"], predictors["tensorrt"]
+            # Exercise dynamic shapes in both directions; never pad fake pedestrians.
+            counts = [*range(1, MAX_TRACKS + 1), 4, 1, 12, 2]
+            scenes = [people(rng, n) for n in counts * 5]
+            # A stationary graph has a zero Laplacian; also exercise realistic offsets.
+            scenes.append(np.tile([1.6, -0.2], (3, 8, 1)).astype(np.float32))
+            errors = np.array([compare(profile, cpu, gpu, h) for h in scenes])
+            report.update(gpu_parity="PASS", track_counts="1..12 + shape changes", engine=gpu.net.path,
+                          max_path_error_m=float(errors[:, 0].max()), max_score_error=float(errors[:, 1].max()),
+                          changed_modes=f"{int(errors[:, 2].sum())} of {sum(map(len, scenes))} people")
+        else:
+            report["gpu_parity"] = "NOT RUN (--cpu-only)"
+        report["benchmark"] = [{"people": n, **{b: benchmark(p, h) for b, p in predictors.items()}}
+                               for n in COUNTS for h in [people(rng, n)]]
+        print(json.dumps(report, indent=2), flush=True)
     finally:
-        gpu.close()
-        cpu.close()
+        for predict in predictors.values():
+            predict.close()
 
 
 if __name__ == "__main__":
-    for profile in PROFILES.values():
-        check(profile)
+    weights = [name for name, profile in PROFILES.items() if profile.filename]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("profiles", nargs="*", metavar="profile", help=f"default: {' '.join(weights)}")
+    parser.add_argument("--cpu-only", action="store_true", help="no GPU parity and no GPU timing")
+    args = parser.parse_args()
+    if unknown := set(args.profiles) - set(weights):
+        parser.error(f"unknown profile {', '.join(sorted(unknown))}. Choose from {', '.join(weights)}")
+    for name in args.profiles or weights:
+        check(PROFILES[name], ("cpu",) if args.cpu_only else ("cpu", "tensorrt"))
