@@ -22,7 +22,7 @@ chỉ thấy chân. Chế độ này không chạy YOLO và có thể bắt cả
 Hai chế độ dùng chung tracker, model và critic. Không tự đổi nguồn khi lỗi.
 
 [V3 Full52](SOCIAL_V3.md) thêm `social_planning:=predictive` khi chạy MPPI.
-Đây là mặc định với `mppi` + `full52`. Chế độ `grid` hỗ trợ cả hai checkpoint.
+Đây là mặc định với `mppi` + `dual` ([V4](SOCIAL_V4.md)) hoặc `full52`. Chế độ `grid` hỗ trợ cả hai checkpoint.
 
 ## Đổi thời gian dự báo giữa Full52 và ETH
 
@@ -31,7 +31,7 @@ Tham số chỉ đọc trong phiên, độc lập với `social_mode`, `social_b
 
 | social_profile | Checkpoint | Bước | Khoảng từ mẫu đầu đến mẫu thứ 8 | 12 bước dự báo |
 |---|---|---|---|---|
-| `full52` (mặc định) | `stgcnn.onnx`, đầu vào đềximét | 100 ms | 0,7 s | 1,2 s |
+| `full52` | `stgcnn.onnx`, đầu vào đềximét | 100 ms | 0,7 s | 1,2 s |
 | `eth` | [ONNX ETH](../ros2/mecanum_social_grid/model/stgcnn_eth.onnx), đầu vào mét | 400 ms | 2,8 s | 4,8 s |
 
 Tracker vẫn nhận quan sát ở nhịp cảm biến. Khoảng 400 ms dùng để nội suy

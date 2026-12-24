@@ -19,7 +19,9 @@ PKG = Path(__file__).resolve().parents[1]
 TEST_BACKEND = os.environ.get("DYNAMUHSIM_TEST_BACKEND", "cpu")
 sys.path.insert(0, str(PKG / "scripts"))
 from depth_geometry import read_depth, transform
-from stgcnn_core import ETH, FULL52, STEP_NS, Predictor, forecast, graph, raster
+from stgcnn_core import (
+    DUAL, ETH, FULL52, SIGMA, STEP_NS, TRACK_SIGMA, DualPredictor, Predictor, forecast, graph, raster,
+)
 from stgcnn_node import SocialForecast, human_points
 from tracking import Tracker, assign, recent_motion
 from markers import markers
@@ -306,6 +308,55 @@ class DepthTests(unittest.TestCase):
         state = json.loads(node.status.publish.call_args.args[0].data)
         self.assertEqual(state["warming"], 1)
         self.assertEqual(state["tracks"], [])
+
+    def test_dual_joins_both_checkpoints_with_uncertainty(self):
+        node = self.make_node(DUAL)
+        node.source, node.mode, node.planning = "yolo_rgbd", "mppi", "predictive"
+        node.humans = MagicMock()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.predict = DualPredictor(PKG / "model", TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        for i in range(12):
+            node.get_clock().now().nanoseconds = 10**9 + i * STEP_NS + 45_000_000
+            node.receive(self.rgbd(i))
+        grid = node.grid.publish.call_args.args[0]
+        self.assertEqual(grid.step_ns, 200_000_000)
+        person, = grid.forecasts  # 0.7 s of history is enough, ETH alone would still be waiting
+        mean = np.array([person.mean_x, person.mean_y]).T
+        self.assertEqual(mean.shape, (49, 2))
+        # Same Full52 path as before for 1.2 s, then a continuous path to 4.8 s.
+        full = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(full.close)
+        history = np.array(json.loads(node.status.publish.call_args.args[0].data)["tracks"][0]["history"])
+        np.testing.assert_allclose(mean[1:13], full(history[None])[0], atol=1e-4)
+        self.assertLess(np.linalg.norm(np.diff(mean, axis=0), axis=1).max(), 0.15)
+        xx, xy, yy = np.array(person.cov_xx), np.array(person.cov_xy), np.array(person.cov_yy)
+        self.assertTrue((xx * yy > xy**2).all() and (np.diff(xx + yy) > 0).all())
+        self.assertAlmostEqual(xx[0], TRACK_SIGMA**2, places=6)
+        # A likely but uncertain place costs less than the person's present position.
+        planes = np.array(grid.data).reshape(13, 120, 120)
+        self.assertGreater(planes[0].max(), 95)
+        self.assertLess(planes[12].max(), planes[4].max())
+        labels = {m.ns: m.text for m in node.paths.publish.call_args.args[0].markers}
+        self.assertIn("5 channels", labels["dashboard"])
+        self.assertIn("intention", labels)
+
+    def test_spread_raster_matches_fixed_width_without_uncertainty(self):
+        path = np.column_stack([np.linspace(0, 1, 13), np.zeros(13)])
+        _, plain, mask = raster(np.zeros(2), [path])
+        _, spread, same = raster(np.zeros(2), [path], np.zeros((1, 13, 2, 2)))
+        self.assertLessEqual(np.abs(plain.astype(int) - spread).max(), 1)
+        np.testing.assert_array_equal(mask, same)
+        wide = np.tile(np.diag([1.0, 0.01]), (1, 13, 1, 1))
+        predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(predict.close)
+        for backend in (raster, predict.raster):
+            _, costs, _ = backend(np.zeros(2), [path], wide)
+            along, across = costs[0, 60, 80], costs[0, 80, 60]
+            self.assertGreater(along, 3 * max(1, across))
+            self.assertLess(costs.max(), 100 * SIGMA / 1.0)
+            with self.assertRaises(ValueError):
+                backend(np.zeros(2), [path], -wide)
 
     def test_eth_metric_graph_and_reference_output(self):
         predict = Predictor(PKG / "model" / ETH.filename, backend=TEST_BACKEND)

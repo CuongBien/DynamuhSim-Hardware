@@ -16,6 +16,8 @@ def workspace(home, name, v3=True):
     (share / "msg").mkdir(parents=True)
     if v3:
         (share / "msg/SocialDecision.msg").touch()
+    (share / "model").mkdir()
+    (share / "model/stgcnn_eth.onnx").write_text("model")
     stub = install / "bin/ros2"
     stub.parent.mkdir()
     stub.write_text(f'#!/bin/bash\nif [[ "$1" == launch ]]; then printf "ARG %s\\n" "$@"; else echo "{share}"; fi\n')
@@ -52,6 +54,10 @@ def test_defaults_enable_fused_v3_and_can_be_overridden(home):
     assert social(run(home, "social_mode:=off")[1]) == ("off", "fused", "grid")
     assert social(run(home, "social_mode:=shadow", "social_source:=yolo_rgbd")[1]) == ("shadow", "yolo_rgbd", "grid")
     assert social(run(home, "social_planning:=grid")[1]) == ("mppi", "fused", "grid")
+    assert run(home)[1]["social_profile"] == "dual"
+    old = run(home, "social_profile:=full52")[1]
+    assert old["social_profile"] == "full52" and social(old) == ("mppi", "fused", "predictive")
+    assert social(run(home, "social_profile:=eth")[1]) == ("mppi", "fused", "grid")
     assert not any(key.startswith("camera_") for key in run(home)[1])
 
 

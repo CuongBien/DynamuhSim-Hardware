@@ -84,4 +84,5 @@ fi
 /usr/bin/python3 "$pkg/test/check_launch.py"
 ros2 run mecanum_social_grid social_stgcnn --self-test
 ros2 run mecanum_social_grid social_stgcnn --self-test eth
+ros2 run mecanum_social_grid social_stgcnn --self-test dual
 echo "Ready. Source $ws/install/setup.bash for standalone ROS commands."

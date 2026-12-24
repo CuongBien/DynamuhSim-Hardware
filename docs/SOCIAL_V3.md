@@ -1,7 +1,7 @@
 # V3 · Full52 và nhường đường sớm trong MPPI
 
 V3 dùng `social_mode:=mppi social_profile:=full52 social_planning:=predictive`.
-Đây là mặc định của mọi launch điều hướng, với `social_weight:=8.0`. Thêm
+Mặc định hiện nay là [V4](SOCIAL_V4.md), V3 giữ lại để đối chứng. Cả hai dùng `social_weight:=8.0`. Thêm
 `social_planning:=grid` để dùng cách chấm cũ. ETH chỉ dùng được với `grid`. Launch từ chối kết hợp V3 với ETH, shadow hoặc off. Demo tổng hợp
 `--synthetic` chỉ chạy dự báo, nên không dùng để kiểm tra quyết định của MPPI.
 
@@ -43,7 +43,7 @@ bash start_social_demo.sh --navigate drive_mode:=mecanum social_profile:=full52 
 
 Với Website, đặt cùng `DYNAMUHSIM_WS` rồi dùng
 `bash start_web_nav.sh rviz:=true`. Script này mặc định chọn `social_mode:=mppi`,
-`social_source:=fused` và V3, có thể ghi đè từng tham số. `social_mode:=off` để chạy nền.
+`social_source:=fused` và V4. Thêm `social_profile:=full52` để chạy V3. `social_mode:=off` để chạy nền.
 Web giữ chuỗi điều khiển riêng của dự án. Kiểm tra cấu hình bảo vệ của phiên
 web vì mặc định các lớp depth và traversability khác demo độc lập.
 

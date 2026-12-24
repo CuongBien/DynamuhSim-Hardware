@@ -47,7 +47,7 @@ def test_live_camera_uses_local_owner_with_explicit_motor_gate(tmp_path, drive, 
 def test_synthetic_needs_no_map_and_never_starts_navigation():
     cmd = command(invoke("--synthetic", "map:=/missing.yaml", "scenario:=turning"))
     assert cmd == ["ros2", "launch", "mecanum_social_grid", "social_demo.launch.py",
-                   "scenario:=turning", "rviz:=true", "social_backend:=tensorrt", "social_profile:=full52"]
+                   "scenario:=turning", "rviz:=true", "social_backend:=tensorrt", "social_profile:=dual"]
 
 
 @pytest.mark.parametrize("mode", [("--synthetic",), (), ("--navigate",)])
@@ -58,8 +58,8 @@ def test_eth_profile_forwarded_without_changing_mode(tmp_path, mode):
     full = command(invoke(*args))
     eth = command(invoke(*args, "social_profile:=eth"))
     assert "social_profile:=eth" in eth
-    # Predictive planning exists only for Full52, so ETH falls back to grid.
-    assert eth == [s.replace("social_profile:=full52", "social_profile:=eth")
+    # ETH alone has no predictive planning, so it falls back to grid.
+    assert eth == [s.replace("social_profile:=dual", "social_profile:=eth")
                    .replace("social_planning:=predictive", "social_planning:=grid") for s in full]
     assert invoke(*args, "social_profile:=typo").returncode == 2
 
@@ -168,12 +168,13 @@ def test_navigation_uses_predictive_planning_by_default(tmp_path):
         assert f"social_planning:={planning}" in command(invoke(*args, f"map:={path}"))
 
 
-def test_predictive_requires_live_full52_mppi(tmp_path):
+def test_predictive_requires_live_mppi(tmp_path):
     path = tmp_path / "test.yaml"
     path.touch()
     args = [f"map:={path}", "social_planning:=predictive"]
     cmd = command(invoke("--navigate", *args))
-    assert "social_planning:=predictive" in cmd and "social_profile:=full52" in cmd
+    assert "social_planning:=predictive" in cmd and "social_profile:=dual" in cmd
+    assert "social_profile:=full52" in command(invoke("--navigate", *args, "social_profile:=full52"))
     assert "social_mode:=mppi" in cmd
     for extra in [(), ("--synthetic",), ("--navigate", "social_profile:=eth"),
                   ("--navigate", "social_mode:=off"), ("--navigate", "social_planning:=bad")]:

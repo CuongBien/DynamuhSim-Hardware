@@ -13,7 +13,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     config = str(Path(get_package_share_directory("mecanum_social_grid")) / "rviz/social_depth.rviz")
     return LaunchDescription([
-        DeclareLaunchArgument("social_profile", default_value="full52", choices=["full52", "eth"]),
+        DeclareLaunchArgument("social_profile", default_value="dual", choices=["dual", "full52", "eth"]),
         DeclareLaunchArgument("scenario", default_value="crossing", choices=["crossing", "turning", "standing"]),
         DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("social_backend", default_value=EnvironmentVariable("DYNAMUHSIM_SOCIAL_BACKEND", default_value="tensorrt"), choices=["tensorrt", "cpu"]),

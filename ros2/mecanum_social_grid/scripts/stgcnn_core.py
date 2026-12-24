@@ -22,10 +22,17 @@ class Profile:
     step_ns: int
     units_per_metre: float
     digest: str
+    track_ns: int = 0  # spacing of the tracked history, when it differs from the grid step
+    horizon_ns: int = 0
+
+    @property
+    def history_ns(self):
+        return self.track_ns or self.step_ns
 
     def status(self):
         return {"social_profile": self.name, "step_ns": self.step_ns,
-                "history_s": 7 * self.step_ns / 1e9, "horizon_s": 12 * self.step_ns / 1e9}
+                "history_s": 7 * self.history_ns / 1e9,
+                "horizon_s": (self.horizon_ns or 12 * self.step_ns) / 1e9}
 
 
 FULL52 = Profile("full52", "stgcnn.onnx", STEP_NS, 10.0,
@@ -33,6 +40,22 @@ FULL52 = Profile("full52", "stgcnn.onnx", STEP_NS, 10.0,
 ETH = Profile("eth", "stgcnn_eth.onnx", 400_000_000, 1.0,
               "7feb9555f816412e6763563b4f7b747984865b566a28e87faf926c3d920ff4a5")
 PROFILES = {p.name: p for p in (FULL52, ETH)}
+# Both checkpoints together: Full52 up to 1.2 s, then the authors' ETH checkpoint up to 4.8 s.
+# The grid covers 2.4 s, enough for the whole 1.75 s MPPI rollout plus the observation age.
+DUAL = Profile("dual", "", 200_000_000, 1.0, "", STEP_NS, 4_800_000_000)
+PROFILE_NAMES = (DUAL.name, *PROFILES)
+SAMPLES = 49  # forecast of one person every 100 ms, 0..4.8 s
+
+# Fitted as in tools/calibrate_dual.py on the five ETH/UCY scenes of the authors' repository, each
+# scored with the checkpoint that never saw it. One value per 0.4 s step.
+# Weight of the network against constant velocity in the displacement after 1.2 s.
+WEIGHT_STRAIGHT = np.array([.05, .08, .10, .14, .19, .24, .27, .29, .33, .36, .38, .40])
+WEIGHT_TURNING = np.array([.14, .18, .20, .23, .27, .30, .31, .32, .35, .38, .39, .42])
+# The networks give one Gaussian per step. Summing them as if steps were independent is far too
+# confident, so the variance is scaled until 80 % of the true positions fall in the 80 % ellipse.
+VARIANCE_SCALE = np.array([3.0, 5.3, 6.8, 4.4, 4.5, 5.2, 5.9, 6.9, 7.8, 8.7, 9.3, 9.5])
+STILL_SIGMA = np.array([.02, .03, .06, .09, .13, .18, .24, .30, .37, .50, .58, .67])
+TRACK_SIGMA = 0.05  # tracker position noise, metres
 
 
 def checked_profile(path, data):
@@ -47,6 +70,8 @@ def preview_slice(costs, step_ns):
     """Same +0.6 s RViz preview for both profiles, as interpolated by MPPI."""
     if step_ns == STEP_NS:
         return costs[6]
+    if step_ns == DUAL.step_ns:
+        return costs[3]
     return np.rint((costs[1].astype(np.float32) + costs[2]) * .5).astype(np.uint8)
 
 
@@ -87,32 +112,112 @@ class Predictor:
         else:
             raise ValueError("social backend must be tensorrt or cpu")
 
-    def __call__(self, history):
+    def params(self, history):
+        """The five output channels per person and step: mean x, y, log sigma x, y and correlation."""
         h = np.asarray(history, np.float32)
         v, lap = graph(h, self.profile.units_per_metre)
         params = self.net(v, lap) if self.backend == "tensorrt" else self.net.run(["params"], {"v": v, "a": lap})[0]
         if params.shape != (1, 5, 12, len(h)) or not np.isfinite(params).all():
             raise ValueError("Invalid STGCNN output")
-        delta = params[0, :2].transpose(2, 1, 0)
+        return h, params[0]
+
+    def __call__(self, history):
+        h, params = self.params(history)
+        delta = params[:2].transpose(2, 1, 0)
         return h[:, -1:] + delta.cumsum(axis=1) / self.profile.units_per_metre
 
-    def raster(self, center, paths, *, with_mask=True):
+    def distribution(self, history):
+        """Mean displacement (N, 12, 2) and accumulated, still uncalibrated covariance in metres."""
+        _, params = self.params(history)
+        scale = self.profile.units_per_metre
+        mean = params[:2].transpose(2, 1, 0).cumsum(axis=1) / scale
+        # The clip only guards exp() against a corrupt output, training values are around -3..0.
+        sx, sy = np.exp(np.clip(params[2:4], -8.0, 3.0)).transpose(0, 2, 1).astype(float) / scale
+        rho = np.tanh(params[4]).T.clip(-0.99, 0.99)
+        cov = np.stack([sx**2, rho * sx * sy, rho * sx * sy, sy**2], -1).reshape(*sx.shape, 2, 2)
+        return mean.astype(float), cov.cumsum(axis=1)
+
+    def raster(self, center, paths, covs=None, *, with_mask=True):
         if self.backend == "tensorrt" and len(paths):
-            return self.net.raster(center, paths, with_mask=with_mask)
+            return self.net.raster(center, paths, covs, with_mask=with_mask)
         # An empty scene needs only a zero grid, with no GPU work.
-        return raster(center, paths, with_mask=with_mask)
+        return raster(center, paths, covs, with_mask=with_mask)
 
     def close(self):
         if self.backend == "tensorrt":
             self.net.close()
 
 
-def raster(center, paths, *, with_mask=True):
+class DualPredictor:
+    """Full52 for the next 1.2 s and the authors' ETH checkpoint for the intention beyond it."""
+
+    profile = DUAL
+
+    def __init__(self, folder, backend=None):
+        self.near = Predictor(folder / FULL52.filename, backend)
+        self.far = Predictor(folder / ETH.filename, backend)
+        self.backend = self.near.backend
+
+    def __call__(self, histories, long_histories, velocities, turning):
+        """Return calibrated mean paths (N, 49, 2) and covariances (N, 49, 2, 2) in odom."""
+        h = np.asarray(histories, float)
+        held = np.linalg.norm(np.ptp(h, axis=1), axis=1) < 0.08
+        near, near_cov = self.near.distribution(h)
+        far, far_cov = self.far.distribution(long_histories)
+        path, cov = combine(near, near_cov, far, far_cov, np.asarray(velocities, float), np.asarray(turning, bool))
+        path[held] = 0.0
+        t = np.arange(SAMPLES) * 0.1
+        still = np.interp(t, np.arange(13) * 0.4, np.r_[0.0, STILL_SIGMA])
+        cov[held] = (still**2)[:, None, None] * np.eye(2)
+        return h[:, -1:] + path, cov + TRACK_SIGMA**2 * np.eye(2), held
+
+    def raster(self, center, paths, covs=None, *, with_mask=True):
+        return self.near.raster(center, paths, covs, with_mask=with_mask)
+
+    def close(self):
+        self.near.close()
+        self.far.close()
+
+
+def combine(near, near_cov, far, far_cov, velocity, turning):
+    """Join displacements from the last observation: Full52 to 1.2 s, then ETH blended with velocity."""
+    knots = np.arange(1, 13) * 0.4
+    weight = np.where(turning[:, None], WEIGHT_TURNING, WEIGHT_STRAIGHT)[..., None]
+    blend = weight * far + (1.0 - weight) * velocity[:, None] * knots[:, None]
+    path, cov = np.zeros((len(near), SAMPLES, 2)), np.zeros((len(near), SAMPLES, 2, 2))
+    path[:, 1:13] = near
+    cov[:, 1:13] = near_cov * np.interp(np.arange(1, 13) * 0.1, knots, VARIANCE_SCALE)[:, None, None]
+    mean = near[:, -1:] + blend[:, 3:] - blend[:, 2:3]
+    spread = (near_cov[:, -1:] + far_cov[:, 3:] - far_cov[:, 2:3]) * VARIANCE_SCALE[3:, None, None]
+    for j in range(9):  # 0.4 s network steps to 0.1 s samples
+        a, u = 12 + 4 * j, np.arange(1, 5) / 4
+        path[:, a + 1:a + 5] = path[:, a:a + 1] + (mean[:, j:j + 1] - path[:, a:a + 1]) * u[:, None]
+        cov[:, a + 1:a + 5] = cov[:, a:a + 1] + (spread[:, j:j + 1] - cov[:, a:a + 1]) * u[:, None, None]
+    return path, cov
+
+
+def spread_shapes(covs):
+    """Inverse matrix and height of the personal zone averaged over the uncertain position.
+
+    A Gaussian zone of width SIGMA seen through a Gaussian position error stays Gaussian: it
+    becomes wider along the uncertain direction and lower. Without uncertainty it is unchanged.
+    """
+    s = np.asarray(covs, float) + SIGMA**2 * np.eye(2)
+    det = s[..., 0, 0] * s[..., 1, 1] - s[..., 0, 1] ** 2
+    if not np.isfinite(s).all() or (det <= 0).any():
+        raise ValueError("Invalid forecast covariance")
+    return np.stack([s[..., 1, 1] / det, -s[..., 0, 1] / det, s[..., 0, 0] / det,
+                     SIGMA**2 / np.sqrt(det)], -1)
+
+
+def raster(center, paths, covs=None, *, with_mask=True):
     """Thirteen contiguous time planes. Zero cost is not a free-space claim."""
     origin = (np.floor(center / RESOLUTION) - SIZE // 2) * RESOLUTION
     if len(paths) == 0:
         empty = np.zeros((13, SIZE, SIZE), np.uint8)
         return origin, empty, empty if with_mask else None
+    if covs is not None:
+        return origin, *raster_spread(origin, np.asarray(paths, float), spread_shapes(covs), with_mask)
     d2 = np.full((13, SIZE, SIZE), np.inf, np.float32)
     cols = np.arange(SIZE) + 0.5
     margin = max(RADIUS, 4 * SIGMA) / RESOLUTION + 1
@@ -153,3 +258,19 @@ def forecast(predict, ready, warm):
                 }
             )
     return paths, tracks
+
+
+def raster_spread(origin, paths, shapes, with_mask):
+    """CPU reference of the uncertainty-aware CUDA kernel."""
+    if paths.shape[1:] != (13, 2) or not np.isfinite(paths).all():
+        raise ValueError("Invalid path")
+    cells = (np.arange(SIZE) + 0.5) * RESOLUTION
+    delta = paths - origin
+    dx = (cells - delta[..., 0:1])[:, :, None, :]
+    dy = (cells - delta[..., 1:2])[:, :, :, None]
+    ixx, ixy, iyy, height = (shapes[..., i][:, :, None, None] for i in range(4))
+    value = height * np.exp(-0.5 * (ixx * dx**2 + 2 * ixy * dx * dy + iyy * dy**2))
+    costs = np.rint(100 * value.max(axis=0)).astype(np.uint8)
+    if not with_mask:
+        return costs, None
+    return costs, ((dx**2 + dy**2).min(axis=0) <= RADIUS**2).astype(np.uint8) * 100

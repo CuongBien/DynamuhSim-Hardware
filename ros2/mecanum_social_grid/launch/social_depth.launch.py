@@ -75,7 +75,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("social_mode", default_value="shadow", choices=["shadow", "mppi"]),
         DeclareLaunchArgument("social_planning", default_value="grid", choices=["grid", "predictive"]),
-        DeclareLaunchArgument("social_profile", default_value="full52", choices=["full52", "eth"]),
+        DeclareLaunchArgument("social_profile", default_value="dual", choices=["dual", "full52", "eth"]),
         DeclareLaunchArgument("social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"]),
         DeclareLaunchArgument("social_start_yolo", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("yolo_engine_path", default_value="~/.dynamuhsim/models/yolo26n_fp16.engine"),

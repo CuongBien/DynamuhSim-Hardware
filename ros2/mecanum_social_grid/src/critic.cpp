@@ -6,10 +6,12 @@
 #include "pluginlib/class_list_macros.hpp"
 #include "mecanum_social_grid/msg/social_decision.hpp"
 #include "predictive.hpp"
+#include "social_v4.hpp"
 
 namespace mppi::critics
 {
 namespace v3 = social_grid::v3;
+namespace v4 = social_grid::v4;
 
 class SocialGridCritic : public CriticFunction
 {
@@ -24,6 +26,7 @@ class SocialGridCritic : public CriticFunction
   bool reported_ = false, predictive_ = false;
   v3::Config cfg_;
   v3::Memory memory_;
+  v4::Memory memory4_;
   int64_t last_report_ = 0;
 
   bool clear(const v3::Reference & ref)
@@ -43,8 +46,8 @@ class SocialGridCritic : public CriticFunction
     return true;
   }
 
-  v3::Reference reference(
-    const CriticData & data, const std::vector<v3::Person> & people, double stamp)
+  // The route from beside the robot, and the robot's signed offset to the left of it.
+  std::pair<std::vector<v3::Point>, double> route_ahead(const CriticData & data)
   {
     const auto & pos = data.state.pose.pose.position;
     std::vector<v3::Point> path{{pos.x, pos.y}};
@@ -68,14 +71,12 @@ class SocialGridCritic : public CriticFunction
       start = (path[0]-path[1]).dot(left);
       path[0] = path[0]-left*start;
     }
-    const auto & v = data.state.speed.linear;
-    return v3::plan(path, std::hypot(v.x, v.y), people, cfg_, stamp, memory_,
-      [this](const auto & r) {return clear(r);}, start);
+    return {path, start};
   }
 
   void report(
     const rclcpp::Time & now, const Grid * grid, double age,
-    const v3::Reference & ref, const char * action, double spread)
+    const v3::Reference & ref, const char * action, double spread, const v4::Plan * social = nullptr)
   {
     if (!pub_ || (now.nanoseconds() >= last_report_ &&
       now.nanoseconds()-last_report_ < 50000000)) {return;}
@@ -95,6 +96,16 @@ class SocialGridCritic : public CriticFunction
     d.lateral_offset_m = ref.offset;
     d.grid_age_s = age;
     d.weighted_spread = spread;
+    if (social) {
+      const auto & n = social->nominal;
+      d.track_id = n.id;
+      d.hypothesis = n.id ? "dual" : "none";
+      d.ttc_s = n.ttc;
+      d.tcpa_s = n.tcpa;
+      d.dcpa_m = n.id ? n.distance : -1.;
+      d.conflict_probability = n.id ? n.probability : -1.;
+      d.person_left_probability = social->left;
+    }
     pub_->publish(d);
   }
 
@@ -116,7 +127,7 @@ public:
       param(cfg_.decel, "deceleration", 0.30, ParameterType::Static);
       param(cfg_.passing, "passing_separation", 0.45, ParameterType::Static);
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
-      RCLCPP_INFO(logger_, "V3 Full52 predictive critic, 3.5 s, separation %.2f m", cfg_.radius);
+      RCLCPP_INFO(logger_, "Predictive social critic (V3 geometry, V4 probabilities), 3.5 s, separation %.2f m", cfg_.radius);
     }
     if (!(weight_ >= 0 && std::isfinite(weight_) && max_age_ > 0 && max_age_ < 1.2 &&
       cfg_.valid())) {
@@ -141,6 +152,7 @@ public:
         g->header.stamp, clock_->get_clock_type())).seconds() : -1.;
     if (age < 0 || age > max_age_) {
       memory_ = {};
+      memory4_ = {};
       report(now, g.get(), age, {}, "BASE", 0.);
       RCLCPP_WARN_THROTTLE(logger_, *clock_, 3000, "Social grid unavailable, using base critics only");
       return;
@@ -153,9 +165,23 @@ public:
     if (!used || !(data.model_dt > 0.) || !traj.x.shape(0)) {return;}
     v3::Reference ref;
     std::vector<v3::Person> people;
+    v4::Plan social;
+    std::vector<v4::Zone> zones;
+    const bool probabilistic = predictive_ && v4::available(*g);
     if (predictive_) {
-      people = v3::hypotheses(*g, age);
-      ref = reference(data, people, rclcpp::Time(g->header.stamp).seconds());
+      const auto [path, start] = route_ahead(data);
+      const auto & v = data.state.speed.linear;
+      const double speed = std::hypot(v.x, v.y), stamp = rclcpp::Time(g->header.stamp).seconds();
+      auto free = [this](const auto & r) {return clear(r);};
+      if (probabilistic) {
+        const auto persons = v4::read(*g, age);
+        social = v4::plan(path, speed, persons, cfg_, stamp, memory4_, free, start);
+        ref = social.ref;
+        zones = v4::zones(ref, persons, cfg_);
+      } else {
+        people = v3::hypotheses(*g, age);
+        ref = v3::plan(path, speed, people, cfg_, stamp, memory_, free, start);
+      }
     }
     float low = std::numeric_limits<float>::infinity(), high = 0.f;
     for (size_t b = 0; b < traj.x.shape(0); ++b) {
@@ -174,13 +200,16 @@ public:
           };
         // The grid spans 0.45 m around everyone and would veto a deliberate close pass.
         // penalty() still scores every person, at full separation unless they stand still.
-        cost = (ref.squeeze ? 0.f : cost + peak) + v3::penalty(ref, people, cfg_, steps*data.model_dt, sample);
+        const double duration = steps*data.model_dt;
+        cost = (ref.squeeze ? 0.f : cost + peak) + (probabilistic ?
+          v4::penalty(ref, zones, duration, sample) : v3::penalty(ref, people, cfg_, duration, sample));
       }
       data.costs(b) += static_cast<float>(weight_) * cost;
       low = std::min(cost, low);
       high = std::max(cost, high);
     }
-    report(now, g.get(), age, ref, people.empty() ? "GRID" : ref.action(), weight_*(high-low));
+    report(now, g.get(), age, ref, people.empty() && zones.empty() ? "GRID" : ref.action(),
+      weight_*(high-low), probabilistic ? &social : nullptr);
     if (!reported_ && high > low + 1.e-5f) {
       RCLCPP_INFO(logger_, "SocialGridCritic active, weighted spread %.6f", weight_ * (high-low));
       reported_ = true;

@@ -19,14 +19,14 @@ Xem [docs/NETWORK_RELIABILITY_REPORT.md](docs/NETWORK_RELIABILITY_REPORT.md) và
 
 Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
 chỉnh cung cấp khoảng cách. Tracker nối các vị trí trong `odom` theo ID trước
-khi Social-STGCNN dự báo 1,2 giây (Full52 mặc định) hoặc 4,8 giây
-(`social_profile:=eth`, cần 2,8 giây lịch sử). `social_mode:=mppi` đưa lưới dự báo
+khi Social-STGCNN dự báo 4,8 giây (`social_profile:=dual`, mặc định, ghép Full52 với
+checkpoint ETH của tác giả, chỉ cần 0,7 giây lịch sử). `social_mode:=mppi` đưa lưới dự báo
 vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụm hình học cũ.
 Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
 
-[V3 nhường đường sớm](docs/SOCIAL_V3.md) dùng Full52 với
-`social_mode:=mppi social_profile:=full52 social_planning:=predictive`.
-V3 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
+[V4 tránh người theo xác suất](docs/SOCIAL_V4.md) dùng cả 5 kênh của mạng. Thêm
+`social_profile:=full52` để chạy lại [V3](docs/SOCIAL_V3.md) khi đối chứng.
+V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
 Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định map `corridor_ktx109`:

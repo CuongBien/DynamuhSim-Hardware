@@ -47,6 +47,26 @@ class Track:
     def history(self, t, step_ns):
         return resample(self.samples, t, step_ns)
 
+    def long_history(self, t, xy, step_ns):
+        """Eight samples ending at xy. The part before the first observation is extended backwards.
+
+        On the ETH/UCY scenes this costs no accuracy from 0.8 s of real history on, so a person
+        does not have to be watched for 2.8 s before the long forecast starts.
+        """
+        samples = list(self.samples)
+        if samples[-1][0] != t:
+            samples.append((t, xy))
+        stamps = np.array([s for s, _ in samples], np.int64) - t
+        points = np.array([p for _, p in samples], float)
+        points[-1] = xy
+        query = np.arange(-7, 1) * step_ns
+        result = np.column_stack([np.interp(query, stamps, z) for z in points.T])
+        missing = query < stamps[0]
+        if missing.any() and stamps[0] < 0:
+            velocity = (points[-1] - points[0]) / -stamps[0]
+            result[missing] = points[0] + velocity * (query[missing] - stamps[0])[:, None]
+        return result
+
     def coast(self, t, step_ns):
         """Extend a fully observed history to t through a detection gap. Never stores the guess."""
         last, xy = self.samples[-1]

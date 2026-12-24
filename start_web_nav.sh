@@ -8,8 +8,8 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_mode:=off         Baseline navigation without AI
   social_mode:=shadow      Show AI predictions without feeding MPPI
   social_mode:=mppi        Feed AI predictions into MPPI for either drive mode (default)
-  social_planning:=predictive V3 early yielding (default with mppi and full52), or grid
-  social_profile:=full52   Full52 1.2 s (default) or eth for 4.8 s forecasts
+  social_planning:=predictive early yielding and passing (default with mppi), or grid
+  social_profile:=dual     Full52 + ETH, 4.8 s with uncertainty (default), full52 (V3) or eth
   social_source:=fused     LiDAR + YOLO RGB-D tracking (default), yolo_rgbd, or depth
   rviz:=true              Open prediction demo view when social is enabled
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
@@ -58,9 +58,9 @@ option() {
 }
 SOCIAL_MODE="$(option social_mode mppi "$@")"
 SOCIAL_SOURCE="$(option social_source fused "$@")"
-SOCIAL_PROFILE="$(option social_profile full52 "$@")"
+SOCIAL_PROFILE="$(option social_profile dual "$@")"
 SOCIAL_PLANNING=grid
-if [[ "$SOCIAL_MODE" == mppi && "$SOCIAL_PROFILE" == full52 ]]; then SOCIAL_PLANNING=predictive; fi
+if [[ "$SOCIAL_MODE" == mppi && "$SOCIAL_PROFILE" != eth ]]; then SOCIAL_PLANNING=predictive; fi
 SOCIAL_PLANNING="$(option social_planning "$SOCIAL_PLANNING" "$@")"
 if [[ "$SOCIAL_MODE" != off ]]; then
   social_share="$(ros2 pkg prefix --share mecanum_social_grid)" || social_share=""
@@ -69,7 +69,7 @@ if [[ "$SOCIAL_MODE" != off ]]; then
     echo "Baseline navigation without AI: add social_mode:=off" >&2
     exit 1
   fi
-  if [[ "$SOCIAL_PROFILE" == eth && ! -s "$social_share/model/stgcnn_eth.onnx" ]]; then
+  if [[ "$SOCIAL_PROFILE" != full52 && ! -s "$social_share/model/stgcnn_eth.onnx" ]]; then
     echo "ETH is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
     exit 1
   fi
@@ -130,5 +130,6 @@ exec ros2 launch dynamuhsim_navigation navigation.launch.py \
   "social_mode:=$SOCIAL_MODE" \
   "social_source:=$SOCIAL_SOURCE" \
   "social_planning:=$SOCIAL_PLANNING" \
+  "social_profile:=$SOCIAL_PROFILE" \
   "${EXTRA_ARGS[@]}" \
   "$@"

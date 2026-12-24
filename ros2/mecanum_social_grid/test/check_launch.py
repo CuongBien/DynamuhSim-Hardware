@@ -41,10 +41,11 @@ class LaunchTests(unittest.TestCase):
             explicit = self.drive_context(social_backend="cpu")
         self.assertEqual(default["social_backend"], "tensorrt")
         self.assertEqual(explicit["social_backend"], "cpu")
-        self.assertEqual(default["social_profile"], "full52")
+        self.assertEqual(default["social_profile"], "dual")
         self.assertEqual(self.drive_context(social_profile="eth")["social_profile"], "eth")
         for mode in ("shadow", "mppi"):
-            self.assertEqual(runtime(social_mode=mode), runtime(social_mode=mode, social_profile="eth"))
+            for profile in ("eth", "full52"):
+                self.assertEqual(runtime(social_mode=mode), runtime(social_mode=mode, social_profile=profile))
 
     def drive_context(self, **options):
         context = LaunchContext()
@@ -55,14 +56,14 @@ class LaunchTests(unittest.TestCase):
         LAUNCH["_validate_drive_mode"](context)
         return context.launch_configurations
 
-    def test_v3_requires_full52_mppi_and_preserves_safety(self):
+    def test_predictive_requires_mppi_and_preserves_safety(self):
         default = self.drive_context()
         self.assertEqual([default[k] for k in ("social_mode", "social_planning", "social_source", "social_weight")],
                          ["mppi", "predictive", "fused", "8.0"])
         for options in ({"social_mode": "off"}, {"social_mode": "shadow"}, {"social_profile": "eth"}):
             self.assertEqual(self.drive_context(**options)["social_planning"], "grid")
-        for mode, profile in (("off", "full52"), ("shadow", "full52"), ("mppi", "eth")):
-            with self.assertRaisesRegex(ValueError, "V3 requires"):
+        for mode, profile in (("off", "dual"), ("shadow", "dual"), ("shadow", "full52"), ("mppi", "eth")):
+            with self.assertRaisesRegex(ValueError, "predictive requires"):
                 runtime(social_mode=mode, social_profile=profile, social_planning="predictive")
         for strafe in ("true", "false"):
             opts = dict(social_mode="mppi", allow_strafe=strafe, use_traversability_safety="true")

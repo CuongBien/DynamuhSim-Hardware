@@ -6,3 +6,11 @@ float32[13] y
 float32 vx
 float32 vy
 bool turning
+# V4 (social_profile dual), empty otherwise. Both checkpoints joined and calibrated:
+# mean position and covariance of this person every 100 ms, 49 samples = 0..4.8 s.
+float32[<=49] mean_x
+float32[<=49] mean_y
+float32[<=49] cov_xx
+float32[<=49] cov_xy
+float32[<=49] cov_yy
+bool standing

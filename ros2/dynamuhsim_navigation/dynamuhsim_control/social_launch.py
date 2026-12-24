@@ -16,17 +16,18 @@ def social_arguments():
             description="Social-STGCNN. mppi (default) lets forecasts steer the robot, shadow only shows them.",
         ),
         DeclareLaunchArgument(
-            "social_profile", default_value="full52", choices=["full52", "eth"],
-            description="Social-STGCNN checkpoint and prediction step: Full52 100 ms or ETH 400 ms.",
+            "social_profile", default_value="dual", choices=["dual", "full52", "eth"],
+            description="dual (default): Full52 for 1.2 s, then the authors' ETH checkpoint to 4.8 s, with "
+                        "calibrated uncertainty. full52 or eth run one checkpoint alone.",
         ),
         DeclareLaunchArgument(
             "social_planning",
             default_value=PythonExpression([
                 "'predictive' if '", LaunchConfiguration("social_mode"), "' == 'mppi' and '",
-                LaunchConfiguration("social_profile"), "' == 'full52' else 'grid'",
+                LaunchConfiguration("social_profile"), "' != 'eth' else 'grid'",
             ]),
             choices=["grid", "predictive"],
-            description="predictive yields, stops or passes people early. It requires Full52 and MPPI.",
+            description="predictive yields, stops or passes people early. It requires MPPI and dual or full52.",
         ),
         DeclareLaunchArgument(
             "social_source", default_value="fused", choices=["yolo_rgbd", "fused", "depth"],
@@ -54,9 +55,9 @@ def social_settings(context):
         return LaunchConfiguration(name, default=default).perform(context)
 
     mode, planning = value("social_mode", "off"), value("social_planning", "grid")
-    profile = value("social_profile", "full52")
-    if planning == "predictive" and (mode != "mppi" or profile != "full52"):
-        raise ValueError("V3 requires social_mode:=mppi and social_profile:=full52")
+    profile = value("social_profile", "dual")
+    if planning == "predictive" and (mode != "mppi" or profile == "eth"):
+        raise ValueError("predictive requires social_mode:=mppi and social_profile:=dual or full52")
     return mode, planning, profile, value("social_weight", str(DEFAULT_WEIGHT))
 
 

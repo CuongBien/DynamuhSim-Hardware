@@ -16,8 +16,8 @@ Options:
   keepout_mask:=/path/mask.yaml                 Tự chọn <map>_keepout.yaml nếu tồn tại
   keepout_mask:=                               Bỏ keepout, kể cả khi có file tự chọn
   social_mode:=shadow|mppi|off                  Mặc định shadow; --navigate mặc định mppi
-  social_planning:=grid|predictive             Mặc định predictive (V3) khi dùng mppi + full52
-  social_profile:=full52|eth                    Full52 +1,2 s (mặc định) hoặc ETH +4,8 s
+  social_planning:=grid|predictive             Mặc định predictive khi dùng mppi + dual/full52
+  social_profile:=dual|full52|eth               Full52 + ETH +4,8 s (mặc định), Full52 +1,2 s hoặc ETH +4,8 s
   social_source:=yolo_rgbd|depth               YOLO + depth căn chỉnh (mặc định) hoặc hình học cũ
   social_start_yolo:=false                     Dùng node YOLO ngoài đang phát /perception/human_detections
   yolo_engine_path:=/path/model.engine          Đổi engine YOLO26n TensorRT
@@ -45,7 +45,7 @@ map_yaml="$HOME/maps/corridor_ktx109.yaml"
 keepout_yaml=""
 keepout_explicit=false
 social_mode=""
-social_profile=full52
+social_profile=dual
 social_planning=""
 social_source=""
 social_backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
@@ -90,13 +90,14 @@ done
 
 [[ -z "$social_planning" || "$social_planning" == grid || "$social_planning" == predictive ]] || fail "social_planning phải là grid hoặc predictive."
 case "$social_profile" in
+  dual) history=0,7; horizon=4,8 ;;
   full52) history=0,7; horizon=1,2 ;;
   eth) history=2,8; horizon=4,8 ;;
-  *) fail "social_profile phải là full52 hoặc eth." ;;
+  *) fail "social_profile phải là dual, full52 hoặc eth." ;;
 esac
 command=(ros2 launch)
 if [[ "$synthetic" == true ]]; then
-  [[ "$social_planning" != predictive ]] || fail "--synthetic không chạy MPPI V3."
+  [[ "$social_planning" != predictive ]] || fail "--synthetic không chạy MPPI."
   [[ "$navigate" == false ]] || fail "--synthetic không dùng cùng --navigate."
   [[ "$flat_floor_demo" == false ]] || fail "flat_floor_demo chỉ dùng với camera thật."
   [[ "$traversability_safety" == true ]] || fail "use_traversability_safety chỉ dùng với camera thật."
@@ -112,10 +113,10 @@ else
   [[ -n "$social_mode" ]] || { if [[ "$navigate" == true ]]; then social_mode=mppi; else social_mode=shadow; fi; }
   [[ "$social_mode" == off || "$social_mode" == shadow || "$social_mode" == mppi ]] || fail "social_mode phải là off, shadow hoặc mppi."
   if [[ -z "$social_planning" ]]; then
-    if [[ "$social_mode" == mppi && "$social_profile" == full52 ]]; then social_planning=predictive; else social_planning=grid; fi
+    if [[ "$social_mode" == mppi && "$social_profile" != eth ]]; then social_planning=predictive; else social_planning=grid; fi
   fi
   if [[ "$social_planning" == predictive ]]; then
-    [[ "$social_mode" == mppi && "$social_profile" == full52 ]] || fail "V3 cần social_mode:=mppi và social_profile:=full52."
+    [[ "$social_mode" == mppi && "$social_profile" != eth ]] || fail "predictive cần social_mode:=mppi và social_profile:=dual hoặc full52."
   fi
   [[ -f "$map_yaml" ]] || fail "Không tìm thấy map: $map_yaml. Dùng map:=/đường/dẫn/map.yaml."
   if [[ "$keepout_explicit" == false && -f "${map_yaml%.yaml}_keepout.yaml" ]]; then
@@ -196,7 +197,7 @@ if [[ "$synthetic" == true || "$social_mode" != off ]]; then
   social_share="$(ros2 pkg prefix --share mecanum_social_grid)" || fail "Chưa cài mecanum_social_grid. Chạy bash setup_social.sh."
   [[ -f "$social_share/launch/social_demo.launch.py" ]] || fail "Overlay cũ chưa có demo. Chạy lại bash setup_social.sh."
   [[ "$social_planning" != predictive || -f "$social_share/msg/SocialDecision.msg" ]] || fail "Workspace $robot_ws chưa có V3. Chạy lại bash setup_social.sh."
-  [[ "$social_profile" != eth || -s "$social_share/model/stgcnn_eth.onnx" ]] || fail "Workspace $robot_ws chưa có ETH. Chạy lại bash setup_social.sh."
+  [[ "$social_profile" == full52 || -s "$social_share/model/stgcnn_eth.onnx" ]] || fail "Workspace $robot_ws chưa có ETH. Chạy lại bash setup_social.sh."
 fi
 native_args=(--workspace "$robot_ws" --backend "$social_backend")
 if [[ "$synthetic" == true ]]; then native_args+=(--synthetic); fi
