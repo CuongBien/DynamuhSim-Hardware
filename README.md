@@ -15,6 +15,8 @@ Thứ tự chạy: `./start_web_nav.sh` → `bash ~/pbl6-web-bridge/jetson_bridg
 Xem [docs/NETWORK_RELIABILITY_REPORT.md](docs/NETWORK_RELIABILITY_REPORT.md) và
 [docs/NETWORK_TROUBLESHOOTING.md](docs/NETWORK_TROUBLESHOOTING.md).
 
+**Bắt đầu ở đây:** [Hướng dẫn chạy từ đầu](HUONG_DAN_TU_DAU.md), từ cài đặt, quét bản đồ tới điều khiển bằng website.
+
 ## D435i RGB-D, YOLO26n và Social-STGCNN trên Jetson Orin Nano
 
 Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
