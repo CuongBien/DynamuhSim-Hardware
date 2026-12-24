@@ -7,20 +7,28 @@ Dùng ROS 2 Jazzy trên Jetson đã chạy được E09. Lái bằng bàn phím,
 | ESP32-S3, RPLIDAR C1 | Điều khiển bánh xe, odometry và quét bản đồ |
 | D435i | Depth, YOLO, Social-STGCNN và kiểm tra mặt sàn theo E09 |
 
-## 1. Clone và build trên Jetson
+## 1. Clone, build và nạp ESP32
 
 Mở terminal mới. Dùng thư mục và workspace riêng để tránh lấy nhầm bản build cũ. Giữ nguyên thư mục mã sau khi build.
 
 ```bash
 cd "$HOME"
-git clone --single-branch -b codex/e09-depth-stgcnn-mppi-roomnum \
+git clone --single-branch -b feat/refactor-hardware \
   https://github.com/CuongBien/DynamuhSim-Hardware.git DynamuhSim-Rooms
 cd ~/DynamuhSim-Rooms
 export DYNAMUHSIM_WS="$HOME/dynamuhsim_rooms_ws"
 bash setup_social.sh
 ```
 
-Chờ `Social-STGCNN self-test OK` và dòng `Ready`. Dùng JetPack, CUDA, TensorRT và các driver E09 sẵn có. Không cần nạp lại ESP32. Nếu thiếu gói ROS hoặc OpenCV, cài các gói còn thiếu rồi build lại.
+Nếu đã có `~/DynamuhSim-Rooms` từ hướng dẫn cũ, thay lệnh `git clone` bằng khối sau rồi chạy tiếp từ `export`.
+
+```bash
+cd ~/DynamuhSim-Rooms
+git remote set-branches --add origin feat/refactor-hardware
+git fetch origin && git switch feat/refactor-hardware && git pull
+```
+
+Chờ `Social-STGCNN self-test OK` và dòng `Ready`. Dùng JetPack, CUDA, TensorRT và các driver E09 sẵn có. Nếu thiếu gói ROS hoặc OpenCV, cài các gói còn thiếu rồi build lại.
 
 ```bash
 sudo apt update
@@ -36,6 +44,18 @@ CONVERT_PYTHON=/path/venv/bin/python bash ros2/dynamuhsim_perception/scripts/bui
 ```
 
 Bản FP16 được chuyển bằng NVIDIA ModelOpt AutoCast vì TensorRT 11 đã bỏ `--fp16`. Cách cài ModelOpt nằm ở đầu script. Nếu không có ModelOpt, thêm hai tham số cuối `"$HOME/.dynamuhsim/models/yolo26n_fp32.engine" fp32` rồi truyền `yolo_engine_path:=` tới file đó khi chạy.
+
+**Nạp ESP32 trước khi chạy robot.** Nhánh này dùng 460800 baud cho ESP32 và Agent ([config.md](config.md), mục 1). ESP32 còn firmware 115200 sẽ mất IMU, encoder và lệnh lái. Bỏ qua lệnh nạp nếu ESP32 đã có bản này.
+
+Ngắt nguồn công suất motor, rồi chạy trong `~/DynamuhSim-Rooms`. Lệnh đầu dừng mọi phiên robot, kể cả web bridge. Lần build đầu cần mạng và mất khoảng 6 phút.
+
+```bash
+bash stop_robot.sh
+~/.platformio/penv/bin/pio run -e esp32s3_microros -t upload --upload-port /dev/dynamuhsim_base
+bash hardware_tests/jetson_check/run_hw_check.sh --only base
+```
+
+Lệnh cuối không được có FAIL. Kết luận `INCOMPLETE` là bình thường vì chỉ đo ESP32. Nếu báo `OLD_BAUD`, ESP32 vẫn là bản cũ, hãy nạp lại. Sau khi nạp, không chạy các nhánh cũ còn dùng 115200.
 
 ## 2. Chuẩn bị các terminal
 
