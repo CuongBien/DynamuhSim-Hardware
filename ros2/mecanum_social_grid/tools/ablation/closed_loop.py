@@ -38,20 +38,25 @@ def cut(head, every_s):
     return out
 
 
-def serialized(stamp, paths, sent=()):
-    """Grid of these paths and the forecasts sent with it, in the frame of the scene."""
+def serialized(stamp, paths, sent=(), covs=None):
+    """Grid of these paths and the forecasts sent with it, in the frame of the scene. covs: the grid of dual."""
     from mecanum_social_grid.msg import TrackForecast
     from rclpy.serialization import serialize_message
-    from stgcnn_core import STEP_NS as grid_step, raster
+    from stgcnn_core import DUAL, STEP_NS as grid_step, raster
     from stgcnn_node import grid_message
     from std_msgs.msg import Header
 
-    origin, costs, _ = raster(CENTRE, paths, with_mask=False)
+    origin, costs, _ = raster(CENTRE, paths, covs, with_mask=False)
     header = Header(frame_id="odom")
     header.stamp.sec, header.stamp.nanosec = divmod(int(stamp), 10**9)
-    grid = grid_message(header, origin, costs, grid_step)
-    grid.forecasts = [TrackForecast(id=key, x=path[:, 0].tolist(), y=path[:, 1].tolist(), vx=float(v[0]), vy=float(v[1]),
-                                    turning=turning) for key, path, v, turning in sent]
+    grid = grid_message(header, origin, costs, grid_step if covs is None else DUAL.step_ns)
+    for key, path, v, turning, more in sent:
+        person = TrackForecast(id=key, x=path[:, 0].tolist(), y=path[:, 1].tolist(), vx=float(v[0]), vy=float(v[1]), turning=turning)
+        if more is not None:
+            mean, cov, person.standing = more
+            person.mean_x, person.mean_y = mean.T.tolist()
+            person.cov_xx, person.cov_xy, person.cov_yy = cov[:, 0, 0].tolist(), cov[:, 0, 1].tolist(), cov[:, 1, 1].tolist()
+        grid.forecasts.append(person)
     return serialize_message(grid)
 
 
@@ -63,14 +68,22 @@ def arriving(scene, frames, delay_ns):
 
     def local(xy):
         return ((np.asarray(xy, float) - [x, y]) @ turn(yaw)).astype(np.float32)
+
+    def local_cov(cov):
+        return turn(yaw).T @ cov @ turn(yaw)
     for k in range(STEPS):
         i = int(np.searchsorted(ready, scene["start"] + k * STEP_NS, "right")) - 1
         if i < 0 or i == used:
             out.append(b"")
             continue
         used, frame = i, frames[i]
-        out.append(serialized(frame["stamp"], [local(path) for _, _, path in frame["people"]], [
-            (key, local(path), np.array([vx, vy]) @ turn(yaw), turning) for key, path, vx, vy, turning in frame["sent"]]))
+        sent = [(key, local(path), np.array([vx, vy]) @ turn(yaw), turning,
+                 more and (local(more[0]), local_cov(more[1]), more[2])) for key, path, vx, vy, turning, more in frame["sent"]]
+        if frame["spread"] is None:
+            out.append(serialized(frame["stamp"], [local(path) for _, _, path in frame["people"]], sent))
+        else:
+            paths, covs = frame["spread"]
+            out.append(serialized(frame["stamp"], local(paths), sent, local_cov(covs)))
     return out
 
 

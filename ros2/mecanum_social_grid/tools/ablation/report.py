@@ -13,7 +13,8 @@ import metrics as m
 
 GROUPS = {"all": "Tất cả", "straight": "Đi thẳng", "turn": "Rẽ ≥ 45°", "stop": "Dừng", "new": "Người mới"}
 HORIZONS = {"0.4": 3, "0.8": 7, "1.2": 11}
-STEPS = (("E1", "E0"), ("E2", "E1"), ("E3", "E2"), ("M0", "E3"), ("M1", "E3"), ("M2", "E3"))
+STEPS = (("E1", "E0"), ("E2", "E1"), ("E3", "E2"), ("M0", "E3"), ("M1", "E3"), ("M2", "E3"),
+         ("V4+", "V4"), ("V4+", "E3"))
 REPEATS = 2000
 
 
@@ -228,7 +229,8 @@ def markdown(facts, table, robust, grid):
     out += [f"- Tập: **{split}**, {len(facts['runs'])} lượt, manifest `{facts['manifest']['name']}` (SHA-256 `{facts['manifest']['sha256'][:16]}…`)"]
     if facts["final"]:
         out += [f"- Trước lần này, thư mục kết quả đã có {facts['earlier_test_runs']} lần chấm tập test. Tập test chỉ nên chấm một lần."]
-    out += [f"- Code: nhánh `{code['branch']}`, commit `{code['commit'][:12]}`; E0 chạy node của `{facts['original']}`",
+    out += [f"- Code: nhánh `{code['branch']}`, commit `{code['commit'][:12]}`; "
+            + ", ".join(f"{n} chạy node của `{commit}`" for n, commit in facts["originals"].items()),
             f"- Máy: {facts['machine']['name']}, {'Jetson' if facts['machine']['jetson'] else '**không phải Jetson**'}, backend `{facts['settings']['backend']}`",
             f"- Tạo lúc {facts['made']}", ""]
     if code["changed"]:
@@ -239,7 +241,9 @@ def markdown(facts, table, robust, grid):
     out += ["## Cấu hình", "", grid_of(["Cấu hình", "Nội dung", "Model", "SHA-256"], [
         [n, c["description"], c["file"] or "không có trọng số", f"`{c['sha256']}`" if c["sha256"] else "-"]
         for n, c in facts["configurations"].items()])]
-    out += [f"E2 và E3 dùng chung dự báo vì chỉ khác nhau trong bộ chấm điểm MPPI. Khác biệt của chúng chỉ có thể thấy ở phần vòng kín.", ""]
+    out += [f"E2 và E3 dùng chung dự báo vì chỉ khác nhau trong bộ chấm điểm MPPI. Khác biệt của chúng chỉ có thể thấy ở phần vòng kín.", "",
+            "V4 và V4+ dùng bộ né V4, các cấu hình khác dùng bộ né V3. Trong 1,2 s đầu, V4 và V4+ lấy đúng đường của Full52 nên sai số ở đây "
+            "bằng cấu hình Full52 có cùng dữ liệu vào (E0 và E3). Báo cáo không chấm dự báo của chúng từ 1,2 đến 4,8 s.", ""]
 
     out += ["## Sai số trên tập chung", "",
             f"{counts['usable']} cửa sổ có vị trí chuẩn, bộ hợp nhất thấy người trong {counts['seen']}. "
@@ -293,7 +297,7 @@ def markdown(facts, table, robust, grid):
                       loop(n, "jerk"), loop(n, "stops", 2), loop(n, "travel", 2)] for n in names])]
 
     out += ["## Độ bền", "", "Nhiễu cộng vào vị trí của `/perception/tracked_objects` và `/perception/human_detections`, mất khung bỏ cả tin của từng cảm biến. "
-            f"Sau đó chạy lại đúng `SensorFusion` của robot. Seed {facts['settings']['seed']}. Mỗi dòng dùng tập chung của ba cấu hình trong điều kiện đó.", ""]
+            f"Sau đó chạy lại đúng `SensorFusion` của robot. Seed {facts['settings']['seed']}. Mỗi dòng dùng tập chung của các cấu hình trong bảng ở điều kiện đó.", ""]
 
     def hard(n, c, q, windows="-", digits=1):
         return cell(find(table="robustness", configuration=n, condition=c, group="all", windows=windows, measure=q), digits)

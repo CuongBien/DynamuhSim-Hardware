@@ -13,7 +13,8 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Header, String
 from ros_predictor import configured_predictor
-from stgcnn_core import RADIUS, RESOLUTION, SIZE, forecast, preview_slice
+from stgcnn_core import DUAL, RADIUS, RESOLUTION, SIZE, forecast, preview_slice
+from stgcnn_node import dual_forecast
 from tracking import Tracker
 from visualization_msgs.msg import MarkerArray
 
@@ -35,7 +36,7 @@ class SocialDemo(Node):
         observations(0, self.scenario)
         self.predict = configured_predictor(self)
         self.profile = self.predict.profile
-        self.tracker = Tracker(self.profile.step_ns)
+        self.tracker = Tracker(self.profile.history_ns)
         self.started = None
         # Absolute demo namespace is intentional: this node cannot feed the live critic.
         self.paths = self.create_publisher(MarkerArray, "/demo/social/paths", 1)
@@ -49,14 +50,18 @@ class SocialDemo(Node):
         stamp = when.nanoseconds
         if self.started is None or (self.tracker.time is not None and stamp <= self.tracker.time):
             self.started = stamp
-            self.tracker = Tracker(self.profile.step_ns)
+            self.tracker = Tracker(self.profile.history_ns)
         t = (stamp - self.started) * 1e-9
         start = perf_counter()
         ready, warm = self.tracker.step(stamp, np.zeros(2), observations(t, self.scenario))
-        if self.predict.stateful:
-            self.predict.observe(self.tracker)
-        paths, tracks = forecast(self.predict, ready, warm, t=stamp)
-        origin, costs, _ = self.predict.raster(np.zeros(2), paths, with_mask=False)
+        if self.profile is DUAL:
+            paths, covs, tracks, _ = dual_forecast(self.predict, self.tracker, stamp, ready, warm)
+            origin, costs, _ = self.predict.raster(np.zeros(2), paths, covs, with_mask=False)
+        else:
+            if self.predict.stateful:
+                self.predict.observe(self.tracker)
+            paths, tracks = forecast(self.predict, ready, warm, t=stamp)
+            origin, costs, _ = self.predict.raster(np.zeros(2), paths, with_mask=False)
         state = {
             **self.profile.status(),
             "source": "synthetic", "mode": "demo",

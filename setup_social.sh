@@ -89,4 +89,5 @@ ros2 run mecanum_social_grid social_stgcnn --self-test eth
 ros2 run mecanum_social_grid social_stgcnn --self-test cv8
 ros2 run mecanum_social_grid social_stgcnn --self-test tutr
 ros2 run mecanum_social_grid social_stgcnn --self-test imm
+ros2 run mecanum_social_grid social_stgcnn --self-test dual
 echo "Ready. Source $ws/install/setup.bash for standalone ROS commands."

@@ -23,7 +23,9 @@ sys.path.insert(0, str(PKG / "scripts"))
 from depth_geometry import read_depth, transform
 import stgcnn_core
 import stgcnn_node
-from stgcnn_core import ETH, FULL52, STEP_NS, Predictor, forecast, graph, raster
+from stgcnn_core import (
+    DUAL, ETH, FULL52, SIGMA, STEP_NS, TRACK_SIGMA, DualPredictor, Predictor, forecast, graph, raster,
+)
 from stgcnn_node import SocialForecast, fused_points, human_points
 import tracking
 from tracking import Tracker, assign, recent_motion
@@ -575,6 +577,132 @@ class DepthTests(unittest.TestCase):
         self.assertEqual(state["warming"], 1)
         self.assertEqual(state["tracks"], [])
 
+    def test_dual_joins_both_checkpoints_with_uncertainty(self):
+        node = self.make_node(DUAL)
+        node.source, node.mode, node.planning = "yolo_rgbd", "mppi", "predictive"
+        node.humans = MagicMock()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.predict = DualPredictor(PKG / "model", TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        for i in range(12):
+            node.get_clock().now().nanoseconds = 10**9 + i * STEP_NS + 45_000_000
+            node.receive(self.rgbd(i))
+        grid = node.grid.publish.call_args.args[0]
+        self.assertEqual(grid.step_ns, 200_000_000)
+        person, = grid.forecasts  # 0.7 s of history is enough, ETH alone would still be waiting
+        mean = np.array([person.mean_x, person.mean_y]).T
+        self.assertEqual(mean.shape, (49, 2))
+        # Same Full52 path as before for 1.2 s, then a continuous path to 4.8 s.
+        full = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(full.close)
+        history = np.array(json.loads(node.status.publish.call_args.args[0].data)["tracks"][0]["history"])
+        np.testing.assert_allclose(mean[1:13], full(history[None])[0], atol=1e-4)
+        self.assertLess(np.linalg.norm(np.diff(mean, axis=0), axis=1).max(), 0.15)
+        xx, xy, yy = np.array(person.cov_xx), np.array(person.cov_xy), np.array(person.cov_yy)
+        self.assertTrue((xx * yy > xy**2).all() and (np.diff(xx + yy) > 0).all())
+        self.assertAlmostEqual(xx[0], TRACK_SIGMA**2, places=6)
+        # A likely but uncertain place costs less than the person's present position.
+        planes = np.array(grid.data).reshape(13, 120, 120)
+        self.assertGreater(planes[0].max(), 95)
+        self.assertLess(planes[12].max(), planes[4].max())
+        labels = {m.ns: m.text for m in node.paths.publish.call_args.args[0].markers}
+        self.assertIn("5 channels", labels["dashboard"])
+        self.assertIn("intention", labels)
+
+    def dual_node(self, **options):
+        """V4+ on fused people. fused_ids=False and warm_start=False make it V4."""
+        node = self.make_node(DUAL)
+        node.source, node.humans, node.mode, node.planning = "fused", MagicMock(), "mppi", "predictive"
+        for key, value in options.items():
+            setattr(node, key, value)
+        node.reset_stream()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.predict = DualPredictor(PKG / "model", TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        return node
+
+    def spread_of(self, person):
+        cov = np.array([[person.cov_xx, person.cov_xy], [person.cov_xy, person.cov_yy]])
+        self.assertEqual(cov.shape, (2, 2, 49))
+        return cov.transpose(2, 0, 1)
+
+    def test_v4_plus_sends_new_people_with_more_uncertainty_than_known_ones(self):
+        node = self.dual_node()
+        for ms in range(0, 900, 100):
+            y = -1 + 0.8 * ms / 1000
+            state = self.send_fused(node, ms, [(2.01, y, 0.8, 0, -1)], [9], std=0.3)
+            person, = self.sent(node)[0]
+            self.assertEqual((person.id, person.standing), (9, False))
+            if ms == 0:
+                new = person
+                np.testing.assert_allclose(new.mean_x, 2.01, atol=1e-6)
+                np.testing.assert_allclose(new.mean_y, y + 0.08 * np.arange(49), atol=1e-5)
+                np.testing.assert_allclose([new.x, new.y], [new.mean_x[:13], new.mean_y[:13]])
+                self.assertEqual(state["warming_tracks"][0]["forecast_source"], "velocity")
+                planes = self.sent(node)[1]  # 12 steps of 200 ms: the grid follows them, it is no longer at the start
+                self.assertGreater(planes[6, 60:].max(), planes[6, 40, 100])
+        self.assertEqual((state["warming_tracks"], state["tracks"][0]["forecast_source"]), ([], "model"))
+        # Larger in every direction and at every time, by at least the uncertainty of the fusion's velocity.
+        extra = self.spread_of(new) - self.spread_of(person)
+        at = np.arange(49) * 0.1
+        self.assertTrue((np.linalg.eigvalsh(extra)[:, 0] >= 0.99 * (0.3 * at) ** 2 - 1e-4).all())
+
+    def test_v4_plus_new_person_does_not_change_the_forecast_of_others(self):
+        alone, both = self.dual_node(), self.dual_node()
+        for ms in range(0, 900, 100):
+            known = (2.01, -1 + 0.8 * ms / 1000, 0.8, 0, -1)
+            self.send_fused(alone, ms, [known], std=0.3)
+            self.send_fused(both, ms, [known, (1.5, 0.3, -0.5, 0, -1)][:1 + (ms == 800)], std=0.3)
+        (a,), (b, new) = self.sent(alone)[0], self.sent(both)[0]
+        self.assertEqual((a, new.id), (b, 2))
+
+    def test_v4_plus_keeps_unreliable_new_people_on_the_grid_only(self):
+        for vy, std in ((0.8, 0.36), (float("nan"), 0.1), (0.8, 0.0)):
+            node = self.dual_node()
+            state = self.send_fused(node, 0, [(2.01, 0.01, vy, 0, -1)], std=std)
+            self.assertEqual(len(self.sent(node)[0]), 0)
+            self.assertGreater(self.cost_at(node, 12, 2.01, 0.01), 50)
+            self.assertEqual(state["warming_tracks"][0]["forecast_source"], "hold")
+
+    def test_v4_plus_long_history_has_only_real_measurements(self):
+        node, stamps = self.dual_node(), []
+        for ms in range(0, 3300, 100):
+            age = 0.0 if ms <= 3000 else (ms - 3000) / 1000
+            # The fusion claims a sudden 3 m/s once the sensors are gone. None of that was measured.
+            y = 0.5 * min(ms, 3000) / 1000 + 3 * age
+            self.send_fused(node, ms, [(2, y, 0.5 if not age else 3.0, age, -1)], std=0.1)
+            stamps.append(ms)
+        long = node.tracker.long_history("1", 10**9 + 3200 * 10**6, np.array([2, y]), ETH.step_ns)
+        np.testing.assert_allclose(long[:, 1], 0.5 * (3.0 - 0.4 * np.arange(7, -1, -1)), atol=1e-6)
+        np.testing.assert_allclose(long[:, 0], 2)
+
+    def test_switches_off_give_v4(self):
+        node = self.dual_node(fused_ids=False, warm_start=False)
+        for ms in range(0, 900, 100):
+            self.send_fused(node, ms, [(2.01, -1 + 0.8 * ms / 1000, 0.8, 0, -1)], [9], std=0.3)
+            self.assertEqual([f.id for f in self.sent(node)[0]], [1] * (ms >= 700))  # own IDs, new people unseen
+        for source, fused_ids, noise in (("yolo_rgbd", False, None), ("yolo_rgbd", True, tracking.camera_noise)):
+            node.source, node.fused_ids = source, fused_ids
+            node.reset_stream()
+            self.assertIs(node.tracker.noise, noise)
+
+    def test_spread_raster_matches_fixed_width_without_uncertainty(self):
+        path = np.column_stack([np.linspace(0, 1, 13), np.zeros(13)])
+        _, plain, mask = raster(np.zeros(2), [path])
+        _, spread, same = raster(np.zeros(2), [path], np.zeros((1, 13, 2, 2)))
+        self.assertLessEqual(np.abs(plain.astype(int) - spread).max(), 1)
+        np.testing.assert_array_equal(mask, same)
+        wide = np.tile(np.diag([1.0, 0.01]), (1, 13, 1, 1))
+        predict = Predictor(PKG / "model/stgcnn.onnx", backend=TEST_BACKEND)
+        self.addCleanup(predict.close)
+        for backend in (raster, predict.raster):
+            _, costs, _ = backend(np.zeros(2), [path], wide)
+            along, across = costs[0, 60, 80], costs[0, 80, 60]
+            self.assertGreater(along, 3 * max(1, across))
+            self.assertLess(costs.max(), 100 * SIGMA / 1.0)
+            with self.assertRaises(ValueError):
+                backend(np.zeros(2), [path], -wide)
+
     def test_eth_metric_graph_and_reference_output(self):
         predict = Predictor(PKG / "model" / ETH.filename, backend=TEST_BACKEND)
         self.addCleanup(predict.close)
@@ -863,7 +991,7 @@ class ModelInterfaceTests(unittest.TestCase):
 
     def test_predictive_depends_on_step_and_points_not_on_the_name(self):
         self.assertEqual({n: p.predictive for n, p in stgcnn_core.PROFILES.items()},
-                         {"full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True})
+                         {"dual": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True})
         self.assertTrue(dataclasses.replace(FULL52, name="another").predictive)
         for change in ({"step_ns": 400_000_000}, {"predicted": 20}, {"observed": 5}):
             self.assertFalse(dataclasses.replace(FULL52, **change).predictive, change)

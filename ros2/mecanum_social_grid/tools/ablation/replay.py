@@ -181,13 +181,23 @@ def forecast(task):
     rclpy.init(args=["--ros-args", "--log-level", "error", *args])
     before = rss_mib()
     node = stgcnn_node.SocialForecast()
-    node.predict(np.cumsum(np.full((2, 8, 2), .05), 1) + [[[0, 0]], [[0, 1]]])
+    walk = np.cumsum(np.full((2, 8, 2), .05), 1) + [[[0, 0]], [[0, 1]]]
+    if params["social_profile"] == "dual":  # also takes the long histories, velocities and who is turning
+        node.predict(walk, 4 * walk, np.full((2, 2), .5), np.zeros(2, bool))
+    else:
+        node.predict(walk)
     loaded = rss_mib() - before
     clock, spent = Clock(), [0.0]
     node.get_clock = lambda: clock
     timed(node.predict, spent)
-    if not task["measure"]:  # the grid is drawn again for the closed loop, scores do not need it
-        node.predict.raster = lambda center, paths, with_mask=True: (np.zeros(2), np.zeros((13, 1, 1), np.uint8), None)
+    drawn = [None]
+
+    def skip(center, paths, covs=None, with_mask=True):
+        """The grid is drawn again for the closed loop, scores do not need it. Keep what dual wanted to draw."""
+        drawn[0] = None if covs is None else (np.reshape(paths, (-1, 13, 2)), np.reshape(covs, (-1, 13, 2, 2)))
+        return np.zeros(2), np.zeros((13, 1, 1), np.uint8), None
+    if not task["measure"]:
+        node.predict.raster = skip
     node.grid, node.status = Capture(True), Capture(True)
     node.mask, node.slice, node.paths = Capture(False), Capture(False), Capture(False)
     results = {"loaded_mib": loaded, "backend": node.predict.backend, "runs": {}}
@@ -210,7 +220,7 @@ def forecast(task):
                 spent[0] = 0.0
                 call()
                 if node.status.last is not None:
-                    frames.append(output(json.loads(node.status.last.data), node.grid.last, clock.now_ns, spent[0]))
+                    frames.append(output(json.loads(node.status.last.data), node.grid.last, clock.now_ns, spent[0], drawn[0]))
             for ns, kind, data in events:
                 # The node's 10 ms timer, for messages that wait for odometry.
                 while node.pending and clock.now_ns + 10**7 < ns:
@@ -235,21 +245,33 @@ def forecast(task):
     rclpy.shutdown()
 
 
-def output(state, grid, now, infer_ms):
-    """What the planner and the grid got: per person the source of the forecast and the 13 points."""
+def output(state, grid, now, infer_ms, spread=None):
+    """What the planner and the grid got: per person the source of the forecast and the 13 points at 100 ms.
+
+    dual also has spread, the paths and covariances of its grid at 200 ms, and in sent the 4.8 s for the V4 planner.
+    """
     import numpy as np
 
     stamp = grid.header.stamp.sec * 10**9 + grid.header.stamp.nanosec
+    # The status of dual lists its path every 200 ms. The message has the 100 ms that every model is scored on.
+    dual = {str(f.id): np.stack([f.x, f.y], 1) for f in grid.forecasts if len(f.mean_x)}
     people = []
     for row in state["tracks"]:
-        path = np.array([row["xy"], *([row["xy"]] * 12 if row["held"] else row["nn"])], np.float32)
+        path = dual.get(str(row["id"]))
+        if path is None:
+            path = np.array([row["xy"], *([row["xy"]] * 12 if row["held"] else row["nn"])], np.float32)
         people.append((str(row["id"]), metrics.MODEL, path))
     for row in state["warming_tracks"]:
         velocity = row.get("forecast_source") == "velocity"
-        path = np.array([row["xy"], *(row["path"] if velocity else [row["xy"]] * 12)], np.float32)
+        path = dual.get(str(row["id"]))
+        if path is None:
+            path = np.array([row["xy"], *(row["path"] if velocity else [row["xy"]] * 12)], np.float32)
         people.append((str(row["id"]), metrics.VELOCITY if velocity else metrics.HOLD, path))
-    sent = [(f.id, np.stack([f.x, f.y], 1), f.vx, f.vy, f.turning) for f in grid.forecasts]
-    return {"stamp": stamp, "published": now, "people": people, "sent": sent, "infer_ms": infer_ms if state["tracks"] else None,
+    sent = [(f.id, np.stack([f.x, f.y], 1), f.vx, f.vy, f.turning, (
+        np.stack([f.mean_x, f.mean_y], 1), np.reshape(np.stack([f.cov_xx, f.cov_xy, f.cov_xy, f.cov_yy], 1), (-1, 2, 2)), f.standing)
+        if len(f.mean_x) else None) for f in grid.forecasts]
+    return {"stamp": stamp, "published": now, "people": people, "sent": sent, "spread": spread,
+            "infer_ms": infer_ms if state["tracks"] or dual else None,
             "compute_ms": state["compute_ms"], "age_ms": (now - stamp) / 1e6 + state["compute_ms"]}
 
 

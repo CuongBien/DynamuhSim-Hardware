@@ -22,9 +22,14 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Header, String
 from ros_predictor import configured_predictor, load_predictor
 from stgcnn_core import (
+    DUAL,
+    ETH,
+    STILL_SIGMA,
+    TRACK_SIGMA,
     MAX_AGE_NS,
     RADIUS,
     RESOLUTION,
+    SAMPLES,
     SIZE,
     STEP_NS,
     preview_slice,
@@ -67,12 +72,12 @@ def predictive_tracks(ready, warm, starts, paths):
 
 
 def check_planning(planning, mode, profile):
-    """V3 needs MPPI and a model with the step and point count that the critic reads."""
+    """The planners need MPPI and a model with the step and point count that they read."""
     if planning not in ("grid", "predictive"):
         raise ValueError("social_planning must be grid or predictive")
     if planning == "predictive" and not (mode == "mppi" and profile.predictive):
         raise ValueError(f"predictive requires MPPI and 8 -> 12 points at 100 ms. {profile.name} has "
-                         f"{profile.observed} -> {profile.predicted} points at {profile.step_ns // 10**6} ms")
+                         f"{profile.observed} -> {profile.predicted} points at {profile.history_ns // 10**6} ms")
 
 
 def check_measurements(stateful, source, fused_ids):
@@ -80,6 +85,77 @@ def check_measurements(stateful, source, fused_ids):
     if stateful is True and source == "fused" and not fused_ids:
         raise ValueError("social_profile:=imm needs social_fused_ids:=true: E0 reports extrapolated positions "
                          "as measurements")
+
+
+def new_tracker(profile, source, fused_ids):
+    """fused_ids keeps the fusion's IDs and measurement times. dual without it tracks exactly as V4 at 9a2e09c."""
+    if source == "fused" and fused_ids:
+        return FusedHistories(profile.history_ns)
+    original = profile is DUAL and not fused_ids
+    return Tracker(profile.history_ns, camera_noise if source == "yolo_rgbd" and not original else None)
+
+
+PLANES = slice(0, 25, 2)  # the grid uses every second 100 ms sample, 0..2.4 s
+
+
+def dual_message(key, velocity, turning, mean, cov):
+    """The V4 planner reads mean and covariance over 4.8 s. x and y keep the first 1.2 s for V3."""
+    return TrackForecast(
+        id=int(key), x=mean[:13, 0].tolist(), y=mean[:13, 1].tolist(),
+        vx=float(velocity[0]), vy=float(velocity[1]), turning=turning,
+        mean_x=mean[:, 0].tolist(), mean_y=mean[:, 1].tolist(),
+        cov_xx=cov[:, 0, 0].tolist(), cov_xy=cov[:, 0, 1].tolist(), cov_yy=cov[:, 1, 1].tolist(),
+        standing=bool(np.linalg.norm(velocity) < 0.15),
+    )
+
+
+def new_people(predict, warm, starts, spreads):
+    """V4+: mean and covariance over 4.8 s of people without a history, from the velocity of the fusion.
+
+    The mean is a straight line. The covariance is the one V4 gives to somebody seen walking on that line,
+    plus the uncertainty of the fusion's position and velocity, so it is never below V4's own.
+    They get their own network call: people with a history keep the forecast they have without them.
+    """
+    keys = [key for key in warm if key in starts and spreads.get(key) is not None]
+    if not keys:
+        return {}
+    xy, v = np.array([warm[k] for k in keys]), np.array([starts[k] for k in keys])
+    past = np.arange(-7, 1)[None, :, None] * 1e-9
+    walked = [xy[:, None] + v[:, None] * past * step for step in (DUAL.history_ns, ETH.step_ns)]
+    _, cov, _ = predict(*walked, v, np.zeros(len(keys), bool))
+    line = xy[:, None] + v[:, None] * (np.arange(SAMPLES) * 0.1)[None, :, None]
+    return {key: (line[i], cov[i] + spreads[key]) for i, key in enumerate(keys)}
+
+
+def dual_forecast(predict, tracker, stamp, ready, warm, starts=None, spreads=None):
+    """Join both checkpoints. Return grid paths and covariances, dashboard rows and messages.
+
+    starts and spreads hold the velocity and FusedPerson.spread() of new people. Without them this is V4:
+    new people stay where they are, on the grid only.
+    """
+    t = np.arange(0, 25, 2) * 0.1
+    still = np.interp(t, np.arange(13) * 0.4, np.r_[0.0, STILL_SIGMA])
+    waiting = ((still**2) + TRACK_SIGMA**2)[:, None, None] * np.eye(2)
+    fresh = new_people(predict, warm, starts or {}, spreads or {})
+    paths = [fresh[key][0][PLANES] if key in fresh else np.tile(xy, (13, 1)) for key, xy in warm.items()]
+    covs = [fresh[key][1][PLANES] if key in fresh else waiting for key in warm]
+    newcomers = [dual_message(key, starts[key], False, *fresh[key]) for key in fresh]
+    if not ready:
+        return paths, covs, [], newcomers
+    motion = [recent_motion(h) for h in ready.values()]
+    long = [tracker.long_history(key, stamp, h[-1], ETH.step_ns) for key, h in ready.items()]
+    mean, cov, held = predict(list(ready.values()), long, [m[0] for m in motion], [m[1] for m in motion])
+    rows, messages = [], []
+    for i, (key, h) in enumerate(ready.items()):
+        velocity, turning = motion[i]
+        paths.append(mean[i, PLANES])
+        covs.append(cov[i, PLANES])
+        rows.append({"id": key, "xy": h[-1].tolist(), "held": bool(held[i]),
+                     "forecast_source": "hold" if held[i] else "model", "history": h.tolist(),
+                     "nn": mean[i, 2:25:2].tolist(), "far": mean[i, 24::4].tolist(),
+                     "cov": cov[i, 2:25:2].tolist()})
+        messages.append(dual_message(key, velocity, turning, mean[i], cov[i]))
+    return paths, covs, rows, messages + newcomers
 
 
 def pose(tf):
@@ -148,10 +224,10 @@ class SocialForecast(Node):
         self.source = self.declare_parameter("social_source", "yolo_rgbd").value
         if self.source not in ("yolo_rgbd", "fused", "depth"):
             raise ValueError("social_source must be yolo_rgbd, fused or depth")
-        # Ablation E0: false re-associates fused positions and trusts them as measurements, as in 1678a65.
+        # Ablation E0 and V4: false re-associates fused positions and trusts them as measurements, as in 1678a65.
         self.fused_ids = self.declare_parameter("social_fused_ids", True).value
         check_measurements(self.predict.stateful, self.source, self.fused_ids)
-        # Ablation E2: forecast new fused people by velocity while their history is still too short.
+        # Ablation E2 and V4+: forecast new fused people by velocity while their history is still too short.
         # Default limit: 1.2 s x 0.35 m/s = 0.42 m, so one deviation stays within the 0.45 m cost spread.
         self.warm_start = self.declare_parameter("social_warm_start", True).value
         self.warm_start_std = self.declare_parameter("social_warm_start_std", 0.35).value
@@ -214,7 +290,9 @@ class SocialForecast(Node):
         return dict(action=d.action, track_id=d.track_id, hypothesis=d.hypothesis,
                     ttc_s=d.ttc_s, tcpa_s=d.tcpa_s, dcpa_m=d.dcpa_m,
                     target_speed_mps=d.target_speed_mps, lateral_offset_m=d.lateral_offset_m,
-                    grid_age_s=d.grid_age_s, weighted_spread=d.weighted_spread)
+                    grid_age_s=d.grid_age_s, weighted_spread=d.weighted_spread,
+                    conflict_probability=d.conflict_probability,
+                    person_left_probability=d.person_left_probability)
 
     def report_waiting(self):
         now = self.now_ns()
@@ -251,7 +329,7 @@ class SocialForecast(Node):
             self.destroy_subscription(self.images)
             # Calibration belongs to a separate stream and may be published only once.
             self.pending.clear()
-            self.tracker = Tracker(self.profile.step_ns)
+            self.tracker = new_tracker(self.profile, self.source, self.fused_ids)
             self.images = self.create_subscription(
                 Image,
                 DEPTH_TOPIC,
@@ -263,9 +341,7 @@ class SocialForecast(Node):
     def reset_stream(self):
         self.decision = None
         self.last_output_stamp = None
-        native = self.source == "fused" and self.fused_ids
-        self.tracker = (FusedHistories(self.profile.step_ns) if native
-                        else Tracker(self.profile.step_ns, camera_noise if self.source == "yolo_rgbd" else None))
+        self.tracker = new_tracker(self.profile, self.source, self.fused_ids)
         self.pending = deque(maxlen=5)
         self.info = None
         self.last_stamp = 0
@@ -371,21 +447,32 @@ class SocialForecast(Node):
             sensed = perf_counter()
             native = isinstance(self.tracker, FusedHistories)
             ready, warm = self.tracker.step(stamp, center, people if native else points)
-            starts = {}
-            if native and self.warm_start and self.profile.step_ns == STEP_NS:
-                starts = {str(p.id): p.start_velocity(self.warm_start_std) for p in people if str(p.id) in warm}
+            starts, spreads = {}, {}
+            if native and self.warm_start and self.profile.history_ns == STEP_NS:
+                new = {str(p.id): p for p in people if str(p.id) in warm}
+                starts = {key: p.start_velocity(self.warm_start_std) for key, p in new.items()}
                 starts = {key: velocity for key, velocity in starts.items() if velocity is not None}
-            if self.predict.stateful is True:
-                self.predict.observe(self.tracker)
-            paths, tracks = forecast(self.predict, ready, warm, starts, stamp)
-            origin, costs, mask = self.predict.raster(center, paths, with_mask=bool(self.mask.get_subscription_count()))
+                if self.profile is DUAL:
+                    spreads = {key: new[key].spread(np.arange(SAMPLES) * 0.1) for key in starts}
+                    starts = {key: velocity for key, velocity in starts.items() if spreads[key] is not None}
+            with_mask = bool(self.mask.get_subscription_count())
+            if self.profile is DUAL:
+                paths, covs, tracks, messages = dual_forecast(
+                    self.predict, self.tracker, stamp, ready, warm, starts, spreads)
+                origin, costs, mask = self.predict.raster(center, paths, covs, with_mask=with_mask)
+            else:
+                if self.predict.stateful is True:
+                    self.predict.observe(self.tracker)
+                paths, tracks = forecast(self.predict, ready, warm, starts, stamp)
+                origin, costs, mask = self.predict.raster(center, paths, with_mask=with_mask)
+                messages = predictive_tracks(ready, warm, starts, paths) if self.planning == "predictive" else []
         except ValueError as exc:
             self.reject(str(exc))
             return
         header = Header(stamp=msg.header.stamp, frame_id="odom")
         grid = grid_message(header, origin, costs, self.profile.step_ns)
         if self.planning == "predictive":
-            grid.forecasts = predictive_tracks(ready, warm, starts, paths)
+            grid.forecasts = messages
         age = self.get_clock().now().nanoseconds - stamp
         max_age = 400_000_000 if self.source == "fused" else MAX_AGE_NS
         if not 0 <= age <= max_age:
@@ -479,9 +566,34 @@ class SocialForecast(Node):
                 self.paths.publish(markers(header, state, RADIUS))
 
 
+def self_test_dual(predict):
+    """Run the deployed tracker, both networks, the raster and the message bindings."""
+    for n in (1, 4, 12):
+        tracker, samples = Tracker(DUAL.history_ns), []
+        for i in range(70):
+            stamp = 1_000_000_000 + i * 100_000_000
+            xy = [[2.0 - 0.06 * i * np.cos(k), 0.7 * k - 4 + 0.06 * i * np.sin(k)] for k in range(n)]
+            ready, warm = tracker.step(stamp, np.zeros(2), xy)
+            start = perf_counter()
+            paths, covs, _, messages = dual_forecast(predict, tracker, stamp, ready, warm)
+            origin, costs, _ = predict.raster(np.zeros(2), paths, covs, with_mask=False)
+            grid = grid_message(Header(frame_id="odom"), origin, costs, DUAL.step_ns)
+            grid.forecasts = messages
+            if i >= 20:
+                samples.append((perf_counter() - start) * 1000)
+        if len(messages) != n or len(grid.data) != 13 * SIZE * SIZE or not costs.any():
+            raise RuntimeError("Invalid dual forecast")
+        print(f"{predict.backend} dual + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
+    print("Social-STGCNN self-test OK")
+    predict.close()
+
+
 def main():
     if sys.argv[1:2] == ["--self-test"]:
         predict = load_predictor(sys.argv[2] if len(sys.argv) > 2 else "full52")
+        if predict.profile is DUAL:
+            self_test_dual(predict)
+            return
         # Also exercise the native ROS message bindings in the deployed interpreter.
         sample = np.arange(32).reshape(2, 8, 2) * 0.04
         if predict.profile.name == "tutr":

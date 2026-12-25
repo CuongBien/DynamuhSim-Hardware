@@ -1,5 +1,6 @@
 """RViz view of the paths actually rasterized, with time labels and model status."""
 
+import numpy as np
 from geometry_msgs.msg import Point
 from rclpy.duration import Duration
 from visualization_msgs.msg import Marker, MarkerArray
@@ -8,6 +9,14 @@ from stgcnn_core import STEP_NS
 
 CURRENT = (0.12, 0.95, 0.64, 1.0)
 FUTURE = (1.0, 0.55, 0.12, 1.0)
+
+
+def ellipse(marker, cov):
+    """Outline containing half of the forecast probability."""
+    values, vectors = np.linalg.eigh(np.asarray(cov, float))
+    marker.scale.x, marker.scale.y = (float(2 * np.sqrt(1.386 * v)) for v in np.maximum(values, 1e-6))
+    yaw = np.arctan2(vectors[1, 0], vectors[0, 0])
+    marker.pose.orientation.z, marker.pose.orientation.w = float(np.sin(yaw / 2)), float(np.cos(yaw / 2))
 
 
 def markers(header, state, radius):
@@ -51,25 +60,34 @@ def markers(header, state, radius):
     step_s = state.get("step_ns", STEP_NS) / 1e9
     profile = state.get("social_profile", "full52")
     model = {"cv": "Constant velocity", "tutr": "TUTR", "imm": "Kalman CV+CT"}.get(state.get("model"), "Social-STGCNN")
+    seen_s, horizon_s = state.get("history_s", 7 * step_s), state.get("horizon_s", 12 * step_s)
+    dual = profile == "dual"
     caption = (
         f"{source}"
         f"{model} {profile} | {'TensorRT GPU' if state.get('backend') == 'tensorrt' else 'CPU reference'} | {route}\n"
         f"{health} | AI moving: {moving} | held: {len(state['tracks']) - moving} | warming: {state.get('warming', 0)}\n"
-        f"8 observations / {7 * step_s:.1f} s -> 12 future points / {12 * step_s:.1f} s\n"
+        f"{seen_s:.1f} s observed -> {horizon_s:.1f} s ahead{' | Full52 + ETH, 5 channels' if dual else ''}\n"
         f"{timing}\n"
-        "GRAY: observed | GREEN: now | ORANGE: predicted | discs: occupancy radius"
+        + ("GRAY: observed | GREEN: now | ORANGE: predicted | ellipses: where 50 % of people end up"
+           if dual else "GRAY: observed | GREEN: now | ORANGE: predicted | discs: occupancy radius")
     )
     text(0, "dashboard", [base[0], base[1] + 2.5], 0.4, caption,
          (1.0, 1.0, 1.0, 1.0) if health == "LIVE" else FUTURE, 0.13)
 
     if state.get("social_planning") == "predictive":
         d = state.get("decision")
-        label = "V3 | waiting for MPPI"
+        version = "V4" if dual else "V3"
+        label = f"{version} | waiting for MPPI"
         if d:
-            label = f"V3 {d['action']} | target {d['target_speed_mps']:.2f} m/s"
+            label = f"{version} {d['action']} | target {d['target_speed_mps']:.2f} m/s"
             if d["track_id"]:
                 label += (f" | #{d['track_id']} {d['hypothesis']} | TTC {d['ttc_s']:.2f} s"
                           f" | TCPA {d['tcpa_s']:.2f} s | DCPA {d['dcpa_m']:.2f} m")
+            left = d.get("person_left_probability", -1.0)
+            if left >= 0:
+                side, chance = ("LEFT", left) if left >= 0.5 else ("RIGHT", 1 - left)
+                label += (f"\nperson will be on robot's {side} ({chance:.0%})"
+                          f" | conflict {d['conflict_probability']:.0%}")
         text(0, "behavior", [base[0], base[1] + 1.9], 0.4, label, CURRENT)
         positions = {int(row["id"]): row["xy"] for row in [*state["tracks"], *state.get("warming_tracks", [])]}
         for motion in state["motion"]:
@@ -84,7 +102,7 @@ def markers(header, state, radius):
         dot = create(key, "warming", Marker.SPHERE, 0.12, (1.0, 0.85, 0.1, 1.0))
         dot.pose.position = point(xy, 0.12)
         by_velocity = row.get("forecast_source") == "velocity"
-        text(key, "warming_id", xy, 0.38, f"#{key} collecting {7 * step_s:.1f} s history"
+        text(key, "warming_id", xy, 0.38, f"#{key} collecting {seen_s:.1f} s history"
              + (" | velocity forecast" if by_velocity else ""), (1.0, 0.85, 0.1, 1.0))
         if by_velocity:
             line = create(key, "warming_forecast", Marker.LINE_STRIP, 0.045, (1.0, 0.85, 0.1, 1.0))
@@ -104,6 +122,10 @@ def markers(header, state, radius):
             line.points = [point(p, 0.12) for p in [row["xy"], *future]]
             dots = create(key, "forecast_samples", Marker.SPHERE_LIST, 0.07, FUTURE)
             dots.points = [point(p, 0.12) for p in future]
+        if row.get("far") and not row["held"]:
+            line = create(key, "intention", Marker.LINE_STRIP, 0.03, (0.85, 0.35, 1.0, 0.9))
+            line.points = [point(p, 0.12) for p in row["far"]]
+            text(key, "intention_time", row["far"][-1], 0.23, f"+{horizon_s:.1f}s", (0.85, 0.35, 1.0, 1.0), 0.11)
         for step in (0, 3, 6, 9, 12):
             if step and row["held"]:
                 continue
@@ -113,6 +135,8 @@ def markers(header, state, radius):
                           (*color[:3], 0.30 if step == 0 else 0.16))
             zone.pose.position = point(xy, 0.025 + step * 0.002)
             zone.scale.z = 0.01
+            if step and row.get("cov"):
+                ellipse(zone, row["cov"][step - 1])
             if step:
                 text(key, f"time_{step}", xy, 0.23,
                      f"+{step * step_s:.1f}s", FUTURE, 0.11)

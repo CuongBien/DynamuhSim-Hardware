@@ -15,7 +15,7 @@ inline double horizon(const Grid & g)
 
 inline bool valid(const Grid & g)
 {
-  return (g.step_ns == 100000000u || g.step_ns == 400000000u) &&
+  return (g.step_ns == 100000000u || g.step_ns == 200000000u || g.step_ns == 400000000u) &&
          g.width >= 2 && g.height >= 2 && g.width <= 1024 && g.height <= 1024 &&
          g.data.size() == 13u * g.width * g.height &&
          std::isfinite(g.origin_x) && std::isfinite(g.origin_y) &&

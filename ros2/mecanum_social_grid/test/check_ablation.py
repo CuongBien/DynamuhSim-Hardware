@@ -225,6 +225,9 @@ class ManifestTests(unittest.TestCase):
             ablation.choose(self.root, "v1", "train")
 
 
+OFF = {"social_fused_ids": False, "social_warm_start": False}
+
+
 def in_ros(step, folder, setup, **task):
     """One step of replay.py, as the evaluation starts it."""
     workspace.step({"step": step, **task}, Path(folder) / f"{step}.json", setup, 97)
@@ -252,8 +255,29 @@ class ReplayTests(unittest.TestCase):
 
     def test_e0_is_1678a65(self):
         """The original node, and this branch with both improvements off, give the same numbers."""
-        original = self.forecast("original", workspace.original_scripts(), ("recorded", "10cm-30%"))
-        switched = self.forecast("switched", None, ("recorded", "10cm-30%"), social_fused_ids=False, social_warm_start=False)
+        self.same(*(self.forecast(f"full52-{i}", scripts, ("recorded", "10cm-30%"), **switches)
+                    for i, (scripts, switches) in enumerate(((workspace.original_scripts(), {}), (None, OFF)))))
+
+    def test_v4_is_9a2e09c(self):
+        """The same for V4: with both switches off, dual is the branch it came from."""
+        original, switched = (self.forecast(f"dual-{i}", scripts, ("recorded", "10cm-30%"), social_profile="dual", **switches)
+                              for i, (scripts, switches) in enumerate(((workspace.original_scripts(workspace.ORIGINAL_V4), {}), (None, OFF))))
+        self.same(original, switched)
+        self.assertTrue(any(f["sent"] for run in original.values() for f in run["frames"]))
+
+    def test_v4_plus_changes_the_data_only(self):
+        """The first 1.2 s of dual are Full52's, so V4+ and E2 differ in what comes after and in the planner."""
+        full52, dual = (self.forecast(f"plus-{p}", social_profile=p) for p in ("full52", "dual"))
+        for key in full52:
+            for x, y in zip(full52[key]["frames"], dual[key]["frames"], strict=True):
+                self.assertEqual([p[:2] for p in x["people"]], [p[:2] for p in y["people"]])
+                for p, q in zip(x["people"], y["people"]):
+                    np.testing.assert_allclose(p[2], q[2], atol=1e-4)
+                self.assertEqual({s[0] for s in x["sent"]}, {s[0] for s in y["sent"]})
+                self.assertTrue(all(s[5] is None for s in x["sent"]) and all(len(s[5][0]) == 49 for s in y["sent"]))
+                self.assertEqual((x["spread"], len(y["spread"][0])), (None, len(y["people"])))
+
+    def same(self, original, switched):
         self.assertEqual(original.keys(), switched.keys())
         for key in original:
             a, b = original[key]["frames"], switched[key]["frames"]
@@ -263,7 +287,14 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual([p[:2] for p in x["people"]], [p[:2] for p in y["people"]])
                 for p, q in zip(x["people"], y["people"]):
                     np.testing.assert_array_equal(p[2], q[2])
-                self.assertEqual([s[2:] for s in x["sent"]], [s[2:] for s in y["sent"]])
+                self.assertEqual([s[2:5] for s in x["sent"]], [s[2:5] for s in y["sent"]])
+                for s, t in zip(x["sent"], y["sent"]):  # what only the V4 planner reads
+                    self.assertEqual(s[5] is None, t[5] is None)
+                    for u, v in zip(s[5] or (), t[5] or ()):
+                        np.testing.assert_array_equal(u, v)
+                self.assertEqual(x["spread"] is None, y["spread"] is None)
+                for u, v in zip(x["spread"] or (), y["spread"] or ()):
+                    np.testing.assert_array_equal(u, v)
 
     def test_fusion_is_repeated_and_disturbed(self):
         for run in map(Path, self.runs):
@@ -326,8 +357,8 @@ class PipelineTests(unittest.TestCase):
             if r["table"] == "forecast" or r["table"] == "robustness" and r["measure"] == "ADE":
                 same.setdefault((r["table"], r["condition"], r["group"], r["windows"], r["measure"]), []).append(r["n"])
         self.assertTrue(all(len(set(n)) == 1 for n in same.values()))
-        self.assertEqual({len(n) for k, n in same.items() if k[0] == "forecast"}, {7})
-        self.assertEqual({len(n) for k, n in same.items() if k[0] == "robustness"}, {3})
+        self.assertEqual({len(n) for k, n in same.items() if k[0] == "forecast"}, {9})
+        self.assertEqual({len(n) for k, n in same.items() if k[0] == "robustness"}, {5})
         self.assertEqual({r["configuration"] for r in scenes}, set(ablation.CONFIGURATIONS))
         self.assertGreater(result["scenes"]["conflict"], 0)
         for title in ("Chênh lệch theo cặp", "Không có dự báo", "Theo dõi", "Thời gian và bộ nhớ", "Vòng kín", "Độ bền", "Định nghĩa"):

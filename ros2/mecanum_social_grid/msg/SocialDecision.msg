@@ -13,3 +13,7 @@ float32 target_speed_mps
 float32 lateral_offset_m
 float32 grid_age_s
 float32 weighted_spread
+# V4 only, -1 otherwise. Chance that the person enters the personal zone if the robot
+# keeps going, and that they pass on the robot's left. The robot takes the other side.
+float32 conflict_probability -1.0
+float32 person_left_probability -1.0

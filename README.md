@@ -15,18 +15,20 @@ Thứ tự chạy: `./start_web_nav.sh` → `bash ~/pbl6-web-bridge/jetson_bridg
 Xem [docs/NETWORK_RELIABILITY_REPORT.md](docs/NETWORK_RELIABILITY_REPORT.md) và
 [docs/NETWORK_TROUBLESHOOTING.md](docs/NETWORK_TROUBLESHOOTING.md).
 
+**Bắt đầu ở đây:** [Hướng dẫn chạy từ đầu](HUONG_DAN_TU_DAU.md), từ cài đặt, quét bản đồ tới điều khiển bằng website.
+
 ## D435i RGB-D, YOLO26n và Social-STGCNN trên Jetson Orin Nano
 
 Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
 chỉnh cung cấp khoảng cách. Tracker nối các vị trí trong `odom` theo ID trước
-khi Social-STGCNN dự báo 1,2 giây (Full52 mặc định) hoặc 4,8 giây
-(`social_profile:=eth`, cần 2,8 giây lịch sử). `social_mode:=mppi` đưa lưới dự báo
+khi Social-STGCNN dự báo 4,8 giây (`social_profile:=dual`, mặc định, ghép Full52 với
+checkpoint ETH của tác giả, chỉ cần 0,7 giây lịch sử). `social_mode:=mppi` đưa lưới dự báo
 vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụm hình học cũ.
 Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
 
-[V3 nhường đường sớm](docs/SOCIAL_V3.md) mặc định dùng Full52 với
-`social_mode:=mppi social_profile:=full52 social_planning:=predictive`.
-V3 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
+[V4 tránh người theo xác suất](docs/SOCIAL_V4.md) dùng cả 5 kênh của mạng. Thêm
+`social_profile:=full52` để chạy lại [V3](docs/SOCIAL_V3.md) khi đối chứng. `cv8`, `tutr` và `imm` cũng dùng bộ né V3.
+V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
 [Thu dữ liệu người đi bộ](docs/THU_DU_LIEU.md) ghi bag và vị trí chuẩn trên Jetson.

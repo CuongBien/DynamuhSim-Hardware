@@ -1,4 +1,4 @@
-"""Bảng ablation E0-E3 và M0-M2 từ bag đã ghi, bằng một lệnh. Hướng dẫn: docs/DANH_GIA_ABLATION.md
+"""Bảng ablation E0-E3, M0-M2, V4 và V4+ từ bag đã ghi, bằng một lệnh. Hướng dẫn: docs/DANH_GIA_ABLATION.md
 
 ablation.py --manifest ~/dynamuhsim_data/manifests/v1.json            tập validation, dùng khi phát triển
 ablation.py --manifest ~/dynamuhsim_data/manifests/v1.json --final    tập test, chỉ chạy khi đã chốt mọi lựa chọn
@@ -37,12 +37,18 @@ CONFIGURATIONS = {
     "M0": ("E3 với CV8", {"social_profile": "cv8", "social_fused_ids": True, "social_warm_start": True}, True),
     "M1": ("E3 với TUTR", {"social_profile": "tutr", "social_fused_ids": True, "social_warm_start": True}, True),
     "M2": ("E3 với IMM", {"social_profile": "imm", "social_fused_ids": True, "social_warm_start": True}, True),
+    # Full52 + ETH with the V4 planner, which does not read the switch of E3.
+    "V4": ("Profile dual, node gốc 9a2e09c", {"social_profile": "dual"}, True),
+    "V4+": ("V4 + ID, thời điểm đo thật và người mới", {"social_profile": "dual", "social_fused_ids": True, "social_warm_start": True}, True),
 }
+# These run the node of that commit. All others run the checked out one.
+ORIGINALS = {"E0": workspace.ORIGINAL, "V4": workspace.ORIGINAL_V4}
 # The critic alone differs between E2 and E3, so the node is run once for both.
 NODE = {name: "E2" if name == "E3" else name for name in CONFIGURATIONS}
-ROBUST = ("E3", "M1", "M2")
+ROBUST = ("E3", "M1", "M2", "V4", "V4+")
 NOISE_CM, LOSS_PERCENT = (0, 5, 10), (0, 10, 30)
-WEIGHTS = {"full52": "model/stgcnn.onnx", "tutr": "model/tutr.onnx", "imm": "config/imm.yaml", "cv8": None}
+WEIGHTS = {"full52": ["model/stgcnn.onnx"], "tutr": ["model/tutr.onnx"], "imm": ["config/imm.yaml"], "cv8": [],
+           "dual": ["model/stgcnn.onnx", "model/stgcnn_eth.onnx"]}
 
 
 def arguments(argv=None):
@@ -89,11 +95,9 @@ def choose(root, name, split):
 
 
 def weights():
-    out = {}
-    for profile, name in WEIGHTS.items():
-        path = workspace.PKG / name if name else None
-        out[profile] = {"file": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path else None}
-    return out
+    return {profile: {"file": " + ".join(names) or None,
+                      "sha256": " + ".join(hashlib.sha256((workspace.PKG / n).read_bytes()).hexdigest() for n in names) or None}
+            for profile, names in WEIGHTS.items()}
 
 
 class Pool:
@@ -144,7 +148,8 @@ def evaluate(args, folder):
     def tell(text):
         print(f"[{time.monotonic() - started:5.0f} s] {text}", flush=True)
     split = "test" if args.final else "val"
-    code, original = workspace.code_state(), workspace.original_scripts()
+    code = workspace.code_state()
+    scripts = {name: workspace.original_scripts(commit) for name, commit in ORIGINALS.items()}
     setup, probe, fusion = workspace.build()
     path = args.manifest.expanduser().resolve() if args.manifest else None
     if path is None:
@@ -173,8 +178,7 @@ def evaluate(args, folder):
     tasks, parts, disturbed = [], {}, [report.condition(*c) for c in grid]
     slices = {"recorded": max(1, min(args.workers, (len(ready) + 5) // 6)), "disturbed": args.workers}
     for name in dict.fromkeys(NODE.values()):
-        scripts = original if name == "E0" else workspace.PKG / "scripts"
-        common = {"step": "forecast", "scripts": str(scripts), "parameters": CONFIGURATIONS[name][1]}
+        common = {"step": "forecast", "scripts": str(scripts.get(name, workspace.PKG / "scripts")), "parameters": CONFIGURATIONS[name][1]}
         for kind, conditions in (("recorded", ["recorded"]), ("disturbed", disturbed)):
             if kind == "disturbed" and name not in {NODE[r] for r in ROBUST}:
                 continue
@@ -196,10 +200,9 @@ def evaluate(args, folder):
     tell("Đo thời gian và bộ nhớ, từng cấu hình một")
     timing = {}
     for name in dict.fromkeys(NODE.values()):
-        scripts = original if name == "E0" else workspace.PKG / "scripts"
         out = folder / f"timing-{name}.pkl"
-        pool([{"step": "forecast", "scripts": str(scripts), "parameters": CONFIGURATIONS[name][1], "runs": ready[:4],
-               "conditions": ["recorded"], "out": str(out), "measure": True}], workers=1)
+        pool([{"step": "forecast", "scripts": str(scripts.get(name, workspace.PKG / "scripts")), "parameters": CONFIGURATIONS[name][1],
+               "runs": ready[:4], "conditions": ["recorded"], "out": str(out), "measure": True}], workers=1)
         timing[name] = out
 
     tell("Chấm điểm và bootstrap")
@@ -208,9 +211,9 @@ def evaluate(args, folder):
         "synthetic": any(report.load(Path(r) / "head.pkl")["synthetic"] for r in ready), "split": split, "final": args.final, "earlier_test_runs": earlier,
         "manifest": {"name": path.stem, "path": None if args.synthetic else str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                      "incomplete": frozen["incomplete"]},
-        "runs": [row["run"] for row in chosen], "excluded": excluded, "code": code, "original": workspace.ORIGINAL,
+        "runs": [row["run"] for row in chosen], "excluded": excluded, "code": code, "originals": ORIGINALS,
         "configurations": {name: {"description": text, "node_parameters": params, "model_veto": veto,
-                                  "node_code": workspace.ORIGINAL if name == "E0" else code["commit"],
+                                  "node_code": ORIGINALS.get(name, code["commit"]),
                                   **weights()[params["social_profile"]]} for name, (text, params, veto) in CONFIGURATIONS.items()},
         "imm_config": (workspace.PKG / "config/imm.yaml").read_text(), "settings": {
             k: getattr(args, k) for k in ("backend", "drive", "seed", "scene_every", "scene_seeds", "grid_delay_ms")},

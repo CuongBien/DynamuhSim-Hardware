@@ -42,7 +42,7 @@ def valid_grid(msg, age_ms, source):
         msg.header.frame_id == "odom"
         and msg.width == 120
         and msg.height == 120
-        and msg.step_ns in (100_000_000, 400_000_000)
+        and msg.step_ns in (100_000_000, 200_000_000, 400_000_000)
         and len(msg.data) == 13 * 120 * 120
         and 0 <= age_ms <= ARRIVAL_MS[source]
     )

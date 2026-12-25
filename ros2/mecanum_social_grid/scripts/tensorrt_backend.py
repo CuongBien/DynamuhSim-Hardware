@@ -263,13 +263,19 @@ class TensorRTEngine:
         kernel.argtypes = [ct.c_void_p, ct.c_int, ct.c_int, ct.c_int, ct.c_float, ct.c_float,
                            ct.c_float, ct.c_void_p, ct.c_void_p, ct.c_void_p]
         kernel.restype = ct.c_int
+        spread = ct.CDLL(str(path)).social_raster_spread
+        spread.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_int, ct.c_int, ct.c_int, ct.c_float,
+                           ct.c_float, ct.c_void_p, ct.c_void_p, ct.c_void_p]
+        spread.restype = ct.c_int
+        self.spread_kernel = spread
         self.xy, self.d_xy = self.pinned((13 * MAX_TRACKS, 2), ct.c_double, mapped=True)
+        self.shape, self.d_shape = self.pinned((13 * MAX_TRACKS, 4), ct.c_float, mapped=True)
         self.cost, self.d_cost = self.pinned((13, SIZE, SIZE), ct.c_ubyte, mapped=True)
         self.mask, self.d_mask = self.pinned((13, SIZE, SIZE), ct.c_ubyte, mapped=True)
         self.raster_kernel = kernel
 
-    def raster(self, center, paths, *, with_mask):
-        from stgcnn_core import MAX_TRACKS, RADIUS, RESOLUTION, SIGMA, SIZE
+    def raster(self, center, paths, covs=None, *, with_mask):
+        from stgcnn_core import MAX_TRACKS, RADIUS, RESOLUTION, SIGMA, SIZE, spread_shapes
 
         n = len(paths)
         values = np.asarray(paths, dtype=np.float64)
@@ -279,9 +285,17 @@ class TensorRTEngine:
             self.prepare_raster()
         origin = (np.floor(center / RESOLUTION) - SIZE // 2) * RESOLUTION
         self.xy[:13 * n] = ((values - origin) / RESOLUTION).transpose(1, 0, 2).reshape(-1, 2)
-        self.cuda.check(self.raster_kernel(
-            self.d_xy, n, 13, SIZE, RESOLUTION, RADIUS**2, 2 * SIGMA**2,
-            self.d_cost, self.d_mask if with_mask else None, self.stream))
+        mask = self.d_mask if with_mask else None
+        if covs is None:
+            self.cuda.check(self.raster_kernel(
+                self.d_xy, n, 13, SIZE, RESOLUTION, RADIUS**2, 2 * SIGMA**2, self.d_cost, mask, self.stream))
+        else:
+            shapes = spread_shapes(covs)
+            if shapes.shape != (n, 13, 4):
+                raise ValueError("Expected one covariance per path point")
+            self.shape[:13 * n] = shapes.transpose(1, 0, 2).reshape(-1, 4)
+            self.cuda.check(self.spread_kernel(
+                self.d_xy, self.d_shape, n, 13, SIZE, RESOLUTION, RADIUS**2, self.d_cost, mask, self.stream))
         self.wait()
         # The returned arrays can outlive this frame and its mapped scratch space.
         return origin, self.cost.copy(), self.mask.copy() if with_mask else None
@@ -361,7 +375,7 @@ class TensorRTEngine:
         self.contexts.clear()
         self.inputs.clear()
         self.outputs = {}
-        self.raster_kernel = self.xy = self.cost = self.mask = None
+        self.raster_kernel = self.spread_kernel = self.xy = self.shape = self.cost = self.mask = None
         for pointer in self.host_pointers:
             self.cuda.lib.cudaFreeHost(pointer)
         self.host_pointers.clear()

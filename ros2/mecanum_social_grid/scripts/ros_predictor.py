@@ -6,7 +6,7 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 from imm_core import Config, Imm
 from rcl_interfaces.msg import ParameterDescriptor
-from stgcnn_core import PROFILES, ConstantVelocity, Predictor
+from stgcnn_core import DUAL, PROFILES, ConstantVelocity, DualPredictor, Predictor
 from tutr_core import Tutr
 
 MODELS = {"stgcnn": Predictor, "tutr": Tutr}
@@ -22,13 +22,15 @@ def load_predictor(name, imm_config=""):
     if name == "imm":
         path = Path(imm_config).expanduser() if imm_config else share / "config/imm.yaml"
         return Imm(Config.load(yaml.safe_load(path.read_text())))
+    if name == DUAL.name:
+        return DualPredictor(share / "model")
     path = share / "model" / PROFILES[name].filename
     return MODELS[PROFILES[name].model](path)
 
 
 def configured_predictor(node):
     name = node.declare_parameter(
-        "social_profile", "full52", ParameterDescriptor(read_only=True)
+        "social_profile", DUAL.name, ParameterDescriptor(read_only=True)
     ).value
     imm_config = node.declare_parameter("social_imm_config", "", ParameterDescriptor(read_only=True)).value
     predict = load_predictor(name, imm_config)

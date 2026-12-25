@@ -30,7 +30,9 @@ int main()
   g.step_ns = 0;
   if (valid(g) || sample(g, -.25, .25, 0.) != 0) {return 10;}
   g.step_ns = 200000000u;
-  if (valid(g)) {return 11;}
+  if (!valid(g) || sample(g, .25, .75, 2.4) != .75f || sample(g, .25, .75, 2.41) != 0) {return 11;}
+  g.step_ns = 300000000u;
+  if (valid(g)) {return 12;}
   g.step_ns = 100000000u;
   g.data.back() = 101;
   if (valid(g)) {return 5;}

@@ -72,6 +72,14 @@ class Track:
     def history(self, t, step_ns):
         return resample(self.samples, t, step_ns)
 
+    def long_history(self, t, xy, step_ns):
+        """Eight samples ending at xy. The part before the first observation is extended backwards.
+
+        On the ETH/UCY scenes this costs no accuracy from 0.8 s of real history on, so a person
+        does not have to be watched for 2.8 s before the long forecast starts.
+        """
+        return extended([*(s for s in self.samples if s[0] != t), (t, xy)], step_ns)
+
     def coast(self, t, step_ns):
         """Extend a fully observed history to t through a detection gap. Never stores the guess."""
         last, xy = self.samples[-1]
@@ -83,6 +91,20 @@ class Track:
         if np.linalg.norm(np.ptp(observed, axis=0)) < 0.08 or not 0.12 <= speed <= 3.0:
             v = np.zeros(2)
         return resample([*self.samples, (t, xy + v * (t - last) * 1e-9)], t, step_ns)
+
+
+def extended(samples, step_ns):
+    """Eight positions step_ns apart ending at the last sample, extended backwards at the mean velocity."""
+    end = samples[-1][0]
+    stamps = np.array([s for s, _ in samples], np.int64) - end
+    points = np.array([p for _, p in samples], float)
+    query = np.arange(-7, 1) * step_ns
+    result = np.column_stack([np.interp(query, stamps, z) for z in points.T])
+    missing = query < stamps[0]
+    if missing.any() and stamps[0] < 0:
+        velocity = (points[-1] - points[0]) / -stamps[0]
+        result[missing] = points[0] + velocity * (query[missing] - stamps[0])[:, None]
+    return result
 
 
 def resample(samples, t, step_ns=STEP_NS):
@@ -113,6 +135,10 @@ class Tracker:
         self.counter = 0
         self.coasting = 0
         self.measurements, self.known = [], set()
+
+    def long_history(self, key, t, xy, step_ns):
+        """Input of the ETH network: eight samples ending at xy, the position of this person at t."""
+        return self.tracks[key].long_history(t, xy, step_ns)
 
     def step(self, t, center, xy):
         """Match observations at the current image stamp (integer ns).
@@ -208,6 +234,18 @@ class FusedPerson:
         return np.zeros(2) if speed < max(MIN_SPEED, std) else np.array(self.velocity, dtype=float)
 
 
+    def spread(self, seconds):
+        """Covariance of the position after each of these times at constant velocity, or None if the fusion's
+        is not a valid covariance."""
+        p = np.reshape(self.covariance, (4, 4)).astype(float)
+        p = (p + p.T) / 2
+        if not np.isfinite(p).all() or np.linalg.eigvalsh(p)[0] < -1e-9:
+            return None
+        t = np.asarray(seconds, float)[:, None, None]
+        cross = p[:2, 2:] + p[2:, :2]
+        return p[:2, :2] + t * cross + t**2 * p[2:, 2:]
+
+
 class FusedHistories:
     """Histories under the fusion's IDs. The fusion alone associates and predicts people.
 
@@ -224,6 +262,14 @@ class FusedHistories:
         self.samples = {}
         self.time = None
         self.measurements, self.known = [], set()
+
+    def long_history(self, key, t, xy, step_ns):
+        """Input of the ETH network: real measurements only, ending at the last one, at most MAX_GAP_NS before t.
+
+        xy is where the fusion predicts the person at t, so it is left out. The forecast uses this network
+        only for the displacement after 1.2 s, never for the position it starts from.
+        """
+        return extended(self.samples[key], step_ns)
 
     def step(self, t, center, people):
         if t <= 0 or not np.isfinite(center).all() or (self.time is not None and t <= self.time):

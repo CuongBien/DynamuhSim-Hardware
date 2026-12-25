@@ -14,7 +14,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     config = str(Path(get_package_share_directory("mecanum_social_grid")) / "rviz/social_depth.rviz")
     return LaunchDescription([
-        DeclareLaunchArgument("social_profile", default_value="full52", choices=["full52", "eth", "cv8", "tutr", "imm"]),
+        DeclareLaunchArgument("social_profile", default_value="dual", choices=["dual", "full52", "eth", "cv8", "tutr", "imm"]),
         DeclareLaunchArgument("social_imm_config", default_value=""),
         DeclareLaunchArgument("scenario", default_value="crossing", choices=["crossing", "turning", "standing"]),
         DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),

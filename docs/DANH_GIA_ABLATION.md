@@ -14,8 +14,15 @@ Công cụ không chạy node nào của robot và không gửi lệnh nào. Cá
 | M0 | E3 với CV8 (mức sàn) | `social_profile:=cv8` |
 | M1 | E3 với TUTR | `social_profile:=tutr` |
 | M2 | E3 với IMM | `social_profile:=imm` |
+| V4 | Profile `dual`, node gốc của commit `9a2e09c` | chạy đúng file script của commit đó |
+| V4+ | V4 + ID, thời điểm đo thật và người mới | `social_profile:=dual social_fused_ids:=true social_warm_start:=true` |
+
+E0 đến M2 dùng bộ né V3. V4 và V4+ dùng bộ né V4. Mọi cấu hình dùng chung tham số Nav2, MPPI và `social_weight` trong repo.
 
 E3 chỉ khác E2 ở bộ chấm điểm MPPI. Hai cấu hình vì vậy có cùng dự báo, cùng ADE và FDE; khác biệt chỉ có thể hiện ở phần vòng kín.
+
+`dual` lấy đúng đường của Full52 trong 1,2 s đầu, và công cụ chỉ chấm sai số tới 1,2 s. Vì vậy V4 có cùng ADE và FDE với E0,
+V4+ có cùng ADE và FDE với E3. Muốn biết phần dự báo xa và bộ né V4 có ích không thì xem phần vòng kín.
 
 ## Chạy
 
@@ -75,7 +82,7 @@ Bag được đọc lại từ đầu vào thô `/perception/tracked_objects` v�
 
 1. **Bộ hợp nhất.** Cấu hình thường dùng `/perception/fused_objects` đã ghi. Phần độ bền thêm nhiễu và bỏ khung ở đầu vào thô,
    rồi chạy lại đúng mã C++ `SensorFusion`.
-2. **Node dự báo.** Chạy node thật với đồng hồ lấy từ bag. E0 dùng script của `1678a65`.
+2. **Node dự báo.** Chạy node thật với đồng hồ lấy từ bag. E0 dùng script của `1678a65`, V4 dùng script của `9a2e09c`.
 3. **Cùng cửa sổ.** Cửa sổ được chọn từ bag và vị trí chuẩn, không phụ thuộc model. Bảng chính chỉ gồm cửa sổ mà mọi cấu hình
    đều có dự báo. Số cửa sổ không có dự báo được báo riêng.
 4. **Vòng kín.** MPPI và `SocialGridCritic` thật lái một robot ảo trong thời gian mô phỏng, qua cảnh có người đi đúng quỹ đạo chuẩn.
@@ -99,5 +106,5 @@ Với ít lượt (dưới khoảng 10), khoảng bootstrap thường hẹp hơn
 python3 ros2/mecanum_social_grid/test/check_ablation.py
 ```
 
-Các lớp test: `MetricTests` và `ManifestTests` không cần ROS; `ReplayTests` so E0 với các công tắc của nhánh này và so bộ hợp nhất
+Các lớp test: `MetricTests` và `ManifestTests` không cần ROS; `ReplayTests` so E0 và V4 với các công tắc của nhánh này và so bộ hợp nhất
 chạy lại với bản ghi; `PipelineTests` chạy cả lệnh trên dữ liệu tổng hợp.

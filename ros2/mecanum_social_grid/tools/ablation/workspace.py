@@ -13,7 +13,8 @@ HERE = Path(__file__).resolve().parent
 PKG, ROS2 = HERE.parents[1], HERE.parents[2]
 REPO = ROS2.parent
 CACHE = Path.home() / ".cache/dynamuhsim_ablation"
-ORIGINAL = "1678a65"
+ORIGINAL = "1678a65"  # Full52 and V3 before E1-E3
+ORIGINAL_V4 = "9a2e09c"  # feat/social-v4-uncertainty as merged, before V4+
 USED = ("ros2/mecanum_social_grid", "ros2/dynamuhsim_perception", "ros2/dynamuhsim_perception_msgs", "ros2/dynamuhsim_navigation")
 
 
@@ -39,12 +40,12 @@ def finish(folder, make):
     return folder
 
 
-def original_scripts():
-    """The forecast node of 1678a65, for E0."""
+def original_scripts(name=ORIGINAL):
+    """The forecast node of an older commit: ORIGINAL for E0, ORIGINAL_V4 for V4."""
     try:
-        commit = git("rev-parse", "--verify", f"{ORIGINAL}^{{commit}}", text=True).strip()
+        commit = git("rev-parse", "--verify", f"{name}^{{commit}}", text=True).strip()
     except subprocess.CalledProcessError:
-        raise ValueError(f"Repo này không có commit {ORIGINAL} (cần cho E0). Chạy git fetch --unshallow") from None
+        raise ValueError(f"Repo này không có commit {name} (cần cho E0 hoặc V4). Chạy git fetch --unshallow") from None
     path = "ros2/mecanum_social_grid/scripts"
 
     def make(folder):
