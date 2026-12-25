@@ -1,0 +1,229 @@
+"""Bảng ablation E0-E3 và M0-M2 từ bag đã ghi, bằng một lệnh. Hướng dẫn: docs/DANH_GIA_ABLATION.md
+
+ablation.py --manifest ~/dynamuhsim_data/manifests/v1.json            tập validation, dùng khi phát triển
+ablation.py --manifest ~/dynamuhsim_data/manifests/v1.json --final    tập test, chỉ chạy khi đã chốt mọi lựa chọn
+ablation.py --synthetic                                               dữ liệu tổng hợp, chỉ để thử công cụ
+
+Không chạy node nào của robot và không gửi lệnh nào. Ghi report.md, results.json, metrics.csv và scenes.csv.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+VENV = Path(os.environ.get("DYNAMUHSIM_SOCIAL_VENV", Path.home() / ".local/share/dynamuhsim/stgcnn-venv")) / "bin/python"
+if __name__ == "__main__" and VENV.is_file() and Path(sys.prefix) != VENV.parents[1]:
+    os.execv(VENV, [str(VENV), *sys.argv])  # the interpreter of the robot's forecaster, with ONNX Runtime
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "dataset")]
+from common import ROOT, read_json
+import manifest
+import report
+import workspace
+
+FULL52 = {"social_profile": "full52"}
+# name: (what changes, node parameters, critic lets the model overrule the straight line)
+CONFIGURATIONS = {
+    "E0": ("Full52, node gốc 1678a65", FULL52, False),
+    "E1": ("E0 + ID và thời điểm đo thật", FULL52 | {"social_fused_ids": True, "social_warm_start": False}, False),
+    "E2": ("E1 + vận tốc cho người mới", FULL52 | {"social_fused_ids": True, "social_warm_start": True}, False),
+    "E3": ("E2 + giảm ảnh hưởng đường thẳng", FULL52 | {"social_fused_ids": True, "social_warm_start": True}, True),
+    "M0": ("E3 với CV8", {"social_profile": "cv8", "social_fused_ids": True, "social_warm_start": True}, True),
+    "M1": ("E3 với TUTR", {"social_profile": "tutr", "social_fused_ids": True, "social_warm_start": True}, True),
+    "M2": ("E3 với IMM", {"social_profile": "imm", "social_fused_ids": True, "social_warm_start": True}, True),
+}
+# The critic alone differs between E2 and E3, so the node is run once for both.
+NODE = {name: "E2" if name == "E3" else name for name in CONFIGURATIONS}
+ROBUST = ("E3", "M1", "M2")
+NOISE_CM, LOSS_PERCENT = (0, 5, 10), (0, 10, 30)
+WEIGHTS = {"full52": "model/stgcnn.onnx", "tutr": "model/tutr.onnx", "imm": "config/imm.yaml", "cv8": None}
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", type=Path, help="file do manifest.py create tạo")
+    source.add_argument("--synthetic", type=int, nargs="?", const=3, metavar="N", help="N lượt tổng hợp mỗi tình huống, mặc định 3")
+    parser.add_argument("--data", type=Path, help="thư mục dữ liệu, mặc định là thư mục chứa manifests/")
+    parser.add_argument("--final", action="store_true", help="chấm tập test thay cho validation")
+    parser.add_argument("--output", type=Path, help="thư mục kết quả mới, mặc định <dữ liệu>/ablation/<manifest>_<tập>_<giờ>")
+    parser.add_argument("--backend", choices=["cpu", "tensorrt"], default="cpu", help="tensorrt chỉ có trên Jetson")
+    parser.add_argument("--drive", choices=["mecanum", "diff_drive"], default="mecanum")
+    parser.add_argument("--seed", type=int, default=0, help="seed của nhiễu, mất khung và bootstrap")
+    parser.add_argument("--scene-every", type=float, default=2.0, help="khoảng cách giữa hai cảnh vòng kín, giây")
+    parser.add_argument("--scene-seeds", type=int, default=1, help="số seed MPPI mỗi cảnh")
+    parser.add_argument("--grid-delay-ms", type=float, default=20, help="trễ từ lúc phát đến lúc MPPI nhận lưới")
+    parser.add_argument("--workers", type=int, default=max(1, min(8, (os.cpu_count() or 2) - 2)))
+    parser.add_argument("--domain", type=int, default=60, help="ROS_DOMAIN_ID đầu tiên, dùng thêm WORKERS số tiếp theo")
+    args = parser.parse_args(argv)
+    if args.synthetic is not None and args.synthetic < 1 or args.workers < 1 or args.scene_seeds < 1 or args.scene_every <= 0:
+        parser.error("số lượt, workers, scene-seeds và scene-every phải dương")
+    if not 0 < args.domain <= 101 - args.workers:
+        parser.error("domain phải từ 1 đến 101 trừ số workers")
+    return args
+
+
+def choose(root, name, split):
+    """Runs of one split, unchanged since the manifest was frozen. The other splits are not opened."""
+    frozen = read_json(manifest.location(root, name))
+    if problems := manifest.verify(root, name, split):
+        raise ValueError("Dữ liệu không còn đúng với manifest:\n  " + "\n  ".join(problems))
+    chosen, excluded = [], [r | {"split": None} for r in frozen["excluded"]]
+    for row in frozen["runs"]:
+        if row["split"] != split:
+            continue
+        reason = "robot di chuyển khi ghi" if row["moving"] else "chưa có vị trí chuẩn" if not row["reference_sha256"] else None
+        if reason:
+            excluded.append({"run": row["run"], "reason": reason, "split": split})
+        else:
+            chosen.append(row)
+    if not chosen:
+        raise ValueError(f"Manifest {name} không có lượt nào dùng được trong tập {split}")
+    return frozen, chosen, excluded
+
+
+def weights():
+    out = {}
+    for profile, name in WEIGHTS.items():
+        path = workspace.PKG / name if name else None
+        out[profile] = {"file": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path else None}
+    return out
+
+
+class Pool:
+    """Steps of replay.py in parallel, each with its own ROS domain."""
+
+    def __init__(self, folder, setup, args):
+        self.folder, self.setup, self.args, self.count = folder, setup, args, 0
+
+    def __call__(self, tasks, workers=None):
+        workers = workers or self.args.workers
+        free = list(range(self.args.domain, self.args.domain + workers))
+
+        def run(job):
+            number, task = job
+            domain = free.pop()
+            try:
+                workspace.step({"backend": self.args.backend, **task}, self.folder / f"task-{number}.json", self.setup, domain)
+            finally:
+                free.append(domain)
+        jobs = [(self.count + i, task) for i, task in enumerate(tasks)]
+        self.count += len(jobs)
+        with ThreadPoolExecutor(workers) as pool:
+            for _ in pool.map(run, jobs):
+                pass
+
+
+def split_up(rows, parts):
+    return [rows[i::parts] for i in range(min(parts, len(rows)))]
+
+
+def make_synthetic(args, folder, setup, fusion):
+    """Same seed, same data. Frozen by the real manifest tool."""
+    import synthetic
+    import yaml
+
+    root = folder / "data"
+    root.mkdir()
+    (root / "chia_tap.yaml").write_text(yaml.safe_dump(synthetic.SPLIT))
+    pool = Pool(folder, setup, args)
+    pool([{"step": "synthetic", "rows": rows, "root": str(root), "seed": args.seed, "fusion": str(fusion)}
+          for rows in split_up(synthetic.names(args.synthetic), args.workers)])
+    return manifest.create(root, "synthetic", allow_incomplete=True)
+
+
+def evaluate(args, folder):
+    started = time.monotonic()
+
+    def tell(text):
+        print(f"[{time.monotonic() - started:5.0f} s] {text}", flush=True)
+    split = "test" if args.final else "val"
+    code, original = workspace.code_state(), workspace.original_scripts()
+    setup, probe, fusion = workspace.build()
+    path = args.manifest.expanduser().resolve() if args.manifest else None
+    if path is None:
+        tell("Tạo dữ liệu TỔNG HỢP")
+        path = make_synthetic(args, folder, setup, fusion)
+    root = args.data.expanduser().resolve() if args.data else path.parents[1]
+    if manifest.location(root, path.stem) != path:
+        raise ValueError(f"{path} phải nằm trong {root / 'manifests'}")
+    base = ROOT / "ablation_tong_hop" if args.synthetic else root / "ablation"
+    earlier = len(list(base.glob(f"{path.stem}_test_*"))) if base.is_dir() else 0
+    output = (args.output.expanduser() if args.output else base / f"{path.stem}_{split}_{time.strftime('%Y%m%d-%H%M%S')}").resolve()
+    if output.exists() and any(output.iterdir()):
+        raise ValueError(f"{output} đã có kết quả. Chọn thư mục khác, công cụ không ghi đè")
+    frozen, chosen, excluded = choose(root, path.stem, split)
+    tell(f"Tập {split}: {len(chosen)} lượt. Đọc bag, chạy lại bộ hợp nhất với nhiễu và mất khung")
+
+    pool, prepared = Pool(folder, setup, args), folder / "prepared"
+    prepared.mkdir()
+    runs = [str(root / row["session"] / row["run"]) for row in chosen]
+    grid = [(n, l) for n in NOISE_CM for l in LOSS_PERCENT]
+    pool([{"step": "prepare", "runs": part, "out": str(prepared), "conditions": grid, "seed": args.seed, "fusion": str(fusion)}
+          for part in split_up(runs, args.workers)])
+    ready = [str(prepared / row["run"]) for row in chosen]
+
+    tell("Phát lại qua node dự báo của từng cấu hình")
+    tasks, parts, disturbed = [], {}, [report.condition(*c) for c in grid]
+    slices = {"recorded": max(1, min(args.workers, (len(ready) + 5) // 6)), "disturbed": args.workers}
+    for name in dict.fromkeys(NODE.values()):
+        scripts = original if name == "E0" else workspace.PKG / "scripts"
+        common = {"step": "forecast", "scripts": str(scripts), "parameters": CONFIGURATIONS[name][1]}
+        for kind, conditions in (("recorded", ["recorded"]), ("disturbed", disturbed)):
+            if kind == "disturbed" and name not in {NODE[r] for r in ROBUST}:
+                continue
+            for i, part in enumerate(split_up(ready, slices[kind])):
+                out = str(folder / f"{name}-{kind}-{i}.pkl")
+                tasks.append(common | {"runs": part, "conditions": conditions, "out": out, "measure": False})
+                parts.setdefault((name, kind), []).append(out)
+    pool(sorted(tasks, key=lambda t: -len(t["conditions"])))
+
+    tell("Vòng kín với MPPI thật")
+    loops = []
+    for i, part in enumerate(split_up(ready, args.workers)):
+        loops.append({"step": "closed_loop", "program": str(probe), "runs": part, "every_s": args.scene_every,
+                      "seeds": args.scene_seeds, "drive": args.drive, "delay_ns": round(args.grid_delay_ms * 1e6),
+                      "configurations": [[n, veto, parts[NODE[n], "recorded"]] for n, (_, _, veto) in CONFIGURATIONS.items()],
+                      "out": str(folder / f"loop-{i}.pkl")})
+    pool(loops)
+
+    tell("Đo thời gian và bộ nhớ, từng cấu hình một")
+    timing = {}
+    for name in dict.fromkeys(NODE.values()):
+        scripts = original if name == "E0" else workspace.PKG / "scripts"
+        out = folder / f"timing-{name}.pkl"
+        pool([{"step": "forecast", "scripts": str(scripts), "parameters": CONFIGURATIONS[name][1], "runs": ready[:4],
+               "conditions": ["recorded"], "out": str(out), "measure": True}], workers=1)
+        timing[name] = out
+
+    tell("Chấm điểm và bootstrap")
+    facts = {
+        # Read from the runs, so a manifest of synthetic runs given by path carries the label too.
+        "synthetic": any(report.load(Path(r) / "head.pkl")["synthetic"] for r in ready), "split": split, "final": args.final, "earlier_test_runs": earlier,
+        "manifest": {"name": path.stem, "path": None if args.synthetic else str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                     "incomplete": frozen["incomplete"]},
+        "runs": [row["run"] for row in chosen], "excluded": excluded, "code": code, "original": workspace.ORIGINAL,
+        "configurations": {name: {"description": text, "node_parameters": params, "model_veto": veto,
+                                  "node_code": workspace.ORIGINAL if name == "E0" else code["commit"],
+                                  **weights()[params["social_profile"]]} for name, (text, params, veto) in CONFIGURATIONS.items()},
+        "imm_config": (workspace.PKG / "config/imm.yaml").read_text(), "settings": {
+            k: getattr(args, k) for k in ("backend", "drive", "seed", "scene_every", "scene_seeds", "grid_delay_ms")},
+        "machine": report.machine(), "made": time.strftime("%Y-%m-%d %H:%M:%S%z")}
+    report.write(output, facts, ready, {n: parts[NODE[n], "recorded"] + parts.get((NODE[n], "disturbed"), []) for n in CONFIGURATIONS}, {n: timing[NODE[n]] for n in CONFIGURATIONS},
+                 [task["out"] for task in loops], ROBUST, grid)
+    tell(f"Xong: {output / 'report.md'}")
+    return output
+
+
+if __name__ == "__main__":
+    try:
+        with tempfile.TemporaryDirectory(prefix="ablation-") as temporary:
+            evaluate(arguments(), Path(temporary))
+    except (ValueError, RuntimeError, OSError) as error:
+        sys.exit(f"LỖI: {error}")

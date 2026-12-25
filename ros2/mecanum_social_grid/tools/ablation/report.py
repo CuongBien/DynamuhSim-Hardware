@@ -1,0 +1,317 @@
+"""Scores of all configurations on the same windows, and the files the evaluation leaves behind."""
+
+import csv
+import json
+import os
+from pathlib import Path
+import pickle
+import platform
+
+import numpy as np
+
+import metrics as m
+
+GROUPS = {"all": "Tất cả", "straight": "Đi thẳng", "turn": "Rẽ ≥ 45°", "stop": "Dừng", "new": "Người mới"}
+HORIZONS = {"0.4": 3, "0.8": 7, "1.2": 11}
+STEPS = (("E1", "E0"), ("E2", "E1"), ("E3", "E2"), ("M0", "E3"), ("M1", "E3"), ("M2", "E3"))
+REPEATS = 2000
+
+
+def load(path):
+    with open(path, "rb") as handle:
+        return pickle.load(handle)
+
+
+def condition(noise_cm, loss_percent):
+    return f"{noise_cm}cm-{loss_percent}%"
+
+
+def machine():
+    try:
+        name = Path("/proc/device-tree/model").read_text().strip("\0\n ")
+    except OSError:
+        name = platform.machine()
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                name = f"{line.split(':', 1)[1].strip()} ({name})"
+                break
+    return {"name": name, "jetson": "Jetson" in name, "cpus": os.cpu_count()}
+
+
+class Table:
+    """Long-format results: one row per measure, with its interval and how much data is behind it."""
+
+    def __init__(self, runs, seed):
+        self.boot, self.rows = m.Bootstrap(runs, REPEATS, seed), []
+
+    def add(self, table, configuration, measure, values, run, unit, quantile=None, **where):
+        value, low, high, n, runs = self.boot(values, run, quantile)
+        row = {"table": table, "configuration": configuration, "condition": "recorded", "group": "all", "windows": "-", **where,
+               "measure": measure, "unit": unit, "value": value, "low": low, "high": high, "n": n, "runs": runs}
+        self.rows.append(row)
+        return row
+
+    def find(self, **wanted):
+        return next((r for r in self.rows if all(r[k] == v for k, v in wanted.items())), None)
+
+
+# Scores
+
+def windows(heads):
+    out = []
+    for head in heads:
+        times = m.anchors([f.stamp for f in head["sightings"]], head["started"], head["ended"])
+        people = {name: m.Reference(*rows) for name, rows in head["reference"].items()}
+        out.append(m.Run(head["run"], people, times).look(head["sightings"]))
+    return out
+
+
+def flat(runs, values):
+    """People x windows of every run in one row, and the run each value belongs to."""
+    return (np.concatenate([np.reshape(v, (r.usable.size, *np.shape(v)[2:])) for r, v in zip(runs, values)]),
+            np.repeat(np.arange(len(runs)), [r.usable.size for r in runs]))
+
+
+def score_condition(table, runs, results, name, tables):
+    """All configurations in results on one condition, on windows they share."""
+    scores = {c: [m.score(r, [m.Frame(f["stamp"], f["people"]) for f in found[f"{r.name}|{name}"]["frames"]]) for r in runs]
+              for c, found in results.items()}
+    valid, run = flat(runs, [r.usable & r.seen for r in runs])
+    group, _ = flat(runs, [r.group for r in runs])
+    new, _ = flat(runs, [(r.since >= 0) & (r.since <= m.NEW_NS) for r in runs])
+    status = {c: flat(runs, [s.status for s in rows])[0] for c, rows in scores.items()}
+    error = {c: 100 * flat(runs, [s.error for s in rows])[0] for c, rows in scores.items()}
+    common = valid & np.all([v >= m.VELOCITY for v in status.values()], axis=0)
+    full = valid & np.all([v >= m.HOLD for v in status.values()], axis=0)
+    member = {"all": np.ones(len(valid), bool), "new": new, **{g: group == g for g in ("straight", "turn", "stop")}}
+    where = {"condition": name}
+    for c in results:
+        for label, chosen in (("common", common), ("full", full)):
+            for g, inside in member.items():
+                rows, at = error[c][chosen & inside], run[chosen & inside]
+                place = {**where, "group": g, "windows": label}
+                table.add(tables[0], c, "ADE", rows.mean(1), at, "cm", **place)
+                for seconds, k in HORIZONS.items():
+                    table.add(tables[0], c, f"FDE@{seconds}", rows[:, k], at, "cm", **place)
+                table.add(tables[0], c, "P90 FDE@1.2", rows[:, 11], at, "cm", 90, **place)
+        for measure, missing in (("no forecast", status[c] < m.VELOCITY), ("held", status[c] == m.HOLD), ("absent", status[c] == m.MISSING)):
+            table.add(tables[1], c, measure, 100 * missing[valid], run[valid], "%", **where)
+        table.add(tables[1], c, "ID switches", [m.id_switches(s) for s in scores[c]], np.arange(len(runs)), "per run", **where)
+    return scores, {"common": common, "new": full & new}, error, run, {"usable": int(sum(r.usable.sum() for r in runs)), "seen": int(valid.sum()), "common": int(common.sum()),
+                                        "full": int(full.sum()), **{g: int((valid & inside).sum()) for g, inside in member.items() if g != "all"}}
+
+
+def continuity(table, runs, scores, common):
+    """Waiting time and jumps. They need the order of the windows."""
+    edges = np.cumsum([0] + [r.usable.size for r in runs])
+    for c, rows in scores.items():
+        waits = [(i, w) for i, (r, s) in enumerate(zip(runs, rows)) for w in m.waits(r, s)]
+        for k, measure in enumerate(("first forecast", "full history")):
+            came = [(i, w[k]) for i, w in waits if w[k] is not None]
+            table.add("tracking", c, measure, [w for _, w in came], [i for i, _ in came], "s")
+            table.add("tracking", c, f"{measure} never", [100 * (w[k] is None) for _, w in waits], [i for i, _ in waits], "%")
+        jumps = [(i, 100 * j) for i, (r, s) in enumerate(zip(runs, rows))
+                 for j in m.jumps(r, s, common[edges[i]:edges[i + 1]].reshape(r.usable.shape))]
+        table.add("tracking", c, "jump", [j for _, j in jumps], [i for i, _ in jumps], "cm")
+        table.add("tracking", c, "jump P95", [j for _, j in jumps], [i for i, _ in jumps], "cm", 95)
+
+
+def timing(table, measured, order):
+    for c, path in measured.items():
+        found = load(path)
+        frames = [(order[key.split("|")[0]], f) for key, run in found["runs"].items() for f in run["frames"]]
+        for measure, key in (("inference", "infer_ms"), ("node", "compute_ms"), ("grid age", "age_ms")):
+            rows = [(i, f[key]) for i, f in frames if f[key] is not None]
+            for q in (50, 95):
+                table.add("runtime", c, f"{measure} P{q}", [v for _, v in rows], [i for i, _ in rows], "ms", q)
+        for measure, key in (("peak RSS", "peak_mib"), ("model load", "loaded_mib")):
+            table.rows.append({"table": "runtime", "configuration": c, "condition": "recorded", "group": "all", "windows": "-",
+                               "measure": measure, "unit": "MiB", "value": found[key], "low": None, "high": None, "n": 1, "runs": 0})
+
+
+def closed_loop(table, scenes, order):
+    for c in dict.fromkeys(row["configuration"] for row in scenes):
+        rows = [r for r in scenes if r["configuration"] == c]
+
+        def add(measure, key, unit, which=lambda r: True, scale=1, quantile=None):
+            chosen = [r for r in rows if which(r) and r[key] is not None]
+            table.add("closed_loop", c, measure, [scale * float(r[key]) for r in chosen], [order[r["run"]] for r in chosen], unit, quantile)
+
+        def conflict(r):
+            return r["conflict"]
+        add("min gap", "min_gap_m", "cm", conflict, 100)
+        add("min gap P10", "min_gap_m", "cm", conflict, 100, 10)
+        add("missed conflicts", "missed", "%", conflict, 100)
+        add("lead time", "lead_s", "s", conflict)
+        add("false yields", "false_yield", "%", lambda r: r["clear"], 100)
+        add("jerk", "jerk_mps3", "m/s3")
+        add("stops", "stops", "per scene")
+        add("travel", "travel_m", "m")
+
+
+def fidelity(heads):
+    """The fusion run again on undisturbed sensors, against what the robot recorded."""
+    people = sum(h["repeat"]["people"] for h in heads)
+    return {"people": people, "missing_percent": 100 * sum(h["repeat"]["missing"] for h in heads) / max(1, people),
+            "worst_p95_cm": 100 * max((h["repeat"]["p95_m"] or 0 for h in heads), default=0)}
+
+
+def write(output, facts, ready, forecasts, measured, loops, robust, grid):
+    heads = [load(Path(folder) / "head.pkl") for folder in ready]
+    order = {h["run"]: i for i, h in enumerate(heads)}
+    cache, results = {}, {}
+    for c, paths in forecasts.items():
+        if tuple(paths) not in cache:
+            cache[tuple(paths)] = {k: v for path in paths for k, v in load(path)["runs"].items()}
+        results[c] = cache[tuple(paths)]
+    runs, table = windows(heads), Table(len(heads), facts["settings"]["seed"])
+    scores, chosen, error, run, counts = score_condition(table, runs, results, "recorded", ("forecast", "tracking"))
+    for a, b in STEPS:
+        for measure, values in (("ADE", error[a].mean(1) - error[b].mean(1)), ("FDE@1.2", error[a][:, 11] - error[b][:, 11])):
+            table.add("difference", f"{a} - {b}", measure, values[chosen["common"]], run[chosen["common"]], "cm", windows="common")
+            table.add("difference", f"{a} - {b}", measure, values[chosen["new"]], run[chosen["new"]], "cm", group="new", windows="full")
+    continuity(table, runs, scores, chosen["common"])
+    timing(table, measured, order)
+    scenes = [row for path in loops for row in load(path)]
+    closed_loop(table, [r for r in scenes if r["configuration"] != "alone"], order)
+    alone = [r for r in scenes if r["configuration"] == "alone"]
+    scenes = [r for r in scenes if r["configuration"] != "alone"]
+    counts = {"recorded": counts}
+    for c in grid:
+        *_, counts[condition(*c)] = score_condition(table, runs, {r: results[r] for r in robust}, condition(*c), ("robustness", "robustness"))
+    first = [r for r in scenes if r["configuration"] == "E0"]
+    facts |= {"windows": counts, "scenes": {"all": len(first), "conflict": sum(r["conflict"] for r in first), "clear": sum(r["clear"] for r in first),
+                         "alone_jerk_mps3": float(np.mean([r["jerk_mps3"] for r in alone])) if alone else None,
+                         "alone_travel_m": float(np.mean([r["travel_m"] for r in alone])) if alone else None},
+              "fusion_repeat": fidelity(heads), "bootstrap_repeats": REPEATS, "definitions": m.DEFINITIONS,
+              "rejected_messages": {c: sum(results[c][f"{r.name}|recorded"]["rejected"] for r in runs) for c in results}}
+
+    output.mkdir(parents=True, exist_ok=True)
+    label = "TONG_HOP" if facts["synthetic"] else "BAG_THAT"
+    with open(output / "metrics.csv", "w", newline="") as handle:
+        writer = csv.DictWriter(handle, ["data", "split", *table.rows[0]])
+        writer.writeheader()
+        writer.writerows({"data": label, "split": facts["split"], **r} for r in table.rows)
+    with open(output / "scenes.csv", "w", newline="") as handle:
+        writer = csv.DictWriter(handle, ["data", "split", *(scenes[0] if scenes else ["configuration"])])
+        writer.writeheader()
+        writer.writerows({"data": label, "split": facts["split"], **r} for r in scenes)
+    (output / "results.json").write_text(json.dumps({**facts, "metrics": table.rows}, indent=1, ensure_ascii=False, allow_nan=False) + "\n")
+    (output / "report.md").write_text(markdown(facts, table, robust, grid))
+
+
+# Report
+
+def number(value, digits=1):
+    return "-" if value is None else f"{value:.{digits}f}".replace(".", ",")
+
+
+def cell(row, digits=1):
+    if row is None or row["value"] is None:
+        return "-"
+    text = number(row["value"], digits)
+    return text if row["low"] is None else f"{text} [{number(row['low'], digits)}; {number(row['high'], digits)}]"
+
+
+def grid_of(header, rows):
+    return "\n".join(["| " + " | ".join(header) + " |", "|" + "---|" * len(header), *("| " + " | ".join(map(str, r)) + " |" for r in rows), ""])
+
+
+def markdown(facts, table, robust, grid):
+    names, find = list(facts["configurations"]), table.find
+    split = {"val": "validation", "test": "TEST"}[facts["split"]]
+    code, counts, scenes = facts["code"], facts["windows"]["recorded"], facts["scenes"]
+    out = ["# Ablation dự báo người đi bộ" + (" (DỮ LIỆU TỔNG HỢP)" if facts["synthetic"] else ""), ""]
+    if facts["synthetic"]:
+        out += ["> **DỮ LIỆU TỔNG HỢP.** Người, LiDAR và camera đều do chương trình sinh ra để thử công cụ. "
+                "Không dùng các số này để chọn model hay đưa vào báo cáo kết quả.", ""]
+    out += [f"- Tập: **{split}**, {len(facts['runs'])} lượt, manifest `{facts['manifest']['name']}` (SHA-256 `{facts['manifest']['sha256'][:16]}…`)"]
+    if facts["final"]:
+        out += [f"- Trước lần này, thư mục kết quả đã có {facts['earlier_test_runs']} lần chấm tập test. Tập test chỉ nên chấm một lần."]
+    out += [f"- Code: nhánh `{code['branch']}`, commit `{code['commit'][:12]}`; E0 chạy node của `{facts['original']}`",
+            f"- Máy: {facts['machine']['name']}, {'Jetson' if facts['machine']['jetson'] else '**không phải Jetson**'}, backend `{facts['settings']['backend']}`",
+            f"- Tạo lúc {facts['made']}", ""]
+    if code["changed"]:
+        out += [f"> Code có {len(code['changed'])} file khác commit trên (chưa commit), danh sách trong `results.json`. Muốn lặp lại đúng kết quả thì cần commit trước.", ""]
+    out += ["Ngoặc vuông là khoảng tin cậy 95%, bootstrap theo lượt chạy. Dấu `-` nghĩa là không có dữ liệu hoặc chỉ có một lượt. "
+            "Mọi định nghĩa nằm ở cuối báo cáo.", ""]
+
+    out += ["## Cấu hình", "", grid_of(["Cấu hình", "Nội dung", "Model", "SHA-256"], [
+        [n, c["description"], c["file"] or "không có trọng số", f"`{c['sha256']}`" if c["sha256"] else "-"]
+        for n, c in facts["configurations"].items()])]
+    out += [f"E2 và E3 dùng chung dự báo vì chỉ khác nhau trong bộ chấm điểm MPPI. Khác biệt của chúng chỉ có thể thấy ở phần vòng kín.", ""]
+
+    out += ["## Sai số trên tập chung", "",
+            f"{counts['usable']} cửa sổ có vị trí chuẩn, bộ hợp nhất thấy người trong {counts['seen']}. "
+            f"Mọi cấu hình đều có dự báo trong {counts['common']} cửa sổ, bảng này chỉ tính trên đó. Đơn vị cm.", "",
+            grid_of(["", "ADE", "FDE 0,4 s", "FDE 0,8 s", "FDE 1,2 s", "P90 FDE 1,2 s"], [
+                [n, *(cell(find(table="forecast", configuration=n, condition="recorded", group="all", windows="common", measure=q))
+                      for q in ("ADE", "FDE@0.4", "FDE@0.8", "FDE@1.2", "P90 FDE@1.2"))] for n in names])]
+    out += ["### Chênh lệch theo cặp", "", "Âm nghĩa là cấu hình đứng trước có sai số nhỏ hơn. Khoảng tin cậy chứa 0 thì chưa kết luận được. "
+            "Tập chung không chứa người chưa đủ lịch sử, nên tác dụng của E2 chỉ hiện ở hai cột người mới.", "",
+            grid_of(["", "ADE (cm)", "FDE 1,2 s (cm)", "ADE người mới (cm)", "FDE 1,2 s người mới (cm)"],
+                    [[f"{a} − {b}", *(cell(find(table="difference", configuration=f"{a} - {b}", group=g, measure=q), 2)
+                                      for g in ("all", "new") for q in ("ADE", "FDE@1.2"))] for a, b in STEPS])]
+    out += ["### Theo chuyển động", "",
+            "Người mới tính trên tập đủ: cấu hình không có dự báo được chấm như người đứng yên. Các nhóm khác tính trên tập chung.", ""]
+    for measure, title in (("ADE", "ADE (cm)"), ("FDE@1.2", "FDE 1,2 s (cm)"), ("P90 FDE@1.2", "P90 FDE 1,2 s (cm)")):
+        def row_of(n, g):
+            return find(table="forecast", configuration=n, condition="recorded", group=g, windows="full" if g == "new" else "common", measure=measure)
+        chosen = [g for g in GROUPS if g != "all"]
+        out += [grid_of([title, *(f"{GROUPS[g]} ({row_of(names[0], g)['n']} cửa sổ, {row_of(names[0], g)['runs']} lượt)" for g in chosen)],
+                        [[n, *(cell(row_of(n, g)) for g in chosen)] for n in names])]
+
+    def track(n, q, digits=1):
+        return cell(find(table="tracking", configuration=n, condition="recorded", measure=q), digits)
+    out += ["## Không có dự báo", "", f"Trên {counts['seen']} cửa sổ bộ hợp nhất thấy người.", "",
+            grid_of(["", "Tổng (%)", "Chưa đủ lịch sử, giữ đứng yên (%)", "Không có người trong đầu ra (%)", "Tin bị node từ chối"],
+                    [[n, track(n, "no forecast"), track(n, "held"), track(n, "absent"), facts["rejected_messages"][n]] for n in names])]
+    out += ["## Theo dõi và độ ổn định", "",
+            grid_of(["", "Đổi ID mỗi lượt", "Chờ dự báo đầu tiên (s)", "Không kịp có dự báo (%)", "Chờ đủ lịch sử (s)", "Không kịp đủ lịch sử (%)",
+                     "Độ nhảy (cm)", "Độ nhảy P95 (cm)"],
+                    [[n, track(n, "ID switches", 2), track(n, "first forecast", 2), track(n, "first forecast never"), track(n, "full history", 2),
+                      track(n, "full history never"), track(n, "jump"), track(n, "jump P95")] for n in names])]
+
+    def run_time(n, q, digits=1):
+        row = find(table="runtime", configuration=n, measure=q)
+        return number(row and row["value"], digits)
+    out += ["## Thời gian và bộ nhớ", "",
+            "" if facts["machine"]["jetson"] else "> Đo trên máy này, **không phải Jetson**. Chỉ dùng để so sánh thô giữa các model.", "",
+            grid_of(["", "Suy luận P50 (ms)", "Suy luận P95 (ms)", "Node P50 (ms)", "Node P95 (ms)", "Tuổi lưới P50 (ms)", "Tuổi lưới P95 (ms)",
+                     "RAM cao nhất (MiB)", "Nạp model (MiB)"],
+                    [[n, run_time(n, "inference P50", 2), run_time(n, "inference P95", 2), run_time(n, "node P50", 2), run_time(n, "node P95", 2),
+                      run_time(n, "grid age P50", 0), run_time(n, "grid age P95", 0), run_time(n, "peak RSS", 0), run_time(n, "model load", 0)] for n in names])]
+
+    def loop(n, q, digits=1):
+        return cell(find(table="closed_loop", configuration=n, measure=q), digits)
+    out += ["## Vòng kín", "", f"{scenes['all']} cảnh mỗi cấu hình, {scenes['conflict']} cảnh có xung đột thật, {scenes['clear']} cảnh không có. "
+            f"Kiểu lái `{facts['settings']['drive']}`. Khi không có ai, robot ảo có độ giật {number(scenes['alone_jerk_mps3'])} m/s³ và đi "
+            f"{number(scenes['alone_travel_m'], 2)} m trong 6 s.", "",
+            grid_of(["", "Khoảng hở nhỏ nhất (cm)", "P10 khoảng hở (cm)", "Bỏ sót xung đột (%)", "Phản ứng sớm (s)", "Nhường nhầm (%)", "Độ giật (m/s³)",
+                     "Số lần dừng mỗi cảnh", "Quãng đường 6 s (m)"],
+                    [[n, loop(n, "min gap"), loop(n, "min gap P10"), loop(n, "missed conflicts"), loop(n, "lead time", 2), loop(n, "false yields"),
+                      loop(n, "jerk"), loop(n, "stops", 2), loop(n, "travel", 2)] for n in names])]
+
+    out += ["## Độ bền", "", "Nhiễu cộng vào vị trí của `/perception/tracked_objects` và `/perception/human_detections`, mất khung bỏ cả tin của từng cảm biến. "
+            f"Sau đó chạy lại đúng `SensorFusion` của robot. Seed {facts['settings']['seed']}. Mỗi dòng dùng tập chung của ba cấu hình trong điều kiện đó.", ""]
+
+    def hard(n, c, q, windows="-", digits=1):
+        return cell(find(table="robustness", configuration=n, condition=c, group="all", windows=windows, measure=q), digits)
+    for title, q, kind, digits in (("ADE (cm)", "ADE", "common", 1), ("FDE 1,2 s (cm)", "FDE@1.2", "common", 1),
+                                   ("Không có dự báo (%)", "no forecast", "-", 1), ("Đổi ID mỗi lượt", "ID switches", "-", 2)):
+        out += [grid_of([title, "Cửa sổ chung", *robust], [[f"nhiễu {a} cm, mất {b}%", facts["windows"][condition(a, b)]["common"],
+                                                          *(hard(n, condition(a, b), q, kind, digits) for n in robust)] for a, b in grid])]
+    again = facts["fusion_repeat"]
+    out += [f"Kiểm tra phần chạy lại: khi không thêm nhiễu, bộ hợp nhất offline lệch bản ghi tối đa {number(again['worst_p95_cm'], 2)} cm (P95 của lượt xấu nhất) "
+            f"và thiếu {number(again['missing_percent'], 2)}% số người.", ""]
+
+    out += ["## Giới hạn", "", "- Người trong bag không phản ứng với robot ảo. Vòng kín cho thấy bộ lập kế hoạch dùng dự báo ra sao, không thay cho thử nghiệm thật.",
+            "- Vòng kín không có tường hay vật cản, robot theo lệnh vận tốc tuyệt đối. Tình huống lối hẹp vì vậy dễ hơn thực tế.",
+            "- Nhiễu và mất khung được thêm sau bộ theo dõi LiDAR và bộ phát hiện người, không phải vào tia quét hay ảnh.",
+            "- Sai số của vị trí chuẩn nằm trong mọi số liệu ở trên."]
+    if facts["excluded"]:
+        out += [f"- {len(facts['excluded'])} lượt không được dùng: " + "; ".join(f"`{r['run']}` ({r['reason']})" for r in facts["excluded"][:20])]
+    if facts["manifest"]["incomplete"]:
+        out += ["- Manifest được chốt khi còn thiếu: " + "; ".join(facts["manifest"]["incomplete"])]
+    out += ["", "## Định nghĩa", "", *(f"- **{k}**: {v}" for k, v in facts["definitions"].items()), ""]
+    return "\n".join(out)

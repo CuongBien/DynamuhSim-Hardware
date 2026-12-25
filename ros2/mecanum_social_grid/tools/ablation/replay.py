@@ -1,0 +1,265 @@
+"""Steps that need ROS, each in its own process: replay.py task.json
+
+prepare    one bag -> the fused people each forecaster will see, as recorded and with added noise and lost frames
+forecast   the forecast node of one configuration on prepared runs, with the clock of the bag
+"""
+
+import csv
+import json
+import os
+from pathlib import Path
+import pickle
+import resource
+import sys
+from time import perf_counter
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "dataset")]
+import metrics
+
+PERSON_CONFIDENCE = .25  # fused_points() of the node
+
+
+def load(path):
+    with open(path, "rb") as handle:
+        return pickle.load(handle)
+
+
+def save(path, value):
+    with open(path, "wb") as handle:
+        pickle.dump(value, handle, pickle.HIGHEST_PROTOCOL)
+
+
+def reference(run):
+    import numpy as np
+
+    rows = {}
+    with open(run / "reference.csv", newline="") as handle:
+        for row in csv.DictReader(handle):
+            rows.setdefault(row["person"], []).append((int(row["stamp_ns"]), float(row["x"]), float(row["y"])))
+    out = {}
+    for person, found in rows.items():
+        found = sorted({t: (t, x, y) for t, x, y in found}.values())
+        out[person] = np.array([r[0] for r in found], np.int64), np.array([r[1:] for r in found], float)
+    return out
+
+
+def sightings(messages):
+    """Everybody the fusion called a person, by the same rule as the node."""
+    from fusion import ns_of
+
+    return [metrics.Frame(ns_of(msg.header.stamp), [
+        (str(o.id), metrics.HOLD, [[o.position.x, o.position.y]] * 13) for o in msg.objects
+        if o.tracking_state != 0 and o.class_id == 1 and o.semantic_confidence >= PERSON_CONFIDENCE]) for _, msg in messages]
+
+
+def prepare(task):
+    from common import read_json
+    import fusion
+
+    fusion.check_defaults(HERE.parents[2] / "dynamuhsim_perception")
+    for run in map(Path, task["runs"]):
+        prepare_run(run, read_json(run / "run.json"), Path(task["out"]) / run.name, task)
+
+
+def prepare_run(run, meta, out, task):
+    import numpy as np
+    from check import read_bag
+    from common import yaw_of
+    import fusion
+    from rclpy.serialization import serialize_message
+
+    base, transforms, sensors, recorded = [], [], [], []
+    for topic, ns, msg in read_bag(run, ["/tf", "/tf_static", fusion.LIDAR, fusion.CAMERA, fusion.FUSED]):
+        if topic.startswith("/tf"):
+            for tf in msg.transforms:
+                if {tf.header.frame_id.strip("/"), tf.child_frame_id.strip("/")} & {"map", "world"}:
+                    continue
+                transforms.append((topic == "/tf_static", tf))
+                if (tf.header.frame_id.strip("/"), tf.child_frame_id.strip("/")) == ("odom", "base_footprint"):
+                    t = tf.transform
+                    base.append((ns, fusion.ns_of(tf.header.stamp), t.translation.x, t.translation.y, yaw_of(t.rotation)))
+        elif topic == fusion.FUSED:
+            recorded.append((ns, msg))
+        else:
+            sensors.append((ns, topic, msg))
+    if not base or not recorded:
+        raise ValueError(f"{run.name}: bag thiếu odom -> base_footprint hoặc /perception/fused_objects")
+    streams, repeat = {"recorded": recorded}, None
+    for noise_cm, loss in task["conditions"]:
+        disturb = fusion.Disturbance(noise_cm / 100, loss / 100, task["seed"], run.name)
+        streams[f"{noise_cm}cm-{loss}%"] = fusion.refuse(task["fusion"], sensors, transforms, disturb)
+        if not noise_cm and not loss:
+            repeat = compare(recorded, streams["0cm-0%"])
+    head = {"run": run.name, "synthetic": bool(meta.get("synthetic")), "scenario": meta["scenario"], "session": meta["session"],
+            "people": meta["people"], "started": meta["started_ns"], "ended": meta["ended_ns"], "moving": meta["moving"],
+            "base": base, "reference": reference(run), "sightings": sightings(recorded), "repeat": repeat}
+    out.mkdir()
+    save(out / "head.pkl", head)
+    for name, messages in streams.items():
+        save(out / f"{name}.pkl", [(ns, serialize_message(msg)) for ns, msg in messages])
+
+
+def compare(recorded, again):
+    """How close the offline fusion comes to the recorded one, without added noise."""
+    import numpy as np
+
+    old = {f.stamp: f.people for f in sightings(recorded)}
+    distance, missing, total = [], 0, 0
+    for frame in sightings(again):
+        if frame.stamp not in old:
+            continue
+        a, b = (np.array([p[2][0] for p in people]).reshape(-1, 2) for people in (old[frame.stamp], frame.people))
+        found = metrics.pair(b, a)
+        total, missing = total + len(a), missing + len(a) - len(found)
+        distance += [float(np.linalg.norm(a[i] - b[j])) for i, j in found.items()]
+    return {"people": total, "missing": missing, "p95_m": float(np.percentile(distance, 95)) if distance else None}
+
+
+# Forecast node
+
+class Clock:
+    now_ns = 0
+
+    def now(self):
+        from rclpy.time import Time
+        from rclpy.clock import ClockType
+        return Time(nanoseconds=self.now_ns, clock_type=ClockType.ROS_TIME)
+
+
+class Capture:
+    """Stands in for a publisher."""
+
+    def __init__(self, wanted):
+        self.wanted, self.last = int(wanted), None
+
+    def get_subscription_count(self):
+        return self.wanted
+
+    def publish(self, msg):
+        self.last = msg
+
+
+def timed(model, spent):
+    """Same object, but every outermost call of the model adds its milliseconds to spent[0]."""
+    kind, busy = type(model), []
+
+    def wrap(name):
+        def call(self, *args, **kwargs):
+            if busy:
+                return getattr(kind, name)(self, *args, **kwargs)
+            busy.append(1)
+            start = perf_counter()
+            try:
+                return getattr(kind, name)(self, *args, **kwargs)
+            finally:
+                busy.pop()
+                spent[0] += 1000 * (perf_counter() - start)
+        return call
+    model.__class__ = type(kind.__name__, (kind,), {n: wrap(n) for n in ("__call__", "people", "observe") if hasattr(kind, n)})
+    return model
+
+
+def rss_mib():
+    pages = int(Path("/proc/self/statm").read_text().split()[1])
+    return pages * os.sysconf("SC_PAGE_SIZE") / 2**20
+
+
+def forecast(task):
+    sys.path.insert(0, task["scripts"])
+    import numpy as np
+    import rclpy
+    from geometry_msgs.msg import TransformStamped
+    from dynamuhsim_perception_msgs.msg import FusedObjectArray
+    from rclpy.serialization import deserialize_message
+    from rclpy.time import Time
+    from ros_predictor import load_predictor
+    import stgcnn_node
+
+    params = {"social_source": "fused", "social_mode": "mppi", "social_planning": "predictive", **task["parameters"]}
+    args = [a for k, v in params.items() for a in ("-p", f"{k}:={str(v).lower() if isinstance(v, bool) else v}")]
+    rclpy.init(args=["--ros-args", "--log-level", "error", *args])
+    before = rss_mib()
+    node = stgcnn_node.SocialForecast()
+    node.predict(np.cumsum(np.full((2, 8, 2), .05), 1) + [[[0, 0]], [[0, 1]]])
+    loaded = rss_mib() - before
+    clock, spent = Clock(), [0.0]
+    node.get_clock = lambda: clock
+    timed(node.predict, spent)
+    if not task["measure"]:  # the grid is drawn again for the closed loop, scores do not need it
+        node.predict.raster = lambda center, paths, with_mask=True: (np.zeros(2), np.zeros((13, 1, 1), np.uint8), None)
+    node.grid, node.status = Capture(True), Capture(True)
+    node.mask, node.slice, node.paths = Capture(False), Capture(False), Capture(False)
+    results = {"loaded_mib": loaded, "backend": node.predict.backend, "runs": {}}
+    for folder in map(Path, task["runs"]):
+        head = load(folder / "head.pkl")
+        for condition in task["conditions"]:
+            if getattr(node.predict, "stateful", False):  # nobody carries over from the run before
+                raster, node.predict = node.predict.raster, timed(load_predictor(node.profile.name), spent)
+                node.predict.raster = raster
+            node.tf.clear()
+            node.last_now = node.rejected = 0
+            node.reset_stream()
+            events = [(ns, "tf", (stamp, x, y, yaw)) for ns, stamp, x, y, yaw in head["base"]]
+            events += [(ns, "fused", data) for ns, data in load(folder / f"{condition}.pkl")]
+            events.sort(key=lambda e: e[0])
+            frames = []
+
+            def advance(call):
+                node.status.last = None
+                spent[0] = 0.0
+                call()
+                if node.status.last is not None:
+                    frames.append(output(json.loads(node.status.last.data), node.grid.last, clock.now_ns, spent[0]))
+            for ns, kind, data in events:
+                # The node's 10 ms timer, for messages that wait for odometry.
+                while node.pending and clock.now_ns + 10**7 < ns:
+                    clock.now_ns += 10**7
+                    advance(node.process)
+                clock.now_ns = ns
+                if kind == "fused":
+                    msg = deserialize_message(data, FusedObjectArray)
+                    advance(lambda: node.receive(msg))
+                    continue
+                stamp, x, y, yaw = data
+                tf = TransformStamped()
+                tf.header.frame_id, tf.child_frame_id = "odom", "base_footprint"
+                tf.header.stamp = Time(nanoseconds=stamp).to_msg()
+                tf.transform.translation.x, tf.transform.translation.y = x, y
+                tf.transform.rotation.z, tf.transform.rotation.w = float(np.sin(yaw / 2)), float(np.cos(yaw / 2))
+                node.tf.set_transform(tf, "bag")
+            results["runs"][f"{head['run']}|{condition}"] = {"frames": frames, "rejected": node.rejected}
+    results["peak_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    save(task["out"], results)
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+def output(state, grid, now, infer_ms):
+    """What the planner and the grid got: per person the source of the forecast and the 13 points."""
+    import numpy as np
+
+    stamp = grid.header.stamp.sec * 10**9 + grid.header.stamp.nanosec
+    people = []
+    for row in state["tracks"]:
+        path = np.array([row["xy"], *([row["xy"]] * 12 if row["held"] else row["nn"])], np.float32)
+        people.append((str(row["id"]), metrics.MODEL, path))
+    for row in state["warming_tracks"]:
+        velocity = row.get("forecast_source") == "velocity"
+        path = np.array([row["xy"], *(row["path"] if velocity else [row["xy"]] * 12)], np.float32)
+        people.append((str(row["id"]), metrics.VELOCITY if velocity else metrics.HOLD, path))
+    sent = [(f.id, np.stack([f.x, f.y], 1), f.vx, f.vy, f.turning) for f in grid.forecasts]
+    return {"stamp": stamp, "published": now, "people": people, "sent": sent, "infer_ms": infer_ms if state["tracks"] else None,
+            "compute_ms": state["compute_ms"], "age_ms": (now - stamp) / 1e6 + state["compute_ms"]}
+
+
+if __name__ == "__main__":
+    job = json.loads(Path(sys.argv[1]).read_text())
+    if job["step"] == "synthetic":
+        import synthetic
+        synthetic.write(job)
+    elif job["step"] == "closed_loop":
+        import closed_loop
+        closed_loop.work(job)
+    else:
+        {"prepare": prepare, "forecast": forecast}[job["step"]](job)

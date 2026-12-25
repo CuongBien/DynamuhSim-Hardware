@@ -1,4 +1,7 @@
-"""Compare grid and V3 modes on fixed and moving synthetic scenes, real Jazzy MPPI, no driver or cmd_vel."""
+"""Compare grid and V3 modes on fixed and moving synthetic scenes, real Jazzy MPPI, no driver or cmd_vel.
+
+drive_scenes() runs the same MPPI on recorded people for tools/ablation, in simulated time.
+"""
 import os
 from pathlib import Path
 import subprocess
@@ -39,15 +42,52 @@ class KnowsTheTurn(ConstantVelocity):
         return np.array([[turning_away(t + .1*k) for k in range(1, 13)]], np.float32)
 
 
-def probe(directory, predictor, omni, mode, y, vy, moving=False, away=False, veto=True):
-    """moving returns first time below 0.35 m/s, closest distance, lowest and final speed, last time below, travel."""
+def critic_parameters(path, omni, mode, weight, veto, topic):
+    """Controller of the robot's own nav2_mecanum.yaml with the social critic, for the node of optimizer_probe."""
     cfg = yaml.safe_load((PKG.parent / "dynamuhsim_navigation/config/nav2_mecanum.yaml").read_text())
     apply_strafe_policy(cfg, omni)
-    add_social_critic(cfg, 6., mode, veto)
+    add_social_critic(cfg, weight, mode, veto)
     mppi = cfg["controller_server"]["ros__parameters"]["FollowPath"]
-    mppi["SocialGridCritic"]["topic"] = "/test/v3_grid"
+    mppi["SocialGridCritic"]["topic"] = topic
+    path.write_text(yaml.safe_dump({"v3_probe": {"ros__parameters": {"FollowPath": mppi}}}))
+    return mppi
+
+
+def drive_scenes(program, params, scenes):
+    """scenes: (name, seed, start ns, serialized grid or b"" for each 50 ms step).
+
+    The robot starts at the origin at cruise speed on a straight route along x. Returns by name its x, y, yaw at every
+    step, the commanded vx, vy, wz there, and the critic's decisions.
+    """
+    process = subprocess.Popen([str(program), "--scenes", "--ros-args", "--params-file", str(params), "--log-level", "fatal"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    results = {}
+    try:
+        for name, seed, start, grids in scenes:
+            process.stdin.write(f"scene {name} {seed} {start} {len(grids)}\n".encode()
+                                + b"".join(b"%d\n" % len(g) + g + b"\n" for g in grids))
+            process.stdin.flush()
+            while (line := process.stdout.readline()) != f"SCENE {name}\n".encode():
+                if not line:
+                    raise EOFError(name)
+            rows = [process.stdout.readline().split() for _ in grids]
+            if process.stdout.readline() != b"END\n":
+                raise EOFError(name)
+            numbers = np.array([row[:6] for row in rows], float)
+            results[name] = numbers[:, :3], numbers[:, 3:], np.array([row[6].decode() for row in rows])
+        process.stdin.close()
+        if process.wait(20):
+            raise EOFError("exit")
+    except (EOFError, BrokenPipeError) as error:
+        process.kill()
+        raise RuntimeError(f"optimizer_probe stopped at {error}: {process.stderr.read().decode(errors='replace')[-500:]}") from None
+    return results
+
+
+def probe(directory, predictor, omni, mode, y, vy, moving=False, away=False, veto=True):
+    """moving returns first time below 0.35 m/s, closest distance, lowest and final speed, last time below, travel."""
     params = directory / "probe.yaml"
-    params.write_text(yaml.safe_dump({"v3_probe": {"ros__parameters": {"FollowPath": mppi}}}))
+    mppi = critic_parameters(params, omni, mode, 6., veto, "/test/v3_grid")
     payload = directory / "sample.cdr"
     persons = []
     with payload.open("wb") as handle:

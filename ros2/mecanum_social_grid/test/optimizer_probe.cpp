@@ -1,7 +1,12 @@
 // ROS graph test only. Runs Jazzy MPPI in memory, without a command publisher.
+// optimizer_probe sample.cdr fixed|moving    synthetic people of check_optimizer.py, in real time
+// optimizer_probe --scenes                   scenes from stdin in simulated time, see drive_scenes() there
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <thread>
+#include <xtensor/xrandom.hpp>
+#include "rcl/time.h"
 #include "nav2_mppi_controller/optimizer.hpp"
 #include "mecanum_social_grid/msg/timed_grid.hpp"
 #include "mecanum_social_grid/msg/social_decision.hpp"
@@ -9,11 +14,157 @@
 using Grid = mecanum_social_grid::msg::TimedGrid;
 using Decision = mecanum_social_grid::msg::SocialDecision;
 
+// Empty local costmap from 1.5 m behind the robot, width x height metres.
+std::shared_ptr<nav2_costmap_2d::Costmap2DROS> local_map(int width, int height)
+{
+  auto map = std::make_shared<nav2_costmap_2d::Costmap2DROS>("v3_local");
+  map->declare_parameter("inflation_layer.plugin", "nav2_costmap_2d::InflationLayer");
+  map->set_parameters({
+    rclcpp::Parameter("footprint", "[[0.1275, 0.110], [0.1275, -0.110], [-0.1275, -0.110], [-0.1275, 0.110]]"),
+    rclcpp::Parameter("footprint_padding", 0.02),
+    rclcpp::Parameter("global_frame", "odom"), rclcpp::Parameter("origin_x", -1.5),
+    rclcpp::Parameter("origin_y", -height / 2.), rclcpp::Parameter("width", width),
+    rclcpp::Parameter("height", height), rclcpp::Parameter("resolution", 0.03),
+    rclcpp::Parameter("plugins", std::vector<std::string>{"inflation_layer"})});
+  return map;
+}
+
+constexpr int64_t step_ns = 50000000, warmup = 24;
+
+// One closed loop. scene holds the serialized grid that arrives at each control step, empty for none.
+int run_scene(
+  const std::string & name, unsigned seed, int64_t start, const std::vector<rclcpp::SerializedMessage> & scene)
+{
+  xt::random::seed(seed);
+  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("v3_probe");
+  auto clock = node->get_clock()->get_clock_handle();
+  int64_t now = start - warmup * step_ns;
+  const auto set_time = [&] {return rcl_set_ros_time_override(clock, now) == RCL_RET_OK;};
+  if (rcl_enable_ros_time_override(clock) != RCL_RET_OK || !set_time()) {return 10;}
+  node->declare_parameter("controller_frequency", 20.);
+  auto map = local_map(9, 6);
+  if (map->configure().label() != "inactive") {return 5;}
+  mppi::ParametersHandler handler(node);
+  mppi::Optimizer optimizer;
+  optimizer.initialize(node, "FollowPath", map, &handler);
+  const std::string topic = node->get_parameter("FollowPath.SocialGridCritic.topic").as_string();
+  auto pub = rclcpp::create_publisher<Grid>(node, topic, rclcpp::QoS(1).best_effort());
+  Decision last;
+  auto sub = node->create_subscription<Decision>("/social/decision", 1,
+    [&](Decision::ConstSharedPtr d) {last = *d;});
+  // Created after the subscription of the critic, on the same node. The decision confirms which grid was used.
+  int64_t received = 0;
+  auto echo = node->create_subscription<Grid>(topic, rclcpp::QoS(1).best_effort(),
+    [&](Grid::ConstSharedPtr g) {received = rclcpp::Time(g->header.stamp).nanoseconds();});
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  const auto wait_for = [&](auto done) {
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (!done() && std::chrono::steady_clock::now() < until) {
+        exec.spin_some();
+        if (!done()) {std::this_thread::sleep_for(std::chrono::microseconds(200));}
+      }
+      return done();
+    };
+  if (!wait_for([&] {return pub->get_subscription_count() == 2 && sub->get_publisher_count() == 1;})) {return 4;}
+
+  geometry_msgs::msg::PoseStamped pose;
+  pose.header.frame_id = "odom";
+  pose.pose.orientation.w = 1.;
+  auto goal = pose.pose;
+  goal.position.x = 12.;
+  nav_msgs::msg::Path plan;
+  plan.header = pose.header;
+  plan.poses.assign(47, pose);
+  geometry_msgs::msg::Twist speed;
+  speed.linear.x = .4;
+  Grid blank;
+  blank.header.frame_id = "odom";
+  blank.step_ns = 100000000;
+  blank.origin_x = -1.5;
+  blank.origin_y = -3.;
+  blank.resolution = .05;
+  blank.width = blank.height = 120;
+  blank.cost_scale = 1.;
+  blank.data.assign(13 * 120 * 120, 0);
+  double yaw = 0.;
+  std::cout << "SCENE " << name << '\n';
+  for (int i = -warmup; i < static_cast<int>(scene.size()); ++i, now += step_ns) {
+    if (!set_time()) {return 10;}
+    int64_t expected = 0;
+    if (i < 0) {
+      expected = now - 100000000;
+      blank.header.stamp = rclcpp::Time(expected);
+      pub->publish(blank);
+    } else if (scene[i].size()) {
+      Grid g;
+      rclcpp::Serialization<Grid>().deserialize_message(&scene[i], &g);
+      expected = rclcpp::Time(g.header.stamp).nanoseconds();
+      pub->publish(scene[i]);
+    }
+    if (expected && !wait_for([&] {return received == expected;})) {return 6;}
+    exec.spin_some();
+    for (size_t j = 0; j < plan.poses.size(); ++j) {
+      plan.poses[j].pose.position.x = pose.pose.position.x + .03 * j;
+    }
+    speed = optimizer.evalControl(pose, speed, plan, goal, nullptr).twist;
+    // The decision of this very step, made with the grid that was just sent.
+    if (!wait_for([&] {return rclcpp::Time(last.header.stamp).nanoseconds() == now;})) {return 7;}
+    if (expected && rclcpp::Time(last.observation_stamp).nanoseconds() != expected) {return 8;}
+    if (i < 0) {continue;}
+    auto & p = pose.pose.position;
+    std::cout << p.x << ' ' << p.y << ' ' << yaw << ' ' << speed.linear.x << ' ' << speed.linear.y << ' '
+              << speed.angular.z << ' ' << last.action << '\n';
+    p.x += .05 * (speed.linear.x * std::cos(yaw) - speed.linear.y * std::sin(yaw));
+    p.y += .05 * (speed.linear.x * std::sin(yaw) + speed.linear.y * std::cos(yaw));
+    yaw += speed.angular.z * .05;
+    pose.pose.orientation.z = std::sin(yaw / 2);
+    pose.pose.orientation.w = std::cos(yaw / 2);
+  }
+  std::cout << "END" << std::endl;
+  map->cleanup();
+  return 0;
+}
+
+int run_scenes()
+{
+  std::cout << std::setprecision(9);
+  std::string word, name;
+  while (std::cin >> word >> name) {
+    unsigned seed;
+    int64_t start;
+    size_t steps, bytes;
+    std::cin >> seed >> start >> steps;
+    std::vector<rclcpp::SerializedMessage> scene(steps);
+    for (auto & message : scene) {
+      std::cin >> bytes;
+      std::cin.get();
+      if (!bytes) {continue;}
+      message.reserve(bytes);
+      auto & raw = message.get_rcl_serialized_message();
+      std::cin.read(reinterpret_cast<char *>(raw.buffer), bytes);
+      raw.buffer_length = bytes;
+    }
+    const int result = std::cin ? run_scene(name, seed, start, scene) : 3;
+    if (result) {
+      std::cerr << "Scene " << name << " failed, code " << result << std::endl;
+      return result;
+    }
+  }
+  return 0;
+}
+
 int main(int argc, char ** argv)
 {
   if (argc < 2 || !std::getenv("ROS_DOMAIN_ID") || std::atoi(std::getenv("ROS_DOMAIN_ID")) <= 0 ||
     !std::getenv("ROS_AUTOMATIC_DISCOVERY_RANGE") ||
     std::string(std::getenv("ROS_AUTOMATIC_DISCOVERY_RANGE")) != "LOCALHOST") {return 2;}
+  if (std::string(argv[1]) == "--scenes") {
+    rclcpp::init(argc, argv);
+    const int result = run_scenes();
+    rclcpp::shutdown();
+    return result;
+  }
   std::ifstream input(argv[1], std::ios::binary | std::ios::ate);
   if (!input || input.tellg() <= 0) {return 3;}
   const bool moving = argc > 2 && std::string(argv[2]) == "moving";
@@ -30,15 +181,7 @@ int main(int argc, char ** argv)
     rclcpp::Serialization<Grid>().deserialize_message(&buffer, &g);
     auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("v3_probe");
     node->declare_parameter("controller_frequency", 20.);
-    auto map = std::make_shared<nav2_costmap_2d::Costmap2DROS>("v3_local");
-    map->declare_parameter("inflation_layer.plugin", "nav2_costmap_2d::InflationLayer");
-    map->set_parameters({
-      rclcpp::Parameter("footprint", "[[0.1275, 0.110], [0.1275, -0.110], [-0.1275, -0.110], [-0.1275, 0.110]]"),
-      rclcpp::Parameter("footprint_padding", 0.02),
-      rclcpp::Parameter("global_frame", "odom"), rclcpp::Parameter("origin_x", -1.5),
-      rclcpp::Parameter("origin_y", -1.5), rclcpp::Parameter("width", 6),
-      rclcpp::Parameter("height", 3), rclcpp::Parameter("resolution", 0.03),
-      rclcpp::Parameter("plugins", std::vector<std::string>{"inflation_layer"})});
+    auto map = local_map(6, 3);
     if (map->configure().label() != "inactive") {return 5;}
     mppi::ParametersHandler handler(node);
     mppi::Optimizer optimizer;

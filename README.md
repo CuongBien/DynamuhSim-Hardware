@@ -29,6 +29,9 @@ Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_star
 V3 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
+[Thu dữ liệu người đi bộ](docs/THU_DU_LIEU.md) ghi bag và vị trí chuẩn trên Jetson.
+[Đánh giá ablation](docs/DANH_GIA_ABLATION.md) dùng dữ liệu đó để so Full52, TUTR, IMM và CV8 bằng một lệnh.
+
 Demo độc lập **không cần Website/bridge**, tự mở RViz, mặc định map `corridor_ktx109`:
 
 ```bash

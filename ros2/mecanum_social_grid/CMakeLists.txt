@@ -48,6 +48,8 @@ if(BUILD_TESTING)
   target_compile_features(optimizer_probe PRIVATE cxx_std_17)
   ament_target_dependencies(optimizer_probe nav2_mppi_controller nav2_costmap_2d rclcpp)
   target_link_libraries(optimizer_probe "${typesupport}")
+  # One random engine for the probe and the MPPI library, so that a scene's seed reaches it.
+  set_target_properties(optimizer_probe PROPERTIES ENABLE_EXPORTS ON)
 endif()
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()
