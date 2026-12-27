@@ -4,7 +4,10 @@ MetricTests needs numpy. The other classes need ROS 2 Jazzy with nav2_mppi_contr
 docs/DANH_GIA_ABLATION.md. They build the code once under ~/.cache/dynamuhsim_ablation.
 """
 
+import argparse
+import contextlib
 import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -19,10 +22,12 @@ PKG = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PKG / "tools/ablation"), str(PKG / "tools/dataset")]
 import ablation
 import common
+import live
 import manifest
 import metrics as m
 import report
 import synthetic
+import thor_magni
 import workspace
 
 S = m.SECOND
@@ -174,6 +179,33 @@ class MetricTests(unittest.TestCase):
         side = np.array([[0, 0, np.pi / 2]])
         self.assertAlmostEqual(m.clearance(side, np.array([[[0, 1.0]]]))[0, 0], 1 - .1275 - .30, places=6)
 
+    def test_a_collision_needs_a_moving_robot(self):
+        # Straight through a person, and the same person walking through a robot that has stopped.
+        self.assertTrue(m.scene_scores(*self.scene((1.0, 0)))["collided"])
+        alone, robot, speed, actions, people = self.scene((0, 0), robot_speed=0)
+        people[0, :, 0] = np.linspace(3, -3, 120)
+        still = m.scene_scores(alone, robot, speed, actions, people)
+        self.assertLess(still["min_gap_m"], 0)
+        self.assertFalse(still["collided"])
+        self.assertFalse(m.scene_scores(*self.scene((1.5, .8)))["collided"])
+
+    def test_dropped_frames(self):
+        stamps = [k * 40_000_000 for k in range(50)]
+        every_second = stamps[::2]
+        self.assertEqual(m.dropped(stamps, every_second), (25, 0))  # 40 ms apart: the node leaves these out on purpose
+        self.assertEqual(m.dropped(stamps, [s for s in every_second if s != stamps[10]]), (25, 1))
+        self.assertEqual(m.dropped(stamps, []), (25, 25))
+
+    def test_gain_is_paired_and_resamples_runs(self):
+        rng = np.random.default_rng(0)
+        base, run = rng.uniform(10, 40, 300), np.repeat(np.arange(12), 25)
+        value, low, high, n, runs = m.Bootstrap(12).gain(.8 * base, base, run)
+        np.testing.assert_allclose((value, low, high), 20, atol=1e-4)
+        self.assertEqual((n, runs), (300, 12))
+        self.assertLess(m.Bootstrap(12).gain(1.1 * base, base, run)[0], 0)
+        self.assertEqual(m.Bootstrap(12).gain([], [], [])[0], None)
+        self.assertEqual(m.Bootstrap(12).gain([1], [2], [3])[:3], (50, None, None))
+
     def test_absent_people_do_not_count(self):
         self.assertFalse(m.scene_scores(*self.scene((np.nan, np.nan)))["conflict"])
 
@@ -220,9 +252,111 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "S02_cat_ngang_P05_01: bag đã đổi"):
             ablation.choose(self.root, "v1", "test")
 
+    def test_train_and_validation_never_open_the_test_split(self):
+        args = ablation.arguments(["--manifest", str(self.path), "--train", "--passes", "3"])
+        self.assertEqual((args.train, args.final, args.passes), (True, False, 3))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ablation.arguments(["--manifest", str(self.path), "--train", "--final"])
+
     def test_empty_split_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "không có lượt nào"):
             ablation.choose(self.root, "v1", "train")
+
+
+class ResumeTests(unittest.TestCase):
+    """--work, no ROS and no bag."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.manifest = self.root / "m.json"
+        self.manifest.write_text("{}")
+
+    def args(self, **changed):
+        return argparse.Namespace(**{"work": self.root / "work", "manifest": self.manifest, "output": None, "data": None, "domain": 60,
+                                     "seed": 0, "passes": 3, "final": False, **changed})
+
+    def test_the_same_command_goes_on(self):
+        folder = ablation.resume(self.args())
+        self.assertEqual(ablation.resume(self.args(output=self.root / "other", domain=70)), folder)
+
+    def test_another_command_is_refused(self):
+        ablation.resume(self.args())
+        for changed in ({"seed": 1}, {"passes": 1}, {"final": True}):
+            with self.assertRaises(ValueError):
+                ablation.resume(self.args(**changed))
+        self.manifest.write_text('{"runs": []}')
+        with self.assertRaises(ValueError):
+            ablation.resume(self.args())
+
+    def test_only_a_finished_stage_is_skipped(self):
+        half, ran = self.root / "half", []
+
+        def broken():
+            half.mkdir()
+            raise RuntimeError("killed")
+
+        def whole():
+            self.assertFalse(half.exists())  # what the broken attempt left is gone
+            ran.append(1)
+
+        with self.assertRaises(RuntimeError):
+            ablation.Stages(self.root, lambda text: None)("live", "", broken, clean=[half])
+        for _ in range(2):
+            ablation.Stages(self.root, lambda text: None)("live", "", whole, clean=[half])
+        self.assertEqual(ran, [1])
+
+
+class ThorMagniTests(unittest.TestCase):
+    """Trajectories of the public dataset, before any sensor is simulated. No ROS and no download."""
+
+    def test_a_lost_rigid_body_is_bridged_by_its_markers(self):
+        t = np.arange(0, 4, .01)
+        truth = np.stack([t, .3 * np.sin(t)], 1)
+        marks = truth[:, None] + [[.08, 0], [-.02, .05]]
+        marks[150:250, 0] = np.nan  # one marker is hidden as well, so the mean of the others jumps
+        centre = truth.copy()
+        centre[140:260] = np.nan
+        found = thor_magni.whole(centre, marks)
+        self.assertTrue(np.isfinite(found).all())
+        self.assertLess(np.linalg.norm(found - truth, axis=1)[5:-5].max(), .08)
+        marks[150:250] = np.nan  # nobody knows for 1 s: longer than any straight line may cover
+        self.assertTrue(np.isnan(thor_magni.whole(centre, marks)[160:240]).all())
+
+    def test_turns_are_found_where_they_happen(self):
+        t = np.arange(0, 8, .01)
+        velocity = np.where((t < 4)[:, None], [1.0, 0], [0, 1.0])
+        flags = thor_magni.turning(np.cumsum(velocity, 0) * .01)
+        self.assertTrue(flags[30:39].all())
+        self.assertFalse(flags[:25].any() or flags[45:].any())
+
+    def test_the_robot_stands_in_the_room_and_sees_somebody(self):
+        rng = np.random.default_rng(1)
+        people = np.cumsum(np.full((1, 1600, 2), [.008, 0]), 1) - [6, 0]
+        pose = thor_magni.place(rng, people, np.zeros((1, 160), bool))
+        for step in (0, 3):
+            for value, (low, high) in zip((pose[0] + step * np.cos(pose[2]), pose[1] + step * np.sin(pose[2])), thor_magni.ROOM):
+                self.assertTrue(low <= value <= high)
+        mine = thor_magni.local(people, pose)
+        self.assertGreater(thor_magni.visible(mine).mean(), .3)
+        np.testing.assert_allclose(np.linalg.norm(np.diff(mine, axis=1), axis=-1), .008, atol=1e-9)
+
+    def test_a_file_of_the_dataset_is_read_in_metres(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "THOR-Magni_170522_SC1A_R1.csv"
+            header = ["Frame", "Time", "DARKO_Robot Centroid_X", *(f"Helmet_3 {c}" for c in ("- 1 X", "- 1 Y", "- 1 Z", "Centroid_X", "Centroid_Y", "Centroid_Z"))]
+            lost = {7: "", 8: "N/A"}  # both are in the files
+            rows = [[k + 1, k / 100, 5, 1000 + 10 * k, 2000, 1700, lost.get(k, 1000 + 10 * k), lost.get(k, 2000), 1700] for k in range(40)]
+            with open(path, "w", newline="") as handle:
+                csv.writer(handle).writerows([["BODY_NAMES", "Helmet_3", "DARKO_Robot", ""], header, *rows])
+            found = thor_magni.read(path)
+        self.assertEqual(list(found), ["Helmet_3"])
+        np.testing.assert_allclose(found["Helmet_3"][5:-5], [[1 + .01 * k, 2] for k in range(5, 35)], atol=1e-9)
+
+    def test_no_day_is_in_two_splits(self):
+        days = [d for split in thor_magni.DAYS.values() for d in split]
+        self.assertEqual((len(days), len(set(days))), (5, 5))
 
 
 OFF = {"social_fused_ids": False, "social_warm_start": False}
@@ -305,6 +439,18 @@ class ReplayTests(unittest.TestCase):
             whole, disturbed = (len(report.load(run / f"{c}.pkl")) for c in ("0cm-0%", "10cm-30%"))
             self.assertAlmostEqual(disturbed / whole, .7, delta=.1)
 
+    def test_history_of_the_reference(self):
+        """Everybody at the reference with one ID, so all errors left are those of the model."""
+        for folder in map(Path, self.runs):
+            head = report.load(folder / "head.pkl")
+            exact = self.forecast("exact", conditions=("reference",))[f"{head['run']}|reference"]["frames"]
+            truth, late = [m.Reference(*rows) for rows in head["reference"].values()], []
+            for f in exact:
+                self.assertLessEqual({p[0] for p in f["people"]}, {"1", "2"})
+                late += [np.linalg.norm(p[2][0] - truth[int(p[0]) - 1].at(f["stamp"])[0]) for p in f["people"]]
+            self.assertGreater(len(late), 100)
+            self.assertLess(max(late), 1e-3)
+
     def test_stateful_model_forgets_the_run_before(self):
         together = self.forecast("imm", social_profile="imm")
         last, self.runs = self.runs, self.runs[-1:]
@@ -361,8 +507,61 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual({len(n) for k, n in same.items() if k[0] == "robustness"}, {5})
         self.assertEqual({r["configuration"] for r in scenes}, set(ablation.CONFIGURATIONS))
         self.assertGreater(result["scenes"]["conflict"], 0)
+        self.assertNotIn("Dao động giữa", text)  # one pass only
         for title in ("Chênh lệch theo cặp", "Không có dự báo", "Theo dõi", "Thời gian và bộ nhớ", "Vòng kín", "Độ bền", "Định nghĩa"):
             self.assertIn(title, text)
+
+
+class LiveTests(unittest.TestCase):
+    """Bags played with --clock through the robot's tracker and fusion. Needs the workspace of setup_social.sh."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            live.workspace_of(PKG.parent / "dynamuhsim_perception")
+        except ValueError as error:
+            raise unittest.SkipTest(str(error)) from None
+
+    def test_a_workspace_of_other_code_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "không phải repo này"):
+            live.workspace_of(PKG)
+        before = os.environ.get("DYNAMUHSIM_WS")
+        os.environ["DYNAMUHSIM_WS"] = "/nowhere"
+        try:
+            with self.assertRaisesRegex(ValueError, "setup_social.sh"):
+                live.workspace_of(PKG.parent / "dynamuhsim_perception")
+        finally:
+            os.environ.pop("DYNAMUHSIM_WS") if before is None else os.environ.update(DYNAMUHSIM_WS=before)
+
+    def test_two_passes_on_train_and_validation(self):
+        saved = ablation.NOISE_CM, ablation.LOSS_PERCENT, synthetic.names, synthetic.SESSION
+        ablation.NOISE_CM, ablation.LOSS_PERCENT, synthetic.SESSION = (0,), (0,), {"train": "S01", "val": "S02"}
+        synthetic.names = lambda n: [r for r in saved[2](n) if r["scenario"] == "re_vao"]
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                work, output = Path(folder) / "work", Path(folder) / "result"
+                work.mkdir()
+                ablation.evaluate(ablation.arguments(["--synthetic", "1", "--train", "--passes", "2", "--workers", "3", "--domain", "80",
+                                                      "--output", str(output)]), work)
+                text, result = (output / "report.md").read_text(), json.loads((output / "results.json").read_text())
+                with open(output / "scenes.csv", newline="") as handle:
+                    scenes = list(csv.DictReader(handle))
+        finally:
+            ablation.NOISE_CM, ablation.LOSS_PERCENT, synthetic.names, synthetic.SESSION = saved
+        self.assertIn("Tập: **train + validation**, 2 lượt", text)
+        self.assertIn("Dao động giữa 2 lần phát lại", text)
+        self.assertEqual((result["split"], len(result["runs"])), ("train+val", 2))
+        self.assertEqual({r["run"][-2:] for r in scenes}, {"~1", "~2"})
+        # Passes are more windows of the same runs, never more runs.
+        self.assertLessEqual(max(r["runs"] for r in result["metrics"]), 2)
+        self.assertLess(result["live"]["fusion_lost_percent"], 5)
+        rows = {(r["configuration"], r["condition"], r["group"], r["measure"]): r for r in result["metrics"] if r["table"] in ("repeat", "forecast")
+                and r["windows"] in ("common", "-")}
+        for c in ablation.CONFIGURATIONS:
+            parts = [rows[c, f"pass {k}", "all", "FDE@1.2"] for k in (1, 2)]
+            whole = rows[c, "recorded", "all", "FDE@1.2"]
+            self.assertEqual(sum(p["n"] for p in parts), whole["n"])
+            self.assertAlmostEqual(sum(p["n"] * p["value"] for p in parts) / whole["n"], whole["value"], places=6)
 
 
 if __name__ == "__main__":

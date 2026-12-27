@@ -31,7 +31,8 @@ Muốn cả ba tập đều có tình huống hai người thì cần 6 người
 
 Với 5 người và 4 lượt mỗi người, bảy tình huống một người có 20 lượt mỗi loại: 8 train, 4 val, 8 test.
 Hai người cắt nhau: 5 lượt train và 5 lượt test. Tổng là 150 lượt. Mức tối thiểu 10 lượt mỗi loại ứng với
-2 lượt mỗi người, khi đó tập test chỉ có 4 lượt mỗi loại nên kết quả kém chắc chắn.
+2 lượt mỗi người, khi đó tập test chỉ có 4 lượt mỗi loại nên kết quả kém chắc chắn. Muốn quyết định có cần huấn luyện lại model
+hay không thì cần ít nhất 15 lượt rẽ (`re_vao` và `re_ra`) ngoài tập test: với 5 người là từ 3 lượt mỗi người, 2 lượt chỉ được 12.
 
 Chia người train thành ít nhất hai buổi ở hai nơi hoặc hai điều kiện sáng khác nhau.
 
@@ -184,10 +185,11 @@ python3 check.py ~/dynamuhsim_data/S01
 | `/perception/tracked_objects`, `/perception/fused_objects` | 7 Hz | 0,4 s | 0,4 s |
 | `/social/tracks`, `/social/grid` | 5 Hz | 0,4 s | 0,4 s |
 
-Các ngưỡng này đặt theo tần số danh định và giới hạn 0,5 giây mà tracker bỏ lịch sử, **chưa đo trên
-Jetson**. Sau buổi thử đầu tiên, so với số đo thật rồi sửa `TOPICS` trong
-[common.py](../ros2/mecanum_social_grid/tools/dataset/common.py) nếu cần. Sửa xong thì chạy lại `check.py`
-cho mọi buổi, trước khi chốt manifest.
+Các ngưỡng này đặt theo tần số danh định và giới hạn 0,5 giây mà tracker bỏ lịch sử. Ghi thử trên Jetson ngày
+27/12/2026 (30 giây, camera, LiDAR, YOLO thật, không có người, odometry giả đứng yên) cho: LiDAR 10,0 Hz, YOLO 13,4 Hz,
+fusion 23,4 Hz, lưới 11,7 Hz, tuổi P95 từ 0,07 đến 0,14 giây. `/tf` và `/odometry/filtered` **chưa đo với ESP32 thật**. Nếu phải sửa
+`TOPICS` trong [common.py](../ros2/mecanum_social_grid/tools/dataset/common.py) thì chạy lại `check.py` cho mọi buổi, trước khi
+chốt manifest.
 
 Kiểu message của `/social/grid` và `/social/decision` khác nhau giữa các nhánh. Hãy chạy `check.py` với
 workspace đã dùng để ghi.

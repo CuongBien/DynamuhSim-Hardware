@@ -24,6 +24,8 @@ from common import (CALIBRATION, DISK_RESERVE, OPTIONAL, PERSON, ROOT, SCENARIOS
 HERE = Path(__file__).resolve().parent
 # Upper bound: an uncompressed 13 x 120 x 120 grid at 20 Hz and the small topics.
 BYTES_PER_SECOND = 5 * 10**6
+# The recorder stalls once for about 0.3 s right after it has subscribed. That must be over before the run starts.
+COUNTDOWN_S = 3
 SECOND = 10**9
 
 
@@ -258,7 +260,7 @@ def main():
                 "moving": args.moving, "note": args.note, "machine": machine(), "code": {**state, "warnings": warnings},
                 "disk_free_bytes": free, "preflight": report}
         try:
-            record_run(run, meta, diff, args.seconds, 0 if args.auto else 3)
+            record_run(run, meta, diff, args.seconds, COUNTDOWN_S)
         except RuntimeError as error:
             sys.exit(f"LỖI: {error}")
         done += 1

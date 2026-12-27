@@ -16,6 +16,8 @@ HORIZONS = {"0.4": 3, "0.8": 7, "1.2": 11}
 STEPS = (("E1", "E0"), ("E2", "E1"), ("E3", "E2"), ("M0", "E3"), ("M1", "E3"), ("M2", "E3"),
          ("V4+", "V4"), ("V4+", "E3"))
 REPEATS = 2000
+HISTORY = ("E3", "M1")  # Full52 and TUTR, also with the history of the reference
+SPLITS = {"val": "validation", "train+val": "train + validation", "test": "TEST"}
 
 
 def load(path):
@@ -46,7 +48,10 @@ class Table:
         self.boot, self.rows = m.Bootstrap(runs, REPEATS, seed), []
 
     def add(self, table, configuration, measure, values, run, unit, quantile=None, **where):
-        value, low, high, n, runs = self.boot(values, run, quantile)
+        return self.row(table, configuration, measure, self.boot(values, run, quantile), unit, **where)
+
+    def row(self, table, configuration, measure, result, unit, **where):
+        value, low, high, n, runs = result
         row = {"table": table, "configuration": configuration, "condition": "recorded", "group": "all", "windows": "-", **where,
                "measure": measure, "unit": unit, "value": value, "low": low, "high": high, "n": n, "runs": runs}
         self.rows.append(row)
@@ -68,20 +73,28 @@ def windows(heads):
 
 
 def flat(runs, values):
-    """People x windows of every run in one row, and the run each value belongs to."""
-    return (np.concatenate([np.reshape(v, (r.usable.size, *np.shape(v)[2:])) for r, v in zip(runs, values)]),
-            np.repeat(np.arange(len(runs)), [r.usable.size for r in runs]))
+    """People x windows of every run in one row."""
+    return np.concatenate([np.reshape(v, (r.usable.size, *np.shape(v)[2:])) for r, v in zip(runs, values)])
 
 
-def score_condition(table, runs, results, name, tables):
-    """All configurations in results on one condition, on windows they share."""
-    scores = {c: [m.score(r, [m.Frame(f["stamp"], f["people"]) for f in found[f"{r.name}|{name}"]["frames"]]) for r in runs]
-              for c, found in results.items()}
-    valid, run = flat(runs, [r.usable & r.seen for r in runs])
-    group, _ = flat(runs, [r.group for r in runs])
-    new, _ = flat(runs, [(r.since >= 0) & (r.since <= m.NEW_NS) for r in runs])
-    status = {c: flat(runs, [s.status for s in rows])[0] for c, rows in scores.items()}
-    error = {c: 100 * flat(runs, [s.error for s in rows])[0] for c, rows in scores.items()}
+def scored(paths, runs):
+    """Scores of every run in these files. One file is open at a time: all raw forecasts together would not fit in a Jetson."""
+    runs, out = {r.name: r for r in runs}, {}
+    for path in paths:
+        for key, found in load(path)["runs"].items():
+            out[key] = (m.score(runs[key.split("|")[0]], [m.Frame(f["stamp"], f["people"]) for f in found["frames"]]),
+                        {k: found[k] for k in ("rejected", "due", "dropped")})
+    return out
+
+
+def score_condition(table, runs, cluster, results, name, tables):
+    """All configurations in results on one condition, on windows they share. cluster: the recorded run behind each of runs."""
+    scores = {c: [found[f"{r.name}|{name}"][0] for r in runs] for c, found in results.items()}
+    valid, run = flat(runs, [r.usable & r.seen for r in runs]), np.repeat(cluster, [r.usable.size for r in runs])
+    group = flat(runs, [r.group for r in runs])
+    new = flat(runs, [(r.since >= 0) & (r.since <= m.NEW_NS) for r in runs])
+    status = {c: flat(runs, [s.status for s in rows]) for c, rows in scores.items()}
+    error = {c: 100 * flat(runs, [s.error for s in rows]) for c, rows in scores.items()}
     common = valid & np.all([v >= m.VELOCITY for v in status.values()], axis=0)
     full = valid & np.all([v >= m.HOLD for v in status.values()], axis=0)
     member = {"all": np.ones(len(valid), bool), "new": new, **{g: group == g for g in ("straight", "turn", "stop")}}
@@ -97,21 +110,65 @@ def score_condition(table, runs, results, name, tables):
                 table.add(tables[0], c, "P90 FDE@1.2", rows[:, 11], at, "cm", 90, **place)
         for measure, missing in (("no forecast", status[c] < m.VELOCITY), ("held", status[c] == m.HOLD), ("absent", status[c] == m.MISSING)):
             table.add(tables[1], c, measure, 100 * missing[valid], run[valid], "%", **where)
-        table.add(tables[1], c, "ID switches", [m.id_switches(s) for s in scores[c]], np.arange(len(runs)), "per run", **where)
+        table.add(tables[1], c, "ID switches", [m.id_switches(s) for s in scores[c]], cluster, "per run", **where)
+        counted = [results[c][f"{r.name}|{name}"][1] for r in runs]
+        table.add(tables[1], c, "dropped frames", [100 * n["dropped"] / max(1, n["due"]) for n in counted], cluster, "%", **where)
     return scores, {"common": common, "new": full & new}, error, run, {"usable": int(sum(r.usable.sum() for r in runs)), "seen": int(valid.sum()), "common": int(common.sum()),
                                         "full": int(full.sum()), **{g: int((valid & inside).sum()) for g, inside in member.items() if g != "all"}}
 
 
-def continuity(table, runs, scores, common):
+def repeats(table, heads, scores, chosen, error, run, group, scenes, order):
+    """The same measures for each pass alone. How far they lie apart is what a difference between models has to exceed."""
+    number = np.repeat([h["pass"] for h in heads], [s.status.size for s in next(iter(scores.values()))])
+    for k in sorted({h["pass"] for h in heads}):
+        where = {"condition": f"pass {k}"}
+        for c in error:
+            for g in ("all", "straight", "turn"):
+                inside = chosen["common"] & (number == k) & ((group == g) | (g == "all"))
+                table.add("repeat", c, "ADE", error[c][inside].mean(1), run[inside], "cm", group=g, windows="common", **where)
+                table.add("repeat", c, "FDE@1.2", error[c][inside][:, 11], run[inside], "cm", group=g, windows="common", **where)
+        for c in dict.fromkeys(r["configuration"] for r in scenes):
+            rows = [r for r in scenes if r["configuration"] == c and r["run"].endswith(f"~{k}")]
+            for measure, key, which in (("missed conflicts", "missed", "conflict"), ("false yields", "false_yield", "clear")):
+                rows_in = [r for r in rows if r[which]]
+                table.add("repeat", c, measure, [100.0 * r[key] for r in rows_in], [order[r["run"]] for r in rows_in], "%", **where)
+
+
+def spread(table, configuration, measure, group="all"):
+    """Highest minus lowest pass, None with fewer than two passes."""
+    found = [r["value"] for r in table.rows if r["table"] == "repeat" and r["configuration"] == configuration
+             and r["measure"] == measure and r["group"] == group and r["value"] is not None]
+    return max(found) - min(found) if len(found) > 1 else None
+
+
+def exact_history(table, runs, cluster, results):
+    """Full52 and TUTR once more, with the history of the reference instead of the fused one, on the same windows."""
+    both = {(c, source): [results[c][f"{r.name}|{source}"][0] for r in runs] for c in HISTORY for source in ("recorded", "reference")}
+    group, run = flat(runs, [r.group for r in runs]), np.repeat(cluster, [r.usable.size for r in runs])
+    common = flat(runs, [r.usable & r.seen for r in runs])
+    common &= np.all([flat(runs, [s.status for s in rows]) == m.MODEL for rows in both.values()], axis=0)
+    error = {key: 100 * flat(runs, [s.error for s in rows]) for key, rows in both.items()}
+    for g in ("all", "straight", "turn", "stop"):
+        inside = common & ((group == g) | (g == "all"))
+        for (c, source), e in error.items():
+            table.add("history", c, "ADE", e[inside].mean(1), run[inside], "cm", condition=source, group=g, windows="history")
+            table.add("history", c, "FDE@1.2", e[inside][:, 11], run[inside], "cm", condition=source, group=g, windows="history")
+        for c in HISTORY:
+            fused, exact = (error[c, source][inside][:, 11] for source in ("recorded", "reference"))
+            table.row("history", c, "FDE@1.2 gain", table.boot.gain(exact, fused, run[inside]), "%", condition="reference", group=g, windows="history")
+    return int(common.sum())
+
+
+def continuity(table, runs, cluster, scores, common):
     """Waiting time and jumps. They need the order of the windows."""
     edges = np.cumsum([0] + [r.usable.size for r in runs])
     for c, rows in scores.items():
-        waits = [(i, w) for i, (r, s) in enumerate(zip(runs, rows)) for w in m.waits(r, s)]
+        waits = [(cluster[i], w) for i, (r, s) in enumerate(zip(runs, rows)) for w in m.waits(r, s)]
         for k, measure in enumerate(("first forecast", "full history")):
             came = [(i, w[k]) for i, w in waits if w[k] is not None]
             table.add("tracking", c, measure, [w for _, w in came], [i for i, _ in came], "s")
             table.add("tracking", c, f"{measure} never", [100 * (w[k] is None) for _, w in waits], [i for i, _ in waits], "%")
-        jumps = [(i, 100 * j) for i, (r, s) in enumerate(zip(runs, rows))
+        jumps = [(cluster[i], 100 * j) for i, (r, s) in enumerate(zip(runs, rows))
                  for j in m.jumps(r, s, common[edges[i]:edges[i + 1]].reshape(r.usable.shape))]
         table.add("tracking", c, "jump", [j for _, j in jumps], [i for i, _ in jumps], "cm")
         table.add("tracking", c, "jump P95", [j for _, j in jumps], [i for i, _ in jumps], "cm", 95)
@@ -142,6 +199,7 @@ def closed_loop(table, scenes, order):
             return r["conflict"]
         add("min gap", "min_gap_m", "cm", conflict, 100)
         add("min gap P10", "min_gap_m", "cm", conflict, 100, 10)
+        add("collisions", "collided", "%", scale=100)
         add("missed conflicts", "missed", "%", conflict, 100)
         add("lead time", "lead_s", "s", conflict)
         add("false yields", "false_yield", "%", lambda r: r["clear"], 100)
@@ -157,38 +215,61 @@ def fidelity(heads):
             "worst_p95_cm": 100 * max((h["repeat"]["p95_m"] or 0 for h in heads), default=0)}
 
 
-def write(output, facts, ready, forecasts, measured, loops, robust, grid):
-    heads = [load(Path(folder) / "head.pkl") for folder in ready]
-    order = {h["run"]: i for i, h in enumerate(heads)}
-    cache, results = {}, {}
-    for c, paths in forecasts.items():
-        if tuple(paths) not in cache:
-            cache[tuple(paths)] = {k: v for path in paths for k, v in load(path)["runs"].items()}
-        results[c] = cache[tuple(paths)]
-    runs, table = windows(heads), Table(len(heads), facts["settings"]["seed"])
-    scores, chosen, error, run, counts = score_condition(table, runs, results, "recorded", ("forecast", "tracking"))
+def live_loss(heads):
+    """Sensor messages the robot's own nodes gave no output for, over all passes."""
+    live = [h["live"] for h in heads if h.get("live")]
+    if not live:
+        return None
+    scans, camera, tracked, fused = (sum(row[k] for row in live) for k in ("scan", "camera", "tracked", "fused"))
+    return {"scans": scans, "camera": camera, "tracker_lost_percent": 100 * (1 - tracked / scans),
+            "fusion_lost_percent": 100 * (1 - fused / max(1, tracked + camera))}
+
+
+def write(output, facts, ready, passes, forecasts, disturbed, measured, loops, robust, grid):
+    """ready: the recorded runs, for the disturbances. passes: what the main tables use, the live passes or ready itself."""
+    base = [load(Path(folder) / "head.pkl") for folder in ready]
+    heads = base if passes == ready else [load(Path(folder) / "head.pkl") for folder in passes]
+    # Segments of one recording share their people, so they are drawn together.
+    clusters = {c: i for i, c in enumerate(dict.fromkeys(h["cluster"] for h in base))}
+    number = {h["run"]: clusters[h["cluster"]] for h in base}
+    order = {h["run"]: number[h["source"]] for h in [*base, *heads]}
+    cluster, every = (np.array([order[h["run"]] for h in rows]) for rows in (heads, base))
+    runs, whole, table = windows(heads), windows(base), Table(len(clusters), facts["settings"]["seed"])
+    cache = {}
+
+    def results_of(forecasts, runs):
+        for paths in forecasts.values():
+            if tuple(paths) not in cache:
+                cache[tuple(paths)] = scored(paths, runs)
+        return {c: cache[tuple(paths)] for c, paths in forecasts.items()}
+    results = results_of(forecasts, runs)
+    scores, chosen, error, run, counts = score_condition(table, runs, cluster, results, "recorded", ("forecast", "tracking"))
     for a, b in STEPS:
         for measure, values in (("ADE", error[a].mean(1) - error[b].mean(1)), ("FDE@1.2", error[a][:, 11] - error[b][:, 11])):
             table.add("difference", f"{a} - {b}", measure, values[chosen["common"]], run[chosen["common"]], "cm", windows="common")
             table.add("difference", f"{a} - {b}", measure, values[chosen["new"]], run[chosen["new"]], "cm", group="new", windows="full")
-    continuity(table, runs, scores, chosen["common"])
+    continuity(table, runs, cluster, scores, chosen["common"])
+    exact = exact_history(table, runs, cluster, results)
     timing(table, measured, order)
     scenes = [row for path in loops for row in load(path)]
     closed_loop(table, [r for r in scenes if r["configuration"] != "alone"], order)
     alone = [r for r in scenes if r["configuration"] == "alone"]
     scenes = [r for r in scenes if r["configuration"] != "alone"]
-    counts = {"recorded": counts}
+    if passes != ready:
+        repeats(table, heads, scores, chosen, error, run, flat(runs, [r.group for r in runs]), scenes, order)
+    counts = {"recorded": counts, "history": exact}
+    others = results_of(disturbed, whole)
     for c in grid:
-        *_, counts[condition(*c)] = score_condition(table, runs, {r: results[r] for r in robust}, condition(*c), ("robustness", "robustness"))
+        *_, counts[condition(*c)] = score_condition(table, whole, every, {r: others[r] for r in robust}, condition(*c), ("robustness", "robustness"))
     first = [r for r in scenes if r["configuration"] == "E0"]
     facts |= {"windows": counts, "scenes": {"all": len(first), "conflict": sum(r["conflict"] for r in first), "clear": sum(r["clear"] for r in first),
                          "alone_jerk_mps3": float(np.mean([r["jerk_mps3"] for r in alone])) if alone else None,
                          "alone_travel_m": float(np.mean([r["travel_m"] for r in alone])) if alone else None},
-              "fusion_repeat": fidelity(heads), "bootstrap_repeats": REPEATS, "definitions": m.DEFINITIONS,
-              "rejected_messages": {c: sum(results[c][f"{r.name}|recorded"]["rejected"] for r in runs) for c in results}}
+              "fusion_repeat": fidelity(base), "live": live_loss(heads), "bootstrap_repeats": REPEATS, "definitions": m.DEFINITIONS,
+              "rejected_messages": {c: sum(results[c][f"{r.name}|recorded"][1]["rejected"] for r in runs) for c in results}}
 
     output.mkdir(parents=True, exist_ok=True)
-    label = "TONG_HOP" if facts["synthetic"] else "BAG_THAT"
+    label = "TONG_HOP" if facts["synthetic"] else "THOR_MAGNI_CAM_BIEN_MO_PHONG" if facts["origin"] else "BAG_THAT"
     with open(output / "metrics.csv", "w", newline="") as handle:
         writer = csv.DictWriter(handle, ["data", "split", *table.rows[0]])
         writer.writeheader()
@@ -220,18 +301,23 @@ def grid_of(header, rows):
 
 def markdown(facts, table, robust, grid):
     names, find = list(facts["configurations"]), table.find
-    split = {"val": "validation", "test": "TEST"}[facts["split"]]
+    split, passes = SPLITS[facts["split"]], facts["settings"]["passes"]
     code, counts, scenes = facts["code"], facts["windows"]["recorded"], facts["scenes"]
     out = ["# Ablation dự báo người đi bộ" + (" (DỮ LIỆU TỔNG HỢP)" if facts["synthetic"] else ""), ""]
     if facts["synthetic"]:
         out += ["> **DỮ LIỆU TỔNG HỢP.** Người, LiDAR và camera đều do chương trình sinh ra để thử công cụ. "
                 "Không dùng các số này để chọn model hay đưa vào báo cáo kết quả.", ""]
+    if facts["origin"]:
+        out += [f"> **{facts['origin']}, cảm biến mô phỏng.** Quỹ đạo là của người thật, đo bằng motion capture. Vị trí robot, LiDAR và camera do chương trình "
+                "sinh ra theo đặc tính của robot. Khoảng tin cậy lấy lại mẫu theo phiên ghi, vì các đoạn cùng phiên có chung người.", ""]
     out += [f"- Tập: **{split}**, {len(facts['runs'])} lượt, manifest `{facts['manifest']['name']}` (SHA-256 `{facts['manifest']['sha256'][:16]}…`)"]
     if facts["final"]:
         out += [f"- Trước lần này, thư mục kết quả đã có {facts['earlier_test_runs']} lần chấm tập test. Tập test chỉ nên chấm một lần."]
     out += [f"- Code: nhánh `{code['branch']}`, commit `{code['commit'][:12]}`; "
             + ", ".join(f"{n} chạy node của `{commit}`" for n, commit in facts["originals"].items()),
             f"- Máy: {facts['machine']['name']}, {'Jetson' if facts['machine']['jetson'] else '**không phải Jetson**'}, backend `{facts['settings']['backend']}`",
+            f"- Đầu vào của các bảng chính: " + (f"**{passes} lần phát lại** mỗi lượt qua bộ theo dõi LiDAR và bộ hợp nhất thật, `ros2 bag play --clock`" if passes
+                                                 else "`/perception/fused_objects` đã ghi trong bag, chỉ một lần"),
             f"- Tạo lúc {facts['made']}", ""]
     if code["changed"]:
         out += [f"> Code có {len(code['changed'])} file khác commit trên (chưa commit), danh sách trong `results.json`. Muốn lặp lại đúng kết quả thì cần commit trước.", ""]
@@ -272,9 +358,26 @@ def markdown(facts, table, robust, grid):
                     [[n, track(n, "no forecast"), track(n, "held"), track(n, "absent"), facts["rejected_messages"][n]] for n in names])]
     out += ["## Theo dõi và độ ổn định", "",
             grid_of(["", "Đổi ID mỗi lượt", "Chờ dự báo đầu tiên (s)", "Không kịp có dự báo (%)", "Chờ đủ lịch sử (s)", "Không kịp đủ lịch sử (%)",
-                     "Độ nhảy (cm)", "Độ nhảy P95 (cm)"],
+                     "Độ nhảy (cm)", "Độ nhảy P95 (cm)", "Khung bị rớt (%)"],
                     [[n, track(n, "ID switches", 2), track(n, "first forecast", 2), track(n, "first forecast never"), track(n, "full history", 2),
-                      track(n, "full history never"), track(n, "jump"), track(n, "jump P95")] for n in names])]
+                      track(n, "full history never"), track(n, "jump"), track(n, "jump P95"), track(n, "dropped frames", 2)] for n in names])]
+    if facts["live"]:
+        out += [f"Khi phát lại, bộ theo dõi LiDAR không trả lời {number(facts['live']['tracker_lost_percent'], 2)}% trong {facts['live']['scans']} vòng quét, "
+                f"bộ hợp nhất không trả lời {number(facts['live']['fusion_lost_percent'], 2)}% tin nhận từ hai cảm biến.", ""]
+
+    def exact(n, source, g, q="FDE@1.2", digits=1):
+        return cell(find(table="history", configuration=n, condition=source, group=g, measure=q), digits)
+    out += ["## Với lịch sử từ vị trí chuẩn", "", "Tách lỗi của cảm biến, bộ theo dõi và bộ hợp nhất khỏi lỗi của model. "
+            f"Cùng {facts['windows']['history']} cửa sổ cho mọi ô. Cột giảm dương nghĩa là lịch sử chuẩn cho sai số nhỏ hơn.", "",
+            grid_of(["FDE 1,2 s", *(f"{GROUPS[g]}: {t}" for g in ("all", "straight", "turn") for t in ("hợp nhất (cm)", "chuẩn (cm)", "giảm (%)"))],
+                    [[n, *(x for g in ("all", "straight", "turn") for x in (exact(n, "recorded", g), exact(n, "reference", g),
+                                                                            exact(n, "reference", g, "FDE@1.2 gain")))] for n in HISTORY])]
+    if passes > 1:
+        out += [f"## Dao động giữa {passes} lần phát lại", "", "Hiệu giữa lần cao nhất và lần thấp nhất của cùng một cấu hình. Chênh lệch giữa hai model nhỏ hơn "
+                "mức này thì không kết luận được.", "",
+                grid_of(["", "FDE 1,2 s (cm)", "FDE đi thẳng (cm)", "FDE khi rẽ (cm)", "Bỏ sót xung đột (điểm %)", "Nhường nhầm (điểm %)"],
+                        [[n, *(number(spread(table, n, "FDE@1.2", g), 2) for g in ("all", "straight", "turn")),
+                          *(number(spread(table, n, q), 1) for q in ("missed conflicts", "false yields"))] for n in names])]
 
     def run_time(n, q, digits=1):
         row = find(table="runtime", configuration=n, measure=q)
@@ -291,12 +394,12 @@ def markdown(facts, table, robust, grid):
     out += ["## Vòng kín", "", f"{scenes['all']} cảnh mỗi cấu hình, {scenes['conflict']} cảnh có xung đột thật, {scenes['clear']} cảnh không có. "
             f"Kiểu lái `{facts['settings']['drive']}`. Khi không có ai, robot ảo có độ giật {number(scenes['alone_jerk_mps3'])} m/s³ và đi "
             f"{number(scenes['alone_travel_m'], 2)} m trong 6 s.", "",
-            grid_of(["", "Khoảng hở nhỏ nhất (cm)", "P10 khoảng hở (cm)", "Bỏ sót xung đột (%)", "Phản ứng sớm (s)", "Nhường nhầm (%)", "Độ giật (m/s³)",
+            grid_of(["", "Va chạm (% số cảnh)", "Khoảng hở nhỏ nhất (cm)", "P10 khoảng hở (cm)", "Bỏ sót xung đột (%)", "Phản ứng sớm (s)", "Nhường nhầm (%)", "Độ giật (m/s³)",
                      "Số lần dừng mỗi cảnh", "Quãng đường 6 s (m)"],
-                    [[n, loop(n, "min gap"), loop(n, "min gap P10"), loop(n, "missed conflicts"), loop(n, "lead time", 2), loop(n, "false yields"),
+                    [[n, loop(n, "collisions"), loop(n, "min gap"), loop(n, "min gap P10"), loop(n, "missed conflicts"), loop(n, "lead time", 2), loop(n, "false yields"),
                       loop(n, "jerk"), loop(n, "stops", 2), loop(n, "travel", 2)] for n in names])]
 
-    out += ["## Độ bền", "", "Nhiễu cộng vào vị trí của `/perception/tracked_objects` và `/perception/human_detections`, mất khung bỏ cả tin của từng cảm biến. "
+    out += ["## Độ bền", "", ("Phần này chỉ dùng bản ghi gốc, không dùng các lần phát lại. " if passes else "") + "Nhiễu cộng vào vị trí của `/perception/tracked_objects` và `/perception/human_detections`, mất khung bỏ cả tin của từng cảm biến. "
             f"Sau đó chạy lại đúng `SensorFusion` của robot. Seed {facts['settings']['seed']}. Mỗi dòng dùng tập chung của các cấu hình trong bảng ở điều kiện đó.", ""]
 
     def hard(n, c, q, windows="-", digits=1):

@@ -42,6 +42,8 @@ DEFINITIONS = {
               "nó còn trong đầu ra và cách người đó không quá 0,6 m, như CLEAR-MOT.",
     "thời gian chờ": "Từ lúc bộ hợp nhất thấy người đến cửa sổ đầu tiên có dự báo bất kỳ, và có dự báo của model "
                      "(đủ 8 mốc lịch sử). Người đi khỏi trước khi có dự báo được đếm riêng.",
+    "khung bị rớt": "Tin của bộ hợp nhất cách lưới trước ít nhất 55 ms mà node không phát lưới nào cho nó: bị từ chối, quá cũ hoặc bị tin "
+                    "mới hơn chen qua. Tin cách dưới 55 ms bị node bỏ qua có chủ ý nên không tính.",
     "độ nhảy": "Khoảng cách trung bình giữa hai dự báo liên tiếp của một người (cách nhau không quá 0,3 s) tại cùng thời "
                "điểm tương lai. Chỉ tính cặp cửa sổ thuộc tập chung.",
     "suy luận": "Thời gian gọi model cho mọi người trong một khung, đo khi chạy riêng từng cấu hình.",
@@ -54,6 +56,8 @@ DEFINITIONS = {
                      "từ 0,65 đến 0,73 m không tính vào hai tỉ lệ dưới.",
     "khoảng hở nhỏ nhất": "Trong cảnh có xung đột thật: khoảng cách nhỏ nhất từ mép thân robot đến vòng tròn bán kính 0,30 m "
                           "quanh người. Số âm nghĩa là đã lấn vào vòng tròn, kể cả khi robot đã dừng và người trong bag đi xuyên qua nó.",
+    "va chạm": "Mép thân robot lấn vào vòng tròn bán kính 0,30 m quanh người trong lúc robot còn chạy từ 0,05 m/s. Người trong bag "
+               "đi xuyên qua robot đã dừng thì không tính. Tính trên mọi cảnh.",
     "bỏ sót xung đột": "Cảnh có xung đột thật mà robot chưa ra quyết định YIELD, STOP, LEFT hoặc RIGHT nào trước thời điểm "
                        "lẽ ra vào vùng 0,65 m.",
     "phản ứng sớm": "Trong các cảnh có xung đột và không bị bỏ sót: từ quyết định đầu tiên đến lúc lẽ ra vào vùng 0,65 m.",
@@ -61,7 +65,12 @@ DEFINITIONS = {
     "độ giật": "RMS của đạo hàm bậc hai vận tốc lệnh (vx, vy) ở 20 Hz, trước velocity_smoother.",
     "quãng đường": "Robot ảo tiến được bao xa theo tuyến trong 6 s. Càng gần quãng đường khi không có người thì càng ít bị cản.",
     "số lần dừng": "Số lần tốc độ xuống dưới 0,05 m/s sau khi đã từ 0,10 m/s trở lên.",
-    "KTC 95%": "Bootstrap phân vị: lấy lại mẫu cả lượt chạy, giữ mọi cửa sổ của lượt đó. Chỉ có khi còn từ 2 lượt.",
+    "lần phát lại": "Mỗi lượt được phát lại theo thời gian thực bằng ros2 bag play --clock qua đúng bộ theo dõi LiDAR và bộ hợp nhất của "
+                    "robot, chỉ từ /tf, /tf_static, /scan và /perception/human_detections. Mỗi lần phát là một chuỗi riêng cho mọi cấu hình. "
+                    "Các bảng chính gộp mọi lần phát. Dao động là hiệu giữa lần cao nhất và lần thấp nhất.",
+    "lịch sử chuẩn": "Cùng mốc thời gian, nhưng mọi người nằm đúng ở vị trí chuẩn, mỗi người một ID. Chỉ tính cửa sổ mà mọi cấu hình có đủ "
+                     "8 mốc lịch sử ở cả hai nguồn. Sai số còn lại là của model và của chính vị trí chuẩn.",
+    "KTC 95%": "Bootstrap phân vị: lấy lại mẫu cả lượt chạy, giữ mọi cửa sổ và mọi lần phát lại của lượt đó. Chỉ có khi còn từ 2 lượt.",
 }
 
 
@@ -139,6 +148,17 @@ def anchors(stamps, start, end):
         if start <= t <= end and (not out or t - out[-1] >= SPACING_NS):
             out.append(t)
     return out
+
+
+def dropped(stamps, published):
+    """(messages that were due for a grid, those that got none), from the stamps of all messages and of all grids."""
+    published, last, due, lost = set(published), None, 0, 0
+    for stamp in sorted(set(stamps)):
+        if stamp in published:
+            due, last = due + 1, stamp
+        elif last is None or stamp - last >= SPACING_NS:
+            due, lost, last = due + 1, lost + 1, stamp
+    return due, lost
 
 
 @dataclass
@@ -284,6 +304,19 @@ class Bootstrap:
         low, high = np.percentile(draws, [2.5, 97.5])
         return float(value), float(low), float(high), len(values), present
 
+    def gain(self, values, base, run):
+        """How many percent the mean of values is below the mean of base on the same windows: (value, low, high, windows, runs)."""
+        values, base, run = np.asarray(values, float), np.asarray(base, float), np.asarray(run, int)
+        present = len(np.unique(run))
+        if not len(values) or base.sum() <= 0:
+            return None, None, None, len(values), present
+        value = 100 * (1 - values.sum() / base.sum())
+        if present < 2:
+            return float(value), None, None, len(values), present
+        a, b = (self.weights @ np.bincount(run, v, self.runs) for v in (values, base))
+        low, high = np.percentile(100 * (1 - a[b > 0] / b[b > 0]), [2.5, 97.5])
+        return float(value), float(low), float(high), len(values), present
+
 
 # Closed loop
 
@@ -306,7 +339,7 @@ def scene_scores(alone, robot, speed, actions, people, dt=.05):
     conflict, clear = bool(free.min() < SEPARATION), bool(free.min() >= CLEAR)
     reacted = np.isin(actions, REACTIONS)
     entry = int(np.argmax(free < SEPARATION)) if conflict else None
-    gap = np.where(np.isfinite(clearance(robot, people)), clearance(robot, people), np.inf).min()
+    gaps = np.where(np.isfinite(clearance(robot, people)), clearance(robot, people), np.inf).min(0)
     second = np.diff(speed[:, :2], n=2, axis=0) / dt**2
     stops, moving = 0, False
     for v in np.linalg.norm(speed[:, :2], axis=1):
@@ -315,7 +348,8 @@ def scene_scores(alone, robot, speed, actions, people, dt=.05):
         elif v < .05 and moving:
             stops, moving = stops + 1, False
     return {"conflict": conflict, "clear": clear, "free_distance_m": float(free.min()),
-            "min_gap_m": float(gap), "missed": bool(conflict and not reacted[:entry].any()),
+            "min_gap_m": float(gaps.min()), "collided": bool(((gaps < 0) & (np.linalg.norm(speed[:, :2], axis=1) >= .05)).any()),
+            "missed": bool(conflict and not reacted[:entry].any()),
             "false_yield": bool(clear and reacted.any()),
             "lead_s": float((entry - np.argmax(reacted)) * dt) if conflict and reacted[:entry].any() else None,
             "jerk_mps3": float(np.sqrt((second**2).sum(1).mean())), "stops": stops,

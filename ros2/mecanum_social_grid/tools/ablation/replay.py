@@ -1,6 +1,7 @@
 """Steps that need ROS, each in its own process: replay.py task.json
 
 prepare    one bag -> the fused people each forecaster will see, as recorded and with added noise and lost frames
+live       one bag played in real time through the robot's tracker and fusion, see live.py
 forecast   the forecast node of one configuration on prepared runs, with the clock of the bag
 """
 
@@ -42,6 +43,38 @@ def reference(run):
         found = sorted({t: (t, x, y) for t, x, y in found}.values())
         out[person] = np.array([r[0] for r in found], np.int64), np.array([r[1:] for r in found], float)
     return out
+
+
+def save_reference(out, messages, references):
+    """The same messages, but everybody is where the reference has them, with one ID and a fresh measurement.
+
+    What a model still gets wrong with this history is not the fault of the sensors, the tracker or the fusion.
+    """
+    import numpy as np
+    from dynamuhsim_perception_msgs.msg import FusedObject, FusedObjectArray
+    from fusion import ns_of
+    from rclpy.serialization import serialize_message
+
+    people = [metrics.Reference(*rows) for rows in references.values()]
+    stamps = np.array([ns_of(msg.header.stamp) for _, msg in messages], np.int64)
+    now, before = (np.array([r.at(stamps - back) for r in people]).reshape(-1, len(stamps), 2) for back in (0, 2 * metrics.STEP_NS))
+    covariance = np.diag(np.square([.02, .02, .1, .1])).ravel().tolist()
+    rows = []
+    for k, (ns, msg) in enumerate(messages):
+        result = FusedObjectArray(header=msg.header)
+        for i in np.flatnonzero(np.isfinite(now[:, k]).all(1)):
+            o = FusedObject(id=int(i) + 1, class_id=1, class_name="person", tracking_state=1, motion_state=2, source_mask=1, radius=.25,
+                            confidence=1.0, semantic_confidence=1.0, covariance=covariance, last_lidar_stamp=msg.header.stamp,
+                            lidar_age_s=0.0, camera_age_s=-1.0)
+            o.position.x, o.position.y = map(float, now[i, k])
+            v = (now[i, k] - before[i, k]) / .2
+            if np.isfinite(v).all():
+                o.velocity.x, o.velocity.y = map(float, v)
+            else:  # just appeared: the forecaster must not start from a velocity nobody knows
+                o.covariance = np.diag([4e-4, 4e-4, 4.0, 4.0]).ravel().tolist()
+            result.objects.append(o)
+        rows.append((ns, serialize_message(result)))
+    save(out / "reference.pkl", rows)
 
 
 def sightings(messages):
@@ -91,13 +124,15 @@ def prepare_run(run, meta, out, task):
         streams[f"{noise_cm}cm-{loss}%"] = fusion.refuse(task["fusion"], sensors, transforms, disturb)
         if not noise_cm and not loss:
             repeat = compare(recorded, streams["0cm-0%"])
-    head = {"run": run.name, "synthetic": bool(meta.get("synthetic")), "scenario": meta["scenario"], "session": meta["session"],
+    head = {"run": run.name, "source": run.name, "synthetic": bool(meta.get("synthetic")), "origin": meta.get("origin"),
+            "cluster": meta.get("cluster", run.name), "scenario": meta["scenario"], "session": meta["session"],
             "people": meta["people"], "started": meta["started_ns"], "ended": meta["ended_ns"], "moving": meta["moving"],
             "base": base, "reference": reference(run), "sightings": sightings(recorded), "repeat": repeat}
     out.mkdir()
     save(out / "head.pkl", head)
     for name, messages in streams.items():
         save(out / f"{name}.pkl", [(ns, serialize_message(msg)) for ns, msg in messages])
+    save_reference(out, recorded, head["reference"])
 
 
 def compare(recorded, again):
@@ -213,7 +248,7 @@ def forecast(task):
             events = [(ns, "tf", (stamp, x, y, yaw)) for ns, stamp, x, y, yaw in head["base"]]
             events += [(ns, "fused", data) for ns, data in load(folder / f"{condition}.pkl")]
             events.sort(key=lambda e: e[0])
-            frames = []
+            frames, stamps = [], []
 
             def advance(call):
                 node.status.last = None
@@ -229,6 +264,7 @@ def forecast(task):
                 clock.now_ns = ns
                 if kind == "fused":
                     msg = deserialize_message(data, FusedObjectArray)
+                    stamps.append(msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec)
                     advance(lambda: node.receive(msg))
                     continue
                 stamp, x, y, yaw = data
@@ -238,7 +274,8 @@ def forecast(task):
                 tf.transform.translation.x, tf.transform.translation.y = x, y
                 tf.transform.rotation.z, tf.transform.rotation.w = float(np.sin(yaw / 2)), float(np.cos(yaw / 2))
                 node.tf.set_transform(tf, "bag")
-            results["runs"][f"{head['run']}|{condition}"] = {"frames": frames, "rejected": node.rejected}
+            due, dropped = metrics.dropped(stamps, [f["stamp"] for f in frames])
+            results["runs"][f"{head['run']}|{condition}"] = {"frames": frames, "rejected": node.rejected, "due": due, "dropped": dropped}
     results["peak_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     save(task["out"], results)
     node.destroy_node()
@@ -280,6 +317,9 @@ if __name__ == "__main__":
     if job["step"] == "synthetic":
         import synthetic
         synthetic.write(job)
+    elif job["step"] == "live":
+        import live
+        live.work(job)
     elif job["step"] == "closed_loop":
         import closed_loop
         closed_loop.work(job)

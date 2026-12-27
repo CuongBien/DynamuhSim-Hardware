@@ -114,9 +114,16 @@ def work(task):
                 empty = m.scene_scores(poses, poses, speeds, np.full(STEPS, "BASE"), nothing)
                 rows += [{"configuration": "alone", **{k: scenes[0][k] for k in ("run", "scenario", "start_s")}, "seed": seed, **empty}]
         for name, veto, source in task["configurations"]:
-            found = {key: run for path in source for key, run in load(path)["runs"].items()}
-            sent = [arriving(s, found[f"{s['run']}|recorded"]["frames"], task["delay_ns"]) for s in scenes]
-            results = drive(veto, [(f"{i}-{seed}", seed, s["start"], sent[i]) for i, s in enumerate(scenes) for seed in seeds])
+            mine = {f"{s['run']}|recorded" for s in scenes}
+            found = {key: run for path in source for key, run in load(path)["runs"].items() if key in mine}
+
+            def jobs():
+                """One scene at a time: its grids take 20 MB, and all scenes together did not fit in a Jetson."""
+                for i, s in enumerate(scenes):
+                    sent = arriving(s, found[f"{s['run']}|recorded"]["frames"], task["delay_ns"])
+                    for seed in seeds:
+                        yield f"{i}-{seed}", seed, s["start"], sent
+            results = drive(veto, jobs())
             for i, scene in enumerate(scenes):
                 for seed in seeds:
                     rows.append({"configuration": name, **{k: scene[k] for k in ("run", "scenario", "start_s")}, "seed": seed,

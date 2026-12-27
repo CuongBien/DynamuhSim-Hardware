@@ -1,6 +1,7 @@
 """Bảng ablation E0-E3, M0-M2, V4 và V4+ từ bag đã ghi, bằng một lệnh. Hướng dẫn: docs/DANH_GIA_ABLATION.md
 
 ablation.py --manifest ~/dynamuhsim_data/manifests/v1.json            tập validation, dùng khi phát triển
+ablation.py --manifest ... --train --passes 3                         train + validation, phát lại 3 lần bằng --clock
 ablation.py --manifest ~/dynamuhsim_data/manifests/v1.json --final    tập test, chỉ chạy khi đã chốt mọi lựa chọn
 ablation.py --synthetic                                               dữ liệu tổng hợp, chỉ để thử công cụ
 
@@ -10,8 +11,10 @@ Không chạy node nào của robot và không gửi lệnh nào. Ghi report.md,
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -23,6 +26,7 @@ if __name__ == "__main__" and VENV.is_file() and Path(sys.prefix) != VENV.parent
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "dataset")]
 from common import ROOT, read_json
+import live
 import manifest
 import report
 import workspace
@@ -57,8 +61,14 @@ def arguments(argv=None):
     source.add_argument("--manifest", type=Path, help="file do manifest.py create tạo")
     source.add_argument("--synthetic", type=int, nargs="?", const=3, metavar="N", help="N lượt tổng hợp mỗi tình huống, mặc định 3")
     parser.add_argument("--data", type=Path, help="thư mục dữ liệu, mặc định là thư mục chứa manifests/")
-    parser.add_argument("--final", action="store_true", help="chấm tập test thay cho validation")
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument("--final", action="store_true", help="chấm tập test thay cho validation")
+    split.add_argument("--train", action="store_true", help="chấm cả train lẫn validation")
+    parser.add_argument("--passes", type=int, default=0, metavar="N",
+                        help="phát lại mỗi lượt N lần theo thời gian thực qua bộ theo dõi và bộ hợp nhất của robot. 0: dùng fused đã ghi")
+    parser.add_argument("--live-workers", type=int, default=2, help="số lượt phát lại cùng lúc")
     parser.add_argument("--output", type=Path, help="thư mục kết quả mới, mặc định <dữ liệu>/ablation/<manifest>_<tập>_<giờ>")
+    parser.add_argument("--work", type=Path, help="giữ kết quả trung gian ở đây. Chạy lại đúng lệnh cũ thì làm tiếp từ bước còn dở")
     parser.add_argument("--backend", choices=["cpu", "tensorrt"], default="cpu", help="tensorrt chỉ có trên Jetson")
     parser.add_argument("--drive", choices=["mecanum", "diff_drive"], default="mecanum")
     parser.add_argument("--seed", type=int, default=0, help="seed của nhiễu, mất khung và bootstrap")
@@ -70,7 +80,11 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if args.synthetic is not None and args.synthetic < 1 or args.workers < 1 or args.scene_seeds < 1 or args.scene_every <= 0:
         parser.error("số lượt, workers, scene-seeds và scene-every phải dương")
-    if not 0 < args.domain <= 101 - args.workers:
+    if args.work and args.synthetic is not None:
+        parser.error("--work chỉ dùng với --manifest")
+    if args.passes < 0 or args.live_workers < 1:
+        parser.error("passes không được âm, live-workers phải dương")
+    if not 0 < args.domain <= 101 - max(args.workers, args.live_workers):
         parser.error("domain phải từ 1 đến 101 trừ số workers")
     return args
 
@@ -124,6 +138,36 @@ class Pool:
                 pass
 
 
+def resume(args):
+    """The folder of --work, refused when it belongs to another command."""
+    folder = args.work.expanduser().resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    mine = {k: str(v) for k, v in vars(args).items() if k not in ("work", "output", "manifest", "data", "domain")}
+    mine["manifest"] = hashlib.sha256(args.manifest.expanduser().read_bytes()).hexdigest()
+    note = folder / "command.json"
+    if note.is_file() and json.loads(note.read_text()) != mine:
+        raise ValueError(f"{folder} là của một lệnh khác. Chọn thư mục khác")
+    note.write_text(json.dumps(mine, indent=1))
+    return folder
+
+
+class Stages:
+    """Runs a stage unless a marker says that this folder already has its result."""
+
+    def __init__(self, folder, tell):
+        self.folder, self.tell = folder, tell
+
+    def __call__(self, name, text, run, clean=()):
+        marker = self.folder / f"{name}.done"
+        if marker.is_file():
+            return self.tell(f"{text}: đã có")
+        self.tell(text)
+        for path in clean:  # left behind by a stage that stopped halfway
+            shutil.rmtree(path, ignore_errors=True)
+        run()
+        marker.touch()
+
+
 def split_up(rows, parts):
     return [rows[i::parts] for i in range(min(parts, len(rows)))]
 
@@ -147,7 +191,9 @@ def evaluate(args, folder):
 
     def tell(text):
         print(f"[{time.monotonic() - started:5.0f} s] {text}", flush=True)
-    split = "test" if args.final else "val"
+    splits = ("test",) if args.final else ("train", "val") if args.train else ("val",)
+    split = "+".join(splits)
+    robot = live.workspace_of(workspace.ROS2 / "dynamuhsim_perception") if args.passes else None
     code = workspace.code_state()
     scripts = {name: workspace.original_scripts(commit) for name, commit in ORIGINALS.items()}
     setup, probe, fusion = workspace.build()
@@ -163,52 +209,61 @@ def evaluate(args, folder):
     output = (args.output.expanduser() if args.output else base / f"{path.stem}_{split}_{time.strftime('%Y%m%d-%H%M%S')}").resolve()
     if output.exists() and any(output.iterdir()):
         raise ValueError(f"{output} đã có kết quả. Chọn thư mục khác, công cụ không ghi đè")
-    frozen, chosen, excluded = choose(root, path.stem, split)
-    tell(f"Tập {split}: {len(chosen)} lượt. Đọc bag, chạy lại bộ hợp nhất với nhiễu và mất khung")
-
-    pool, prepared = Pool(folder, setup, args), folder / "prepared"
-    prepared.mkdir()
+    chosen, excluded = [], []
+    for one in splits:
+        frozen, rows, others = choose(root, path.stem, one)
+        chosen += rows
+        excluded += [r for r in others if r not in excluded]
+    pool, prepared, stage = Pool(folder, setup, args), folder / "prepared", Stages(folder, tell)
     runs = [str(root / row["session"] / row["run"]) for row in chosen]
     grid = [(n, l) for n in NOISE_CM for l in LOSS_PERCENT]
-    pool([{"step": "prepare", "runs": part, "out": str(prepared), "conditions": grid, "seed": args.seed, "fusion": str(fusion)}
-          for part in split_up(runs, args.workers)])
-    ready = [str(prepared / row["run"]) for row in chosen]
 
-    tell("Phát lại qua node dự báo của từng cấu hình")
+    def prepare():
+        prepared.mkdir()
+        pool([{"step": "prepare", "runs": part, "out": str(prepared), "conditions": grid, "seed": args.seed, "fusion": str(fusion)}
+              for part in split_up(runs, args.workers)])
+    stage("prepare", f"Tập {split}: {len(chosen)} lượt. Đọc bag, chạy lại bộ hợp nhất với nhiễu và mất khung", prepare, [prepared])
+    ready = passes = [str(prepared / row["run"]) for row in chosen]
+    if args.passes:
+        jobs = [(run, k) for k in range(1, args.passes + 1) for run in runs]
+        stage("live", f"Phát lại {len(runs)} lượt × {args.passes} lần theo thời gian thực", lambda: pool([
+            {"step": "live", "passes": [job], "prepared": str(prepared), "workspace": str(robot),
+             "params": str(workspace.ROS2 / "dynamuhsim_perception/config/dynamic_perception.yaml")} for job in jobs], workers=args.live_workers),
+            sorted(prepared.glob("*~*")))
+        passes = [str(prepared / f"{Path(run).name}~{k}") for run, k in jobs]
+
     tasks, parts, disturbed = [], {}, [report.condition(*c) for c in grid]
-    slices = {"recorded": max(1, min(args.workers, (len(ready) + 5) // 6)), "disturbed": args.workers}
+    slices = {"recorded": max(1, min(args.workers, (len(passes) + 5) // 6)), "disturbed": args.workers}
     for name in dict.fromkeys(NODE.values()):
         common = {"step": "forecast", "scripts": str(scripts.get(name, workspace.PKG / "scripts")), "parameters": CONFIGURATIONS[name][1]}
-        for kind, conditions in (("recorded", ["recorded"]), ("disturbed", disturbed)):
+        both = ["recorded", "reference"] if name in {NODE[h] for h in report.HISTORY} else ["recorded"]
+        for kind, conditions, source in (("recorded", both, passes), ("disturbed", disturbed, ready)):
             if kind == "disturbed" and name not in {NODE[r] for r in ROBUST}:
                 continue
-            for i, part in enumerate(split_up(ready, slices[kind])):
+            for i, part in enumerate(split_up(source, slices[kind])):
                 out = str(folder / f"{name}-{kind}-{i}.pkl")
                 tasks.append(common | {"runs": part, "conditions": conditions, "out": out, "measure": False})
                 parts.setdefault((name, kind), []).append(out)
-    pool(sorted(tasks, key=lambda t: -len(t["conditions"])))
+    stage("forecast", "Phát lại qua node dự báo của từng cấu hình", lambda: pool(sorted(tasks, key=lambda t: -len(t["conditions"]))))
 
-    tell("Vòng kín với MPPI thật")
     loops = []
-    for i, part in enumerate(split_up(ready, args.workers)):
+    for i, part in enumerate(split_up(passes, args.workers)):
         loops.append({"step": "closed_loop", "program": str(probe), "runs": part, "every_s": args.scene_every,
                       "seeds": args.scene_seeds, "drive": args.drive, "delay_ns": round(args.grid_delay_ms * 1e6),
                       "configurations": [[n, veto, parts[NODE[n], "recorded"]] for n, (_, _, veto) in CONFIGURATIONS.items()],
                       "out": str(folder / f"loop-{i}.pkl")})
-    pool(loops)
+    stage("closed_loop", "Vòng kín với MPPI thật", lambda: pool(loops))
 
-    tell("Đo thời gian và bộ nhớ, từng cấu hình một")
-    timing = {}
-    for name in dict.fromkeys(NODE.values()):
-        out = folder / f"timing-{name}.pkl"
-        pool([{"step": "forecast", "scripts": str(scripts.get(name, workspace.PKG / "scripts")), "parameters": CONFIGURATIONS[name][1],
-               "runs": ready[:4], "conditions": ["recorded"], "out": str(out), "measure": True}], workers=1)
-        timing[name] = out
+    timing = {name: folder / f"timing-{name}.pkl" for name in dict.fromkeys(NODE.values())}
+    stage("timing", "Đo thời gian và bộ nhớ, từng cấu hình một", lambda: pool([
+        {"step": "forecast", "scripts": str(scripts.get(name, workspace.PKG / "scripts")), "parameters": CONFIGURATIONS[name][1],
+         "runs": ready[:4], "conditions": ["recorded"], "out": str(out), "measure": True} for name, out in timing.items()], workers=1))
 
     tell("Chấm điểm và bootstrap")
     facts = {
         # Read from the runs, so a manifest of synthetic runs given by path carries the label too.
-        "synthetic": any(report.load(Path(r) / "head.pkl")["synthetic"] for r in ready), "split": split, "final": args.final, "earlier_test_runs": earlier,
+        "synthetic": any(report.load(Path(r) / "head.pkl")["synthetic"] for r in ready),
+        "origin": next((o for r in ready if (o := report.load(Path(r) / "head.pkl")["origin"])), None), "split": split, "final": args.final, "earlier_test_runs": earlier,
         "manifest": {"name": path.stem, "path": None if args.synthetic else str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                      "incomplete": frozen["incomplete"]},
         "runs": [row["run"] for row in chosen], "excluded": excluded, "code": code, "originals": ORIGINALS,
@@ -216,9 +271,10 @@ def evaluate(args, folder):
                                   "node_code": ORIGINALS.get(name, code["commit"]),
                                   **weights()[params["social_profile"]]} for name, (text, params, veto) in CONFIGURATIONS.items()},
         "imm_config": (workspace.PKG / "config/imm.yaml").read_text(), "settings": {
-            k: getattr(args, k) for k in ("backend", "drive", "seed", "scene_every", "scene_seeds", "grid_delay_ms")},
+            k: getattr(args, k) for k in ("backend", "drive", "seed", "scene_every", "scene_seeds", "grid_delay_ms", "passes")},
         "machine": report.machine(), "made": time.strftime("%Y-%m-%d %H:%M:%S%z")}
-    report.write(output, facts, ready, {n: parts[NODE[n], "recorded"] + parts.get((NODE[n], "disturbed"), []) for n in CONFIGURATIONS}, {n: timing[NODE[n]] for n in CONFIGURATIONS},
+    report.write(output, facts, ready, passes, {n: parts[NODE[n], "recorded"] for n in CONFIGURATIONS},
+                 {n: parts[NODE[n], "disturbed"] for n in ROBUST}, {n: timing[NODE[n]] for n in CONFIGURATIONS},
                  [task["out"] for task in loops], ROBUST, grid)
     tell(f"Xong: {output / 'report.md'}")
     return output
@@ -226,7 +282,11 @@ def evaluate(args, folder):
 
 if __name__ == "__main__":
     try:
-        with tempfile.TemporaryDirectory(prefix="ablation-") as temporary:
-            evaluate(arguments(), Path(temporary))
+        given = arguments()
+        if given.work:
+            evaluate(given, resume(given))
+        else:
+            with tempfile.TemporaryDirectory(prefix="ablation-") as temporary:
+                evaluate(given, Path(temporary))
     except (ValueError, RuntimeError, OSError) as error:
         sys.exit(f"LỖI: {error}")

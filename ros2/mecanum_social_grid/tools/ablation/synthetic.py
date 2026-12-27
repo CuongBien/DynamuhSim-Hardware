@@ -1,4 +1,5 @@
-"""Synthetic runs in the format of the recorder, to test the evaluation itself. NOT a result about real people.
+"""Runs in the format of the recorder with simulated sensors. The people are invented, which only tests the evaluation itself, or walk
+real paths handed over in row["tracks"], see thor_magni.py.
 
 Point people, a LiDAR tracker like the real one, a camera with the noise model of the fusion, and the real SensorFusion.
 """
@@ -21,6 +22,7 @@ SECONDS = 9.0
 BASE = (.3, .1, .2)  # robot pose in odom
 CAMERA = (.12, 0.0)  # on the robot
 FOV, REACH = 1.15 / 2, 7.5
+LASER, LEGS = (.06, 0.0), .17  # on the robot, turned by 180 degrees; radius of what it sees of a person
 
 
 def names(per_scenario):
@@ -81,6 +83,25 @@ class LidarTrack:
         self.hits, self.missed = self.hits + 1, 0
 
 
+def scan(ns, centres):
+    """An empty hall: nothing but these people (robot frame) within reach of the LiDAR."""
+    from sensor_msgs.msg import LaserScan
+
+    angles = np.linspace(-np.pi, np.pi, 720, endpoint=False)
+    ranges = np.full(720, np.inf)
+    direction = np.stack([np.cos(angles), np.sin(angles)], 1)
+    for centre in centres:
+        x = -(np.asarray(centre) - LASER)
+        along = direction @ x
+        inside = LEGS**2 - (x @ x - along**2)
+        hit = (along > 0) & (inside > 0)
+        ranges[hit] = np.minimum(ranges[hit], along[hit] - np.sqrt(inside[hit]))
+    msg = LaserScan(angle_min=float(angles[0]), angle_max=float(angles[-1]), angle_increment=float(angles[1] - angles[0]),
+                    scan_time=.1, time_increment=.1 / 720, range_min=.05, range_max=12.0)
+    msg.header.stamp, msg.header.frame_id = stamp(ns), "laser_frame"
+    return msg, ranges
+
+
 def stamp(ns):
     from builtin_interfaces.msg import Time
     return Time(sec=int(ns // SECOND), nanosec=int(ns % SECOND))
@@ -102,25 +123,42 @@ def simulate(row, seed, start):
     from fusion import CAMERA as HUMANS, LIDAR
     from tf2_msgs.msg import TFMessage
 
-    rng = np.random.default_rng([seed, *row["run"].encode()])
-    fine = np.arange(-1, SECONDS + 1, .005)
+    rng, own = np.random.default_rng([seed, *row["run"].encode()]), np.random.default_rng([seed + 1, *row["run"].encode()])
+    seconds = row.get("seconds", SECONDS)
+    fine = np.arange(-1, seconds + 1, .005)
     c, s = np.cos(BASE[2]), np.sin(BASE[2])
     to_odom = lambda xy: xy @ np.array([[c, s], [-s, c]]) + BASE[:2]
-    local = [person(rng, row["scenario"], i, fine) for i in range(len(row["people"]))]
+    real = "tracks" in row
+    if real:  # 100 Hz from 1.5 s before the run, in the robot frame, NaN while nobody knows
+        tracks = np.load(row["tracks"])
+        local = [np.stack([np.interp(fine, np.arange(len(xy)) / 100 - 1.5, xy[:, k]) for k in (0, 1)], 1) for xy in tracks]
+    else:
+        local = [person(rng, row["scenario"], i, fine) for i in range(len(row["people"]))]
     hidden = np.full((len(local), 2), 99.0)
-    if row["scenario"] == "che_khuat":
+    if row["scenario"] == "che_khuat" and not real:
         begin = rng.uniform(1.6, 2.6)
         hidden[0] = begin, begin + rng.uniform(.4, .9)
     at = lambda i, t: np.array([np.interp(t, fine, local[i][:, k]) for k in (0, 1)])
     ns = lambda t: start + round(t * SECOND)
-    seen = lambda i, t: not hidden[i][0] <= t < hidden[i][1] and .3 < np.linalg.norm(at(i, t)) < REACH
+
+    def behind(i, t):
+        """Somebody nearer covers the middle of this person."""
+        me = at(i, t)
+        for other in (at(j, t) for j in range(len(local)) if j != i):
+            d = np.linalg.norm(other)
+            if d < np.linalg.norm(me) and other @ me > 0 and abs(other[0] * me[1] - other[1] * me[0]) / np.linalg.norm(me) < LEGS:
+                return True
+        return False
+    seen = lambda i, t: (not hidden[i][0] <= t < hidden[i][1] and .3 < np.linalg.norm(at(i, t)) < REACH
+                         and not (real and behind(i, t)))
     messages = [(ns(-1), "/tf_static", TFMessage(transforms=[
-        transform(ns(-1), "base_footprint", "camera_color_optical_frame", (*CAMERA, .2), (-.5, .5, -.5, .5))]))]
-    for t in np.arange(-1, SECONDS + .9, .02):
+        transform(ns(-1), "base_footprint", "camera_color_optical_frame", (*CAMERA, .2), (-.5, .5, -.5, .5)),
+        transform(ns(-1), "base_footprint", "laser_frame", (*LASER, .25), (0, 0, 1, 0))]))]
+    for t in np.arange(-1, seconds + .9, .02):
         messages.append((ns(t) + rng.integers(2, 8) * 10**6, "/tf", TFMessage(transforms=[
             transform(ns(t), "odom", "base_footprint", (*BASE[:2], 0), (0, 0, np.sin(BASE[2] / 2), np.cos(BASE[2] / 2)))])))
     tracks, count, last = {}, 1, None
-    for t in np.arange(-.5, SECONDS + .5, .1) + rng.uniform(0, .02):
+    for t in np.arange(-.5, seconds + .5, .1) + rng.uniform(0, .02):
         r = np.eye(2) * .08**2
         for i in range(len(local)):
             z = to_odom(at(i, t)) + rng.normal(0, .04, 2) if seen(i, t) and rng.random() > .03 else None
@@ -141,7 +179,11 @@ def simulate(row, seed, start):
                 o.position.x, o.position.y, o.velocity.x, o.velocity.y = map(float, track.x)
                 msg.objects.append(o)
         messages.append((ns(t) + rng.integers(45, 75) * 10**6, LIDAR, msg))
-    for t in np.arange(-.5, SECONDS + .5, 1 / 15) + rng.uniform(0, .02):
+        # For the live passes. Its own noise, so everything else stays as it was without this topic.
+        beams, ranges = scan(ns(t - .1), [at(i, t - .05) for i in range(len(local)) if seen(i, t - .05)])
+        beams.ranges = (ranges + own.normal(0, .005, 720)).astype(np.float32).tolist()
+        messages.append((ns(t) + 10**7, "/scan", beams))
+    for t in np.arange(-.5, seconds + .5, 1 / 15) + rng.uniform(0, .02):
         msg = HumanDetectionArray(camera_frame_id="camera_color_optical_frame")
         msg.header.stamp, msg.header.frame_id = stamp(ns(t)), "odom"
         for i in range(len(local)):
@@ -158,9 +200,10 @@ def simulate(row, seed, start):
             d.position_odom.x, d.position_odom.y = map(float, to_odom(noisy))
             msg.detections.append(d)
         messages.append((ns(t) + rng.integers(80, 110) * 10**6, HUMANS, msg))
-    when = np.arange(0, SECONDS, 1 / 30)
-    bias = rng.normal(0, .03, 2)
-    truth = {p: [(ns(t), *(to_odom(at(i, t)) + bias + rng.normal(0, .005, 2))) for t in when]
+    when = np.arange(0, seconds, 1 / 30)
+    # Floor marks are measured by hand, motion capture is not.
+    bias, jitter = (np.zeros(2), 0) if real else (rng.normal(0, .03, 2), .005)
+    truth = {p: [(ns(t), *(to_odom(at(i, t)) + bias + rng.normal(0, jitter, 2))) for t in when if np.isfinite(at(i, t)).all()]
              for i, p in enumerate(row["people"])}
     return messages, truth
 
@@ -189,9 +232,10 @@ def write_run(root, row, seed, program):
         handle.write("stamp_ns,person,floor_x,floor_y,x,y,std_m\n")
         for person_id, rows in truth.items():
             handle.writelines(f"{t},{person_id},{x:.4f},{y:.4f},{x:.4f},{y:.4f},0.03\n" for t, x, y in rows)
-    write_json(path / "run.json", {**row, "synthetic": True, "status": "recorded", "moving": False, "started_ns": START,
-                                   "ended_ns": START + round(SECONDS * SECOND), "code": {"commit": "synthetic"}})
-    write_json(path / "check.json", {"ok": True, "errors": [], "synthetic": True, "bag_sha256": sha256(*bag_files(path))})
+    invented = "tracks" not in row
+    write_json(path / "run.json", {**{k: v for k, v in row.items() if k != "tracks"}, "synthetic": invented, "status": "recorded", "moving": False,
+                                   "started_ns": START, "ended_ns": START + round(row.get("seconds", SECONDS) * SECOND), "code": {"commit": "synthetic"}})
+    write_json(path / "check.json", {"ok": True, "errors": [], "synthetic": invented, "bag_sha256": sha256(*bag_files(path))})
 
 
 def write(task):

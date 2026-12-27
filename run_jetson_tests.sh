@@ -86,7 +86,8 @@ if full; then
     wait
     check build-probes 1200 cmake --build "$grid" --target optimizer_probe social_loop -- -j1
     check merge 900 "$py" "$test/check_merge.py" --models --critic "$DYNAMUHSIM_WS"
-    check ablation 900 "$py" "$test/check_ablation.py" -v
+    check ablation 900 "$py" "$test/check_ablation.py" -v MetricTests ManifestTests ResumeTests ThorMagniTests ReplayTests PipelineTests
+    check ablation-live 600 "$py" "$test/check_ablation.py" -v LiveTests
     domain=70
     for profile in full52 cv8 tutr imm; do  # two at a time, like the closed loop
         domain=$((domain + 1))
