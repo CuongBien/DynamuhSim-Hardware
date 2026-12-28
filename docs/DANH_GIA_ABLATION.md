@@ -14,10 +14,12 @@ Công cụ không gửi lệnh nào tới robot. Muốn dùng bag tự ghi thay 
 | M0 | E3 với CV8 (mức sàn) | `social_profile:=cv8` |
 | M1 | E3 với TUTR | `social_profile:=tutr` |
 | M2 | E3 với IMM | `social_profile:=imm` |
+| M3 | E3 với Full52 train lại | `social_profile:=full52_robust` |
+| M4 | E3 với TUTR train lại | `social_profile:=tutr_robust` |
 | V4 | Profile `dual`, node gốc của commit `9a2e09c` | chạy đúng file script của commit đó |
 | V4+ | V4 + ID, thời điểm đo thật và người mới | `social_profile:=dual social_fused_ids:=true social_warm_start:=true` |
 
-E0 đến M2 dùng bộ né V3. V4 và V4+ dùng bộ né V4. Mọi cấu hình dùng chung tham số Nav2, MPPI và `social_weight` trong repo.
+E0 đến M4 dùng bộ né V3. V4 và V4+ dùng bộ né V4. Mọi cấu hình dùng chung tham số Nav2, MPPI và `social_weight` trong repo.
 
 E3 chỉ khác E2 ở bộ chấm điểm MPPI. Hai cấu hình vì vậy có cùng dự báo, cùng ADE và FDE; khác biệt chỉ có thể hiện ở phần vòng kín.
 
@@ -127,7 +129,7 @@ Bag được đọc lại từ đầu vào thô `/perception/tracked_objects` v�
 3. **Cùng cửa sổ.** Cửa sổ được chọn từ bag và vị trí chuẩn, không phụ thuộc model. Bảng chính chỉ gồm cửa sổ mà mọi cấu hình
    đều có dự báo. Số cửa sổ không có dự báo được báo riêng.
 4. **Vòng kín.** MPPI và `SocialGridCritic` thật lái một robot ảo trong thời gian mô phỏng, qua cảnh có người đi đúng quỹ đạo chuẩn.
-5. **Lịch sử từ vị trí chuẩn.** Full52 (E3) và TUTR (M1) chạy thêm một lần với mọi người nằm đúng ở vị trí chuẩn. Sai số còn lại
+5. **Lịch sử từ vị trí chuẩn.** Full52 (E3, M3) và TUTR (M1, M4) chạy thêm một lần với mọi người nằm đúng ở vị trí chuẩn. Sai số còn lại
    là của model, không phải của cảm biến hay bộ hợp nhất.
 6. **Khoảng tin cậy.** Bootstrap 2000 lần, mỗi lần lấy lại cả lượt chạy. Nhiều lần phát lại của một lượt vẫn chỉ là một lượt.
 7. **Dao động.** Với `--passes` từ 2, báo cáo ghi hiệu giữa lần cao nhất và lần thấp nhất. Chênh lệch giữa hai model nhỏ hơn mức này

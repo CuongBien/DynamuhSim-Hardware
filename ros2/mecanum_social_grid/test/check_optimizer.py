@@ -125,8 +125,8 @@ def probe(directory, predictor, omni, mode, y, vy, moving=False, away=False, vet
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["full52"], ["cv8"], ["tutr"], ["imm"]) or int(os.getenv("ROS_DOMAIN_ID", "0")) <= 0:
-        raise SystemExit("Use an unused ROS_DOMAIN_ID and pass the path to optimizer_probe, then optionally cv8, tutr or imm")
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], *([n] for n, p in PROFILES.items() if p.predictive and n != "dual")) or int(os.getenv("ROS_DOMAIN_ID", "0")) <= 0:
+        raise SystemExit("Use an unused ROS_DOMAIN_ID and pass the path to optimizer_probe, then optionally a profile of the V3 planner")
     os.environ.pop("ROS_LOCALHOST_ONLY", None)
     os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     profile = PROFILES[(sys.argv[2:] or ["full52"])[0]]

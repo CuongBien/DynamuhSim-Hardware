@@ -108,7 +108,7 @@ class LaunchTests(unittest.TestCase):
         from stgcnn_core import PROFILES
 
         self.assertEqual(social_launch.PROFILES, {name: p.predictive for name, p in PROFILES.items()})
-        for profile in ("cv8", "tutr", "imm"):
+        for profile in ("cv8", "tutr", "imm", "full52_robust", "tutr_robust"):
             self.assertEqual(self.drive_context(social_profile=profile)["social_planning"], "predictive")
             runtime(social_mode="mppi", social_profile=profile, social_planning="predictive")
         self.assertEqual(self.drive_context(social_profile="eth")["social_planning"], "grid")

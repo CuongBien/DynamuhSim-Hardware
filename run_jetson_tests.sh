@@ -89,7 +89,7 @@ if full; then
     check ablation 900 "$py" "$test/check_ablation.py" -v MetricTests ManifestTests ResumeTests ThorMagniTests ReplayTests PipelineTests
     check ablation-live 600 "$py" "$test/check_ablation.py" -v LiveTests
     domain=70
-    for profile in full52 cv8 tutr imm; do  # two at a time, like the closed loop
+    for profile in full52 cv8 tutr imm full52_robust tutr_robust; do  # two at a time, like the closed loop
         domain=$((domain + 1))
         check "yield-$profile" 300 env ROS_DOMAIN_ID="$domain" "$py" "$test/check_optimizer.py" "$grid/optimizer_probe" "$profile" &
         ((domain % 2)) || wait
@@ -102,7 +102,7 @@ else
 fi
 # 7. The launched nodes on fake sensors
 if full; then
-    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles dual,full52,tutr,imm,cv8
+    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles dual,full52,tutr,imm,cv8,full52_robust,tutr_robust
     if [[ -d "$bag" ]]; then
         check camera-bag 300 "$py" "$test/check_rgbd_ros.py" --bag "$bag" --start "$bag_start"
     else

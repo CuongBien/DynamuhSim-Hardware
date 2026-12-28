@@ -50,11 +50,16 @@ ETH = Profile("eth", "stgcnn_eth.onnx", 400_000_000, 1.0,
 CV8 = Profile("cv8", None, STEP_NS, 1.0, None, model="cv")
 TUTR = Profile("tutr", "tutr.onnx", STEP_NS, 1.0,
                "a73ef3e2cb5625090d8d5c0de4145ddc4bb7e489354a69d76980ea7818c0c15b", model="tutr")
+# The same two networks trained further on tracks with this robot's position noise, lost frames and more turns.
+FULL52_ROBUST = Profile("full52_robust", "stgcnn_robust.onnx", STEP_NS, 10.0,
+                        "62f96c4a0e5ce34c42719d0423099e8d5c7ccf298cf6d94c32b922495adfa70d")
+TUTR_ROBUST = Profile("tutr_robust", "tutr_robust.onnx", STEP_NS, 1.0,
+                      "5df9efd6f95e0e86c98bcc5e9ed3a6d15307833efa4ac216726d7f137323adef", model="tutr")
 IMM = Profile("imm", None, STEP_NS, 1.0, None, model="imm")
 # Both checkpoints together: Full52 up to 1.2 s, then the authors' ETH checkpoint up to 4.8 s.
 # The grid covers 2.4 s, enough for the whole 1.75 s MPPI rollout plus the observation age.
 DUAL = Profile("dual", None, 200_000_000, 1.0, None, track_ns=STEP_NS, horizon_ns=4_800_000_000)
-PROFILES = {p.name: p for p in (DUAL, FULL52, ETH, CV8, TUTR, IMM)}
+PROFILES = {p.name: p for p in (DUAL, FULL52, ETH, CV8, TUTR, IMM, FULL52_ROBUST, TUTR_ROBUST)}
 SAMPLES = 49  # forecast of one person every 100 ms, 0..4.8 s
 
 # Fitted as in tools/calibrate_dual.py on the five ETH/UCY scenes of the authors' repository, each

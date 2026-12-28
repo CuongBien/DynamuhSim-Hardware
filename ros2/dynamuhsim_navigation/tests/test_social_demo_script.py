@@ -168,7 +168,7 @@ def test_navigation_uses_predictive_planning_by_default(tmp_path):
         assert f"social_planning:={planning}" in command(invoke(*args, f"map:={path}"))
 
 
-@pytest.mark.parametrize("profile", ["full52", "cv8", "tutr", "imm"])
+@pytest.mark.parametrize("profile", ["full52", "cv8", "tutr", "imm", "full52_robust", "tutr_robust"])
 def test_100_ms_models_plan_ahead_like_dual(tmp_path, profile):
     path = tmp_path / "test.yaml"
     path.touch()

@@ -991,7 +991,8 @@ class ModelInterfaceTests(unittest.TestCase):
 
     def test_predictive_depends_on_step_and_points_not_on_the_name(self):
         self.assertEqual({n: p.predictive for n, p in stgcnn_core.PROFILES.items()},
-                         {"dual": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True})
+                         {"dual": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
+                          "full52_robust": True, "tutr_robust": True})
         self.assertTrue(dataclasses.replace(FULL52, name="another").predictive)
         for change in ({"step_ns": 400_000_000}, {"predicted": 20}, {"observed": 5}):
             self.assertFalse(dataclasses.replace(FULL52, **change).predictive, change)

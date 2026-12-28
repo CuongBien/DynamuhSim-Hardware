@@ -36,6 +36,8 @@ if [[ "$backend" == tensorrt ]]; then
     "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn.onnx"
     "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn_eth.onnx"
     "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/tutr.onnx"
+    "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/stgcnn_robust.onnx"
+    "$venv/bin/python" "$pkg/scripts/tensorrt_backend.py" --model "$pkg/model/tutr_robust.onnx"
     "$venv/bin/python" "$pkg/test/check_gpu.py"
 fi
 mkdir -p "$ws"
@@ -89,5 +91,7 @@ ros2 run mecanum_social_grid social_stgcnn --self-test eth
 ros2 run mecanum_social_grid social_stgcnn --self-test cv8
 ros2 run mecanum_social_grid social_stgcnn --self-test tutr
 ros2 run mecanum_social_grid social_stgcnn --self-test imm
+ros2 run mecanum_social_grid social_stgcnn --self-test full52_robust
+ros2 run mecanum_social_grid social_stgcnn --self-test tutr_robust
 ros2 run mecanum_social_grid social_stgcnn --self-test dual
 echo "Ready. Source $ws/install/setup.bash for standalone ROS commands."

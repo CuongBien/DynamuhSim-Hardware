@@ -503,8 +503,8 @@ class PipelineTests(unittest.TestCase):
             if r["table"] == "forecast" or r["table"] == "robustness" and r["measure"] == "ADE":
                 same.setdefault((r["table"], r["condition"], r["group"], r["windows"], r["measure"]), []).append(r["n"])
         self.assertTrue(all(len(set(n)) == 1 for n in same.values()))
-        self.assertEqual({len(n) for k, n in same.items() if k[0] == "forecast"}, {9})
-        self.assertEqual({len(n) for k, n in same.items() if k[0] == "robustness"}, {5})
+        self.assertEqual({len(n) for k, n in same.items() if k[0] == "forecast"}, {len(ablation.CONFIGURATIONS)})
+        self.assertEqual({len(n) for k, n in same.items() if k[0] == "robustness"}, {len(ablation.ROBUST)})
         self.assertEqual({r["configuration"] for r in scenes}, set(ablation.CONFIGURATIONS))
         self.assertGreater(result["scenes"]["conflict"], 0)
         self.assertNotIn("Dao động giữa", text)  # one pass only

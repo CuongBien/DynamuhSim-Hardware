@@ -27,7 +27,7 @@ vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụ
 Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
 
 [V4 tránh người theo xác suất](docs/SOCIAL_V4.md) dùng cả 5 kênh của mạng. Thêm
-`social_profile:=full52` để chạy lại [V3](docs/SOCIAL_V3.md) khi đối chứng. `cv8`, `tutr` và `imm` cũng dùng bộ né V3.
+`social_profile:=full52` để chạy lại [V3](docs/SOCIAL_V3.md) khi đối chứng. `cv8`, `tutr`, `imm`, `full52_robust` và `tutr_robust` cũng dùng bộ né V3.
 V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 

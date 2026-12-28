@@ -596,15 +596,17 @@ def main():
             return
         # Also exercise the native ROS message bindings in the deployed interpreter.
         sample = np.arange(32).reshape(2, 8, 2) * 0.04
-        if predict.profile.name == "tutr":
-            # Two people passing at 1 m/s. Their best mode leads by 0.31, so FP16 rounding cannot swap it.
+        if predict.profile.model == "tutr":
+            # Two people passing at 1 m/s. Their best mode leads by 0.31 (0.26 for tutr_robust), so FP16 rounding cannot swap it.
             walk = np.arange(8) * 0.1
             sample = np.stack([np.c_[walk, 0 * walk], np.c_[2 - walk, 1 + 0 * walk]])
         reference = {"full52": [[1.5888495, 1.4093304], [2.2176466, 2.0816998]],
                      "eth": [[1.6611633, 1.0943942], [2.7521498, 1.7971512]],
                      "cv8": [[1.52, 1.56], [2.16, 2.2]],
                      "imm": [[1.52, 1.56], [2.16, 2.2]],  # the walk itself: the filter still settles after 0.7 s
-                     "tutr": [[1.8549707, 0.0108221], [0.1450289, 0.9891781]]}[predict.profile.name]
+                     "tutr": [[1.8549707, 0.0108221], [0.1450289, 0.9891781]],
+                     "full52_robust": [[1.5134256, 1.4423106], [2.1327057, 2.0726342]],
+                     "tutr_robust": [[1.8305247, 0.0087703], [0.1694748, 0.99123]]}[predict.profile.name]
         np.testing.assert_allclose(predict(sample)[:, -1], reference, atol=predict.tolerance)
         for n in (1, 4, 8, 12):
             h = {str(i): sample[i % 2] for i in range(n)}

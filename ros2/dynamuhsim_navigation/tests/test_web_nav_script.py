@@ -60,10 +60,11 @@ def test_defaults_enable_fused_v3_and_can_be_overridden(home):
         assert old["social_profile"] == profile and social(old) == ("mppi", "fused", "predictive")
     assert social(run(home, "social_profile:=eth")[1]) == ("mppi", "fused", "grid")
     eth = home / "dynamuhsim_ros2_ws/install/mecanum_social_grid/share/mecanum_social_grid/model/stgcnn_eth.onnx"
-    result, _ = run(home, "social_profile:=tutr")
-    assert result.returncode == 1 and "tutr.onnx is missing" in result.stderr
-    eth.with_name("tutr.onnx").write_text("weights")
-    assert social(run(home, "social_profile:=tutr")[1]) == ("mppi", "fused", "predictive")
+    for profile, weights in (("tutr", "tutr.onnx"), ("full52_robust", "stgcnn_robust.onnx"), ("tutr_robust", "tutr_robust.onnx")):
+        result, _ = run(home, f"social_profile:={profile}")
+        assert result.returncode == 1 and f"{weights} is missing" in result.stderr
+        eth.with_name(weights).write_text("weights")
+        assert social(run(home, f"social_profile:={profile}")[1]) == ("mppi", "fused", "predictive")
     result, _ = run(home, "social_profile:=imm")
     assert result.returncode == 1 and "imm.yaml is missing" in result.stderr
     config = eth.parents[1] / "config/imm.yaml"

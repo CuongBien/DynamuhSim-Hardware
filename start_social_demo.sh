@@ -17,9 +17,10 @@ Options:
   keepout_mask:=                               Bỏ keepout, kể cả khi có file tự chọn
   social_mode:=shadow|mppi|off                  Mặc định shadow; --navigate mặc định mppi
   social_planning:=grid|predictive             Mặc định predictive khi dùng mppi, trừ eth. dual dùng bộ né V4,
-                                              full52, cv8, tutr và imm dùng bộ né V3
+                                              các profile còn lại dùng bộ né V3
   social_profile:=dual|full52|eth|cv8|tutr|imm  Full52 + ETH +4,8 s (mặc định), Full52 +1,2 s, ETH +4,8 s,
                                               CV8 vận tốc đều, TUTR hoặc IMM +1,2 s
+  social_profile:=full52_robust|tutr_robust     Full52 hoặc TUTR train thêm với nhiễu của robot, +1,2 s
   social_source:=yolo_rgbd|depth               YOLO + depth căn chỉnh (mặc định) hoặc hình học cũ
   social_start_yolo:=false                     Dùng node YOLO ngoài đang phát /perception/human_detections
   yolo_engine_path:=/path/model.engine          Đổi engine YOLO26n TensorRT
@@ -93,9 +94,9 @@ done
 [[ -z "$social_planning" || "$social_planning" == grid || "$social_planning" == predictive ]] || fail "social_planning phải là grid hoặc predictive."
 case "$social_profile" in
   dual) history=0,7; horizon=4,8 ;;
-  full52|cv8|tutr|imm) history=0,7; horizon=1,2 ;;  # 12 điểm cách nhau 100 ms, dùng bộ né V3
+  full52|cv8|tutr|imm|full52_robust|tutr_robust) history=0,7; horizon=1,2 ;;  # 12 điểm cách nhau 100 ms, dùng bộ né V3
   eth) history=2,8; horizon=4,8 ;;
-  *) fail "social_profile phải là dual, full52, eth, cv8, tutr hoặc imm." ;;
+  *) fail "social_profile phải là dual, full52, eth, cv8, tutr, imm, full52_robust hoặc tutr_robust." ;;
 esac
 command=(ros2 launch)
 if [[ "$synthetic" == true ]]; then
@@ -118,7 +119,7 @@ else
     if [[ "$social_mode" == mppi && "$social_profile" != eth ]]; then social_planning=predictive; else social_planning=grid; fi
   fi
   if [[ "$social_planning" == predictive ]]; then
-    [[ "$social_mode" == mppi && "$social_profile" != eth ]] || fail "predictive cần social_mode:=mppi và social_profile:=dual, full52, cv8, tutr hoặc imm."
+    [[ "$social_mode" == mppi && "$social_profile" != eth ]] || fail "predictive cần social_mode:=mppi và mọi social_profile trừ eth."
   fi
   [[ -f "$map_yaml" ]] || fail "Không tìm thấy map: $map_yaml. Dùng map:=/đường/dẫn/map.yaml."
   if [[ "$keepout_explicit" == false && -f "${map_yaml%.yaml}_keepout.yaml" ]]; then
@@ -201,6 +202,8 @@ if [[ "$synthetic" == true || "$social_mode" != off ]]; then
   [[ "$social_planning" != predictive || -f "$social_share/msg/SocialDecision.msg" ]] || fail "Workspace $robot_ws chưa có V3. Chạy lại bash setup_social.sh."
   [[ ! "$social_profile" =~ ^(dual|eth)$ || -s "$social_share/model/stgcnn_eth.onnx" ]] || fail "Workspace $robot_ws chưa có ETH. Chạy lại bash setup_social.sh."
   [[ "$social_profile" != tutr || -s "$social_share/model/tutr.onnx" ]] || fail "Workspace $robot_ws chưa có TUTR. Chạy lại bash setup_social.sh."
+  [[ "$social_profile" != full52_robust || -s "$social_share/model/stgcnn_robust.onnx" ]] || fail "Workspace $robot_ws chưa có full52_robust. Chạy lại bash setup_social.sh."
+  [[ "$social_profile" != tutr_robust || -s "$social_share/model/tutr_robust.onnx" ]] || fail "Workspace $robot_ws chưa có tutr_robust. Chạy lại bash setup_social.sh."
   [[ "$social_profile" != imm || -s "$social_share/config/imm.yaml" ]] || fail "Workspace $robot_ws chưa có IMM. Chạy lại bash setup_social.sh."
 fi
 native_args=(--workspace "$robot_ws" --backend "$social_backend")

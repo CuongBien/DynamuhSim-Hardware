@@ -1,6 +1,6 @@
 # V3 · Dự báo người và nhường đường sớm trong MPPI
 
-V3 dùng `social_mode:=mppi social_planning:=predictive` với `social_profile:=full52`, `cv8`, `tutr` hoặc `imm`.
+V3 dùng `social_mode:=mppi social_planning:=predictive` với `social_profile:=full52`, `cv8`, `tutr`, `imm`, `full52_robust` hoặc `tutr_robust`.
 Mặc định hiện nay là [V4](SOCIAL_V4.md), V3 giữ lại để đối chứng. Cả hai dùng `social_weight:=8.0`. Thêm
 `social_planning:=grid` để dùng cách chấm cũ. ETH chỉ dùng được với `grid`. Launch từ chối kết hợp V3 với ETH, shadow hoặc off. Demo tổng hợp
 `--synthetic` chỉ chạy dự báo, nên không dùng để kiểm tra quyết định của MPPI.

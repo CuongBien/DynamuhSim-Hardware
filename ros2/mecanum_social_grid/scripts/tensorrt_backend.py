@@ -34,7 +34,8 @@ SPECS = {
                  {"paths": lambda n: (n, 50, 12, 2), "logits": lambda n: (n, 50)}, "fp16"),
 }
 ENGINE_OVERRIDES = {"full52": "DYNAMUHSIM_SOCIAL_ENGINE", "eth": "DYNAMUHSIM_SOCIAL_ETH_ENGINE",
-                    "tutr": "DYNAMUHSIM_SOCIAL_TUTR_ENGINE"}
+                    "tutr": "DYNAMUHSIM_SOCIAL_TUTR_ENGINE", "full52_robust": "DYNAMUHSIM_SOCIAL_ROBUST_ENGINE",
+                    "tutr_robust": "DYNAMUHSIM_SOCIAL_TUTR_ROBUST_ENGINE"}
 
 
 class CudaRuntime:

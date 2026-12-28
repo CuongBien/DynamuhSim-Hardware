@@ -215,7 +215,9 @@ class EngineCallTests(unittest.TestCase):
         for name, variable, inputs, outputs, limit in (
                 ("full52", "DYNAMUHSIM_SOCIAL_ENGINE", ["v", "a"], ["params"], 1e-5),
                 ("eth", "DYNAMUHSIM_SOCIAL_ETH_ENGINE", ["v", "a"], ["params"], 1e-5),
-                ("tutr", "DYNAMUHSIM_SOCIAL_TUTR_ENGINE", ["ped", "neighbours", "mask"], ["paths", "logits"], HALF_TOLERANCE[0])):
+                ("tutr", "DYNAMUHSIM_SOCIAL_TUTR_ENGINE", ["ped", "neighbours", "mask"], ["paths", "logits"], HALF_TOLERANCE[0]),
+                ("full52_robust", "DYNAMUHSIM_SOCIAL_ROBUST_ENGINE", ["v", "a"], ["params"], 1e-5),
+                ("tutr_robust", "DYNAMUHSIM_SOCIAL_TUTR_ROBUST_ENGINE", ["ped", "neighbours", "mask"], ["paths", "logits"], HALF_TOLERANCE[0])):
             path = PKG / "model" / PROFILES[name].filename
             load, gpu = MODELS[PROFILES[name].model], FakeGpu(inputs, outputs)
             with tempfile.TemporaryDirectory() as tmp:
@@ -228,7 +230,7 @@ class EngineCallTests(unittest.TestCase):
             self.assertEqual((gpu.contexts, len(gpu.graphs)), (12, 12))
             for n in (1, 12, 4, 2, 12):
                 history = (rng.normal(0, .035, (n, 8, 2)).cumsum(1) + rng.uniform(-2, 2, (n, 1, 2))).astype(np.float32)
-                if name == "tutr":
+                if PROFILES[name].model == "tutr":
                     for a, b, bound in zip(fast.candidates(history), reference.candidates(history), HALF_TOLERANCE):
                         np.testing.assert_allclose(a, b, rtol=0, atol=bound)
                 else:

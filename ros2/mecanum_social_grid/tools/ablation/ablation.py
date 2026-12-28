@@ -41,6 +41,8 @@ CONFIGURATIONS = {
     "M0": ("E3 với CV8", {"social_profile": "cv8", "social_fused_ids": True, "social_warm_start": True}, True),
     "M1": ("E3 với TUTR", {"social_profile": "tutr", "social_fused_ids": True, "social_warm_start": True}, True),
     "M2": ("E3 với IMM", {"social_profile": "imm", "social_fused_ids": True, "social_warm_start": True}, True),
+    "M3": ("E3 với Full52 train lại", {"social_profile": "full52_robust", "social_fused_ids": True, "social_warm_start": True}, True),
+    "M4": ("E3 với TUTR train lại", {"social_profile": "tutr_robust", "social_fused_ids": True, "social_warm_start": True}, True),
     # Full52 + ETH with the V4 planner, which does not read the switch of E3.
     "V4": ("Profile dual, node gốc 9a2e09c", {"social_profile": "dual"}, True),
     "V4+": ("V4 + ID, thời điểm đo thật và người mới", {"social_profile": "dual", "social_fused_ids": True, "social_warm_start": True}, True),
@@ -49,9 +51,10 @@ CONFIGURATIONS = {
 ORIGINALS = {"E0": workspace.ORIGINAL, "V4": workspace.ORIGINAL_V4}
 # The critic alone differs between E2 and E3, so the node is run once for both.
 NODE = {name: "E2" if name == "E3" else name for name in CONFIGURATIONS}
-ROBUST = ("E3", "M1", "M2", "V4", "V4+")
+ROBUST = ("E3", "M1", "M2", "M3", "M4", "V4", "V4+")
 NOISE_CM, LOSS_PERCENT = (0, 5, 10), (0, 10, 30)
 WEIGHTS = {"full52": ["model/stgcnn.onnx"], "tutr": ["model/tutr.onnx"], "imm": ["config/imm.yaml"], "cv8": [],
+           "full52_robust": ["model/stgcnn_robust.onnx"], "tutr_robust": ["model/tutr_robust.onnx"],
            "dual": ["model/stgcnn.onnx", "model/stgcnn_eth.onnx"]}
 
 

@@ -14,9 +14,10 @@ import metrics as m
 GROUPS = {"all": "Tất cả", "straight": "Đi thẳng", "turn": "Rẽ ≥ 45°", "stop": "Dừng", "new": "Người mới"}
 HORIZONS = {"0.4": 3, "0.8": 7, "1.2": 11}
 STEPS = (("E1", "E0"), ("E2", "E1"), ("E3", "E2"), ("M0", "E3"), ("M1", "E3"), ("M2", "E3"),
+         ("M3", "E3"), ("M4", "M1"), ("M3", "M4"),
          ("V4+", "V4"), ("V4+", "E3"))
 REPEATS = 2000
-HISTORY = ("E3", "M1")  # Full52 and TUTR, also with the history of the reference
+HISTORY = ("E3", "M1", "M3", "M4")  # The networks for 1.2 s, also with the history of the reference
 SPLITS = {"val": "validation", "train+val": "train + validation", "test": "TEST"}
 
 
