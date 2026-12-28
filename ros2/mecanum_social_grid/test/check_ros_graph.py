@@ -8,6 +8,7 @@ Nav2, and fails if anything in the domain ever offers a velocity topic.
 """
 
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,7 @@ WARMUP_S = 5.0
 HOTTEST_C = 95.0  # Orin Nano starts to throttle at 99 C
 GROWTH_MIB = 10.0  # allowed between the end of the first fifth and the end of a long run
 LONG_S = 300
+PR_SET_THP_DISABLE = 41
 
 
 def people(t):
@@ -185,6 +187,10 @@ def check(profile, seconds):
         if used or velocity_publishers(node):
             raise SystemExit(f"ROS_DOMAIN_ID={os.environ['ROS_DOMAIN_ID']} is in use: {used + velocity_publishers(node)}")
         sensors = FakeSensors(node)
+        # The kernel merges half-empty 4 KiB pages into 2 MiB ones at a moment of its own choice. That raised the resident
+        # size by 24 to 31 MiB with nothing allocated. The nodes inherit this, so growth means memory they asked for.
+        if seconds >= LONG_S and ctypes.CDLL(None).prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0):
+            raise SystemExit("Huge pages cannot be switched off for this test, memory growth would mean nothing")
         process = subprocess.Popen(["ros2", "launch", "mecanum_social_grid", "social_depth.launch.py", "social_source:=fused",
                                     "social_start_yolo:=false", "social_mode:=mppi", "social_planning:=predictive",
                                     f"social_profile:={profile}", "social_backend:=tensorrt", "rviz:=false"],
