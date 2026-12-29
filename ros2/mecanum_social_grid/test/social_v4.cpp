@@ -115,6 +115,22 @@ int main()
   Config bad_horizon = two;
   bad_horizon.near = .2;
   CHECK(!bad_horizon.valid());
+  // Higher thresholds: a chance of about 0.3 is left alone, a clear conflict is not. The proximity weight scales
+  // only the closeness to people.
+  Config late = two;
+  late.enter = late.far_enter = .4;
+  late.accept = .25;
+  CHECK(late.valid());
+  const auto maybe = scene(1.6, .75, 0., 0., .05);
+  const double chance = worst(social_grid::v3::trial(path, .4, cfg.cruise, 0., cfg, 0.).xy, read(maybe, .1), cfg).probability;
+  CHECK(chance > .2 && chance < .4);
+  Memory low, high, clear_case;
+  CHECK(ahead(maybe, low, 1., cfg).ref.active && !ahead(maybe, high, 1., late).ref.active);
+  CHECK(ahead(soon, clear_case, 1., late).ref.active);
+  auto twice = [&](double weight) {return penalty(chosen, z, 1.75, [](double t) {return Point{.4*t, 0.};}, weight);};
+  CHECK(twice(2.) == straight && twice(12.) > straight && std::abs((twice(12.)-twice(2.)) - 5.*(twice(2.)-twice(0.))) < 1.e-9);
+  late.accept = .5;
+  CHECK(!late.valid());  // a manoeuvre must be better than what started it
   std::cout << "penalty straight " << straight << " aside " << aside << "\n";
   CHECK(aside + .3 < straight);
   return 0;

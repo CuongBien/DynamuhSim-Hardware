@@ -17,9 +17,7 @@ using v3::Reference;
 using v3::dt;
 using v3::steps;
 
-constexpr double enter = 0.20;   // start reacting at this chance of entering the personal zone
-constexpr double leave = 0.12;   // and stop reacting to the same person below this one
-constexpr double accept = 0.15;  // a manoeuvre is good enough below this chance
+constexpr double leave = 0.6;    // stop reacting to the same person below this part of Config::enter
 constexpr double unsure = 0.05;  // |P(left)-0.5| below this: keep right, like people in a corridor
 constexpr double change = 0.85;  // evidence needed to give up a side already taken
 constexpr double persist = 0.15;  // for this long, s: one noisy observation must not turn the robot
@@ -98,7 +96,7 @@ struct Conflict
   int closest = 0;
 };
 
-inline Conflict conflict(const Curve & robot, const Person & p, double radius, int until = steps)
+inline Conflict conflict(const Curve & robot, const Person & p, double radius, int until = steps, double start = 0.20)
 {
   Conflict c;
   c.id = p.id;
@@ -115,7 +113,7 @@ inline Conflict conflict(const Curve & robot, const Person & p, double radius, i
     if (i == 0) {first = chance;}
     if (i == 2) {second = chance;}
     if (chance > c.probability) {c.probability = chance;}
-    if (c.ttc < 0. && chance >= enter) {c.ttc = i*dt;}
+    if (c.ttc < 0. && chance >= start) {c.ttc = i*dt;}
   }
   // Already close and moving apart: nothing left to decide, the grid keeps the distance.
   if (c.closest == 0 && c.probability <= first + 1.e-6 && second < first) {c.probability = 0.;}
@@ -133,7 +131,7 @@ inline Conflict worst(
 {
   Conflict result;
   for (const auto & p : people) {
-    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze), until);
+    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze), until, cfg.enter);
     if (!result.id || c.probability > result.probability) {result = c;}
   }
   return result;
@@ -174,16 +172,16 @@ Plan plan(
   auto c = worst(keep.xy, people, cfg);
   // The near forecast decides what to do now. Whoever is close comes before a likelier conflict later on.
   const auto soon = worst(keep.xy, people, cfg, false, cfg.near_steps());
-  result.immediate = soon.probability >= (known(soon.id) ? leave : enter);
+  result.immediate = soon.probability >= (known(soon.id) ? leave*cfg.enter : cfg.enter);
   if (result.immediate && soon.id != c.id) {
     c = conflict(keep.xy, *std::find_if(people.begin(), people.end(),
-        [&](const auto & p) {return p.id == soon.id;}), cfg.radius);
+        [&](const auto & p) {return p.id == soon.id;}), cfg.radius, steps, cfg.enter);
   }
   const bool recent = known(c.id);
   result.nominal = c;
   // The far forecast is less certain, so it must be clearer and last before it changes the plan.
   if (!result.immediate) {
-    if (c.probability < cfg.far_enter - (recent ? enter-leave : 0.)) {
+    if (c.probability < cfg.far_enter - (recent ? (1.-leave)*cfg.enter : 0.)) {
       if (!recent) {memory = {};}
       return result;
     }
@@ -240,7 +238,7 @@ Plan plan(
       for (int n = 19; n > 0 && !found; --n) {
         if (cfg.cruise*n/20. < lowest) {break;}
         auto candidate = v3::trial(path, speed, cfg.cruise*n/20., 0., cfg, start);
-        if (worst(candidate.xy, people, cfg).probability < accept) {
+        if (worst(candidate.xy, people, cfg).probability < cfg.accept) {
           choice = candidate;
           found = true;
         }
@@ -263,7 +261,7 @@ Plan plan(
           if (squeeze && !person.standing) {continue;}
           const double chance = std::max(worst(candidate.xy, people, cfg, squeeze).probability,
               person.standing ? conflict(line.xy, person, radius_for(person, cfg, squeeze)).probability : 0.);
-          const double score = chance < accept ? 0. : chance + (squeeze ? 0.2 : 0.);
+          const double score = chance < cfg.accept ? 0. : chance + (squeeze ? 0.2 : 0.);
           if (score < best.first - 1.e-3) {
             candidate.passing = true;
             candidate.squeeze = squeeze;
@@ -294,7 +292,7 @@ Plan plan(
   if (!found) {slow_down(0.);}
 
   const bool moved = choice.offset != 0.;
-  memory = {c.id, c.probability >= enter ? stamp : memory.last_conflict, moved ? stamp : memory.last_side,
+  memory = {c.id, c.probability >= cfg.enter ? stamp : memory.last_conflict, moved ? stamp : memory.last_side,
     moved ? (choice.offset > 0. ? 1. : -1.) : memory.side, choice.offset,
     moved && choice.offset*memory.side < 0. ? -1. : memory.doubt, 0, -1.};
   choice.active = true;
@@ -330,7 +328,8 @@ inline std::vector<Zone> zones(
 
 template<class Sample>
 double penalty(
-  const Reference & ref, const std::vector<Zone> & people, double duration, Sample sample)
+  const Reference & ref, const std::vector<Zone> & people, double duration, Sample sample,
+  double proximity = 2.)
 {
   if (!ref.active || !(duration > 0.)) {return 0.;}
   double excess = 0., lateral = 0., peak = 0.;
@@ -353,6 +352,6 @@ double penalty(
       peak = std::max(peak, s[3]*std::exp(-0.5*(s[0]*d.x*d.x + 2.*s[1]*d.x*d.y + s[2]*d.y*d.y)));
     }
   }
-  return (6.*excess + 8.*lateral)/std::max(1, count) + 2.*peak;
+  return (6.*excess + 8.*lateral)/std::max(1, count) + proximity*peak;
 }
 }  // namespace social_grid::v4

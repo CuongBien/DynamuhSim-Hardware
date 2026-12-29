@@ -22,7 +22,7 @@ class SocialGridCritic : public CriticFunction
   rclcpp::Subscription<Grid>::SharedPtr sub_;
   rclcpp::Publisher<Decision>::SharedPtr pub_;
   rclcpp::Clock::SharedPtr clock_;
-  double weight_, max_age_;
+  double weight_, max_age_, proximity_ = 2.;
   bool reported_ = false, predictive_ = false;
   v3::Config cfg_;
   v3::Memory memory_;
@@ -129,12 +129,15 @@ public:
       param(cfg_.veto, "model_veto", true, ParameterType::Static);
       param(cfg_.near, "near_horizon", 3.5, ParameterType::Static);
       param(cfg_.far_enter, "far_enter", 0.20, ParameterType::Static);
+      param(cfg_.enter, "enter_probability", 0.20, ParameterType::Static);
+      param(cfg_.accept, "accept_probability", 0.15, ParameterType::Static);
+      param(proximity_, "proximity_weight", 2.0, ParameterType::Static);
       param(cfg_.far_confirm, "far_confirm", 0.0, ParameterType::Static);
       param(cfg_.far_speed, "far_speed", 0.0, ParameterType::Static);
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
       RCLCPP_INFO(logger_, "Predictive social critic (V3 geometry, V4 probabilities), 3.5 s, separation %.2f m", cfg_.radius);
     }
-    if (!(weight_ >= 0 && std::isfinite(weight_) && max_age_ > 0 && max_age_ < 1.2 &&
+    if (!(weight_ >= 0 && std::isfinite(weight_) && proximity_ >= 0 && std::isfinite(proximity_) && max_age_ > 0 && max_age_ < 1.2 &&
       cfg_.valid())) {
       throw std::invalid_argument("Invalid SocialGridCritic parameters");
     }
@@ -207,7 +210,7 @@ public:
         // penalty() still scores every person, at full separation unless they stand still.
         const double duration = steps*data.model_dt;
         cost = (ref.squeeze ? 0.f : cost + peak) + (probabilistic ?
-          v4::penalty(ref, zones, duration, sample) : v3::penalty(ref, people, cfg_, duration, sample));
+          v4::penalty(ref, zones, duration, sample, proximity_) : v3::penalty(ref, people, cfg_, duration, sample));
       }
       data.costs(b) += static_cast<float>(weight_) * cost;
       low = std::min(cost, low);

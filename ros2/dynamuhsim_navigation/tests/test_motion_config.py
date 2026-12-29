@@ -97,3 +97,15 @@ def test_file_based_profiles_keep_their_critics_and_add_the_forecast_cost():
     assert extra["FollowPath.critics"] == [*base, "SocialGridCritic"]
     assert extra["FollowPath.SocialGridCritic.cost_weight"] == 8.0
     assert extra["FollowPath.SocialGridCritic.lateral_speed"] == 0.0
+
+
+def test_near_far_brings_its_own_planner_settings_and_dual_keeps_the_defaults():
+    from dynamuhsim_control.social import NEAR_FAR
+
+    profiles = [ROOT / "config/nav2_mecanum.yaml", ROOT / "config/rviz_navigation.yaml"]
+    drive = {"FollowPath.vy_max": 0.0, "FollowPath.motion_model": "DiffDrive"}
+    critic = "FollowPath.SocialGridCritic."
+    extra = social_overrides(profiles, drive, 8, "predictive", horizons=NEAR_FAR)
+    assert {k: extra[critic + k] for k in NEAR_FAR} == NEAR_FAR
+    assert NEAR_FAR["accept_probability"] < NEAR_FAR["enter_probability"] <= NEAR_FAR["far_enter"] < 1
+    assert not any(critic + k in social_overrides(profiles, drive, 8, "predictive") for k in NEAR_FAR)
