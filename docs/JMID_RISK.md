@@ -89,7 +89,7 @@ Trong ngoặc là khoảng tin cậy 95 % của mức chênh so với `near_far`
 | `jmid_risk` | 25,5 % (−4 đến +9) | 5,5 % | 50,0 % (+14 đến +37) | 17,6 % (+4 đến +7) |
 
 - Vòng dò đầu, trên nửa số cảnh train, cho thấy bản xét rủi ro ít lọt dưới 10 cm hơn. Trên đủ 242 cảnh thì lợi thế đó biến mất.
-- Phần lớn va chạm ở đây là người đi nhanh hơn robot đâm vào, robot đứng yên cũng không tránh được, nên đổi cách chấm rủi ro ít tác dụng.
+- Khi xem từng va chạm của `jmid`, khoảng 90 % là người sẽ đâm vào cả khi robot đứng yên. Đổi cách chấm rủi ro khó giảm thêm phần này.
 
 ### Mắc kẹt và đám đông, cảnh có tường, người biết phản ứng
 
