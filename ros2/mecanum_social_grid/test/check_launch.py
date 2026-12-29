@@ -42,7 +42,7 @@ class LaunchTests(unittest.TestCase):
             explicit = self.drive_context(social_backend="cpu")
         self.assertEqual(default["social_backend"], "tensorrt")
         self.assertEqual(explicit["social_backend"], "cpu")
-        self.assertEqual(default["social_profile"], "dual")
+        self.assertEqual(default["social_profile"], "gst")
         self.assertEqual(self.drive_context(social_profile="eth")["social_profile"], "eth")
         for mode in ("shadow", "mppi"):
             for profile in ("eth", "full52"):
@@ -63,7 +63,7 @@ class LaunchTests(unittest.TestCase):
                          ["mppi", "predictive", "fused", "8.0"])
         for options in ({"social_mode": "off"}, {"social_mode": "shadow"}, {"social_profile": "eth"}):
             self.assertEqual(self.drive_context(**options)["social_planning"], "grid")
-        for mode, profile in (("off", "dual"), ("shadow", "dual"), ("shadow", "full52"), ("mppi", "eth")):
+        for mode, profile in (("off", "gst"), ("shadow", "gst"), ("shadow", "dual"), ("shadow", "full52"), ("mppi", "eth")):
             with self.assertRaisesRegex(ValueError, "predictive requires"):
                 runtime(social_mode=mode, social_profile=profile, social_planning="predictive")
         for strafe in ("true", "false"):
@@ -78,6 +78,17 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(extra["lateral_speed"], 0.25 if strafe == "true" else 0.0)
             self.assertEqual(old, {k: extra[k] for k in old})
             self.assertEqual(v3, base)
+
+    def test_planner_settings_belong_to_the_profile(self):
+        from dynamuhsim_control.social import GST, NEAR_FAR
+
+        options = dict(social_mode="mppi", social_planning="predictive")
+        critic = lambda **more: runtime(**options, **more)[1]["controller_server"]["ros__parameters"]["FollowPath"]["SocialGridCritic"]
+        plain = critic(social_profile="dual")
+        self.assertFalse(set(plain) & (set(NEAR_FAR) | set(GST)))  # V4 keeps the defaults of the critic
+        self.assertEqual(critic(social_profile="near_far"), plain | NEAR_FAR)
+        self.assertEqual(critic(social_profile="gst"), plain | GST)
+        self.assertEqual(critic(), plain | GST)
 
     def test_forecast_ablation_switches_reach_the_node(self):
         from dynamuhsim_control.social_launch import forecaster_actions
@@ -108,7 +119,7 @@ class LaunchTests(unittest.TestCase):
         from stgcnn_core import PROFILES
 
         self.assertEqual(social_launch.PROFILES, {name: p.predictive for name, p in PROFILES.items()})
-        for profile in ("cv8", "tutr", "imm", "full52_robust", "tutr_robust"):
+        for profile in ("dual", "near_far", "cv8", "tutr", "imm", "full52_robust", "tutr_robust"):
             self.assertEqual(self.drive_context(social_profile=profile)["social_planning"], "predictive")
             runtime(social_mode="mppi", social_profile=profile, social_planning="predictive")
         self.assertEqual(self.drive_context(social_profile="eth")["social_planning"], "grid")

@@ -1,4 +1,4 @@
-"""Bảng ablation E0-E3, M0-M2, V4 và V4+ từ bag đã ghi, bằng một lệnh. Hướng dẫn: docs/DANH_GIA_ABLATION.md
+"""Bảng ablation E0-E3, M0-M4, V4, V4+, NF và GST từ bag đã ghi, bằng một lệnh. Hướng dẫn: docs/DANH_GIA_ABLATION.md
 
 ablation.py --manifest ~/dynamuhsim_data/manifests/v1.json            tập validation, dùng khi phát triển
 ablation.py --manifest ... --train --passes 3                         train + validation, phát lại 3 lần bằng --clock
@@ -46,16 +46,19 @@ CONFIGURATIONS = {
     # Full52 + ETH with the V4 planner, which does not read the switch of E3.
     "V4": ("Profile dual, node gốc 9a2e09c", {"social_profile": "dual"}, True),
     "V4+": ("V4 + ID, thời điểm đo thật và người mới", {"social_profile": "dual", "social_fused_ids": True, "social_warm_start": True}, True),
+    "NF": ("V4+ với mạng xa train trên THÖR-MAGNI, ngưỡng gần và xa", {"social_profile": "near_far", "social_fused_ids": True, "social_warm_start": True}, True),
+    "GST": ("V4+ với GST, dự báo từ 0,4 s sau khi thấy người", {"social_profile": "gst", "social_fused_ids": True, "social_warm_start": True}, True),
 }
 # These run the node of that commit. All others run the checked out one.
 ORIGINALS = {"E0": workspace.ORIGINAL, "V4": workspace.ORIGINAL_V4}
 # The critic alone differs between E2 and E3, so the node is run once for both.
 NODE = {name: "E2" if name == "E3" else name for name in CONFIGURATIONS}
-ROBUST = ("E3", "M1", "M2", "M3", "M4", "V4", "V4+")
+ROBUST = ("E3", "M1", "M2", "M3", "M4", "V4", "V4+", "NF", "GST")
 NOISE_CM, LOSS_PERCENT = (0, 5, 10), (0, 10, 30)
 WEIGHTS = {"full52": ["model/stgcnn.onnx"], "tutr": ["model/tutr.onnx"], "imm": ["config/imm.yaml"], "cv8": [],
            "full52_robust": ["model/stgcnn_robust.onnx"], "tutr_robust": ["model/tutr_robust.onnx"],
-           "dual": ["model/stgcnn.onnx", "model/stgcnn_eth.onnx"]}
+           "dual": ["model/stgcnn.onnx", "model/stgcnn_eth.onnx"],
+           "near_far": ["model/stgcnn.onnx", "model/stgcnn_far.onnx"], "gst": ["model/stgcnn.onnx", "model/gst.onnx"]}
 
 
 def arguments(argv=None):
@@ -78,6 +81,7 @@ def arguments(argv=None):
     parser.add_argument("--scene-every", type=float, default=2.0, help="khoảng cách giữa hai cảnh vòng kín, giây")
     parser.add_argument("--scene-seeds", type=int, default=1, help="số seed MPPI mỗi cảnh")
     parser.add_argument("--grid-delay-ms", type=float, default=20, help="trễ từ lúc phát đến lúc MPPI nhận lưới")
+    parser.add_argument("--only", help="chỉ chấm các cấu hình này, ví dụ M0,V4+,GST. Mặc định là tất cả")
     parser.add_argument("--workers", type=int, default=max(1, min(8, (os.cpu_count() or 2) - 2)))
     parser.add_argument("--domain", type=int, default=60, help="ROS_DOMAIN_ID đầu tiên, dùng thêm WORKERS số tiếp theo")
     args = parser.parse_args(argv)
@@ -85,6 +89,10 @@ def arguments(argv=None):
         parser.error("số lượt, workers, scene-seeds và scene-every phải dương")
     if args.work and args.synthetic is not None:
         parser.error("--work chỉ dùng với --manifest")
+    if args.only:
+        args.only = args.only.split(",")
+        if unknown := set(args.only) - set(CONFIGURATIONS):
+            parser.error(f"không có cấu hình {', '.join(sorted(unknown))}")
     if args.passes < 0 or args.live_workers < 1:
         parser.error("passes không được âm, live-workers phải dương")
     if not 0 < args.domain <= 101 - max(args.workers, args.live_workers):
@@ -191,6 +199,11 @@ def make_synthetic(args, folder, setup, fusion):
 
 def evaluate(args, folder):
     started = time.monotonic()
+    chosen_names = args.only or list(CONFIGURATIONS)
+    configurations = {n: c for n, c in CONFIGURATIONS.items() if n in chosen_names}
+    robust, nodes = tuple(n for n in ROBUST if n in configurations), dict.fromkeys(NODE[n] for n in configurations)
+    report.STEPS = [pair for pair in report.STEPS if set(pair) <= set(configurations)]
+    report.HISTORY = tuple(n for n in report.HISTORY if n in configurations)
 
     def tell(text):
         print(f"[{time.monotonic() - started:5.0f} s] {text}", flush=True)
@@ -237,11 +250,11 @@ def evaluate(args, folder):
 
     tasks, parts, disturbed = [], {}, [report.condition(*c) for c in grid]
     slices = {"recorded": max(1, min(args.workers, (len(passes) + 5) // 6)), "disturbed": args.workers}
-    for name in dict.fromkeys(NODE.values()):
+    for name in nodes:
         common = {"step": "forecast", "scripts": str(scripts.get(name, workspace.PKG / "scripts")), "parameters": CONFIGURATIONS[name][1]}
         both = ["recorded", "reference"] if name in {NODE[h] for h in report.HISTORY} else ["recorded"]
         for kind, conditions, source in (("recorded", both, passes), ("disturbed", disturbed, ready)):
-            if kind == "disturbed" and name not in {NODE[r] for r in ROBUST}:
+            if kind == "disturbed" and name not in {NODE[r] for r in robust}:
                 continue
             for i, part in enumerate(split_up(source, slices[kind])):
                 out = str(folder / f"{name}-{kind}-{i}.pkl")
@@ -253,11 +266,11 @@ def evaluate(args, folder):
     for i, part in enumerate(split_up(passes, args.workers)):
         loops.append({"step": "closed_loop", "program": str(probe), "runs": part, "every_s": args.scene_every,
                       "seeds": args.scene_seeds, "drive": args.drive, "delay_ns": round(args.grid_delay_ms * 1e6),
-                      "configurations": [[n, veto, parts[NODE[n], "recorded"]] for n, (_, _, veto) in CONFIGURATIONS.items()],
+                      "configurations": [[n, veto, params["social_profile"], parts[NODE[n], "recorded"]] for n, (_, params, veto) in configurations.items()],
                       "out": str(folder / f"loop-{i}.pkl")})
     stage("closed_loop", "Vòng kín với MPPI thật", lambda: pool(loops))
 
-    timing = {name: folder / f"timing-{name}.pkl" for name in dict.fromkeys(NODE.values())}
+    timing = {name: folder / f"timing-{name}.pkl" for name in nodes}
     stage("timing", "Đo thời gian và bộ nhớ, từng cấu hình một", lambda: pool([
         {"step": "forecast", "scripts": str(scripts.get(name, workspace.PKG / "scripts")), "parameters": CONFIGURATIONS[name][1],
          "runs": ready[:4], "conditions": ["recorded"], "out": str(out), "measure": True} for name, out in timing.items()], workers=1))
@@ -269,16 +282,16 @@ def evaluate(args, folder):
         "origin": next((o for r in ready if (o := report.load(Path(r) / "head.pkl")["origin"])), None), "split": split, "final": args.final, "earlier_test_runs": earlier,
         "manifest": {"name": path.stem, "path": None if args.synthetic else str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                      "incomplete": frozen["incomplete"]},
-        "runs": [row["run"] for row in chosen], "excluded": excluded, "code": code, "originals": ORIGINALS,
+        "runs": [row["run"] for row in chosen], "excluded": excluded, "code": code, "originals": {n: c for n, c in ORIGINALS.items() if n in configurations},
         "configurations": {name: {"description": text, "node_parameters": params, "model_veto": veto,
                                   "node_code": ORIGINALS.get(name, code["commit"]),
-                                  **weights()[params["social_profile"]]} for name, (text, params, veto) in CONFIGURATIONS.items()},
+                                  **weights()[params["social_profile"]]} for name, (text, params, veto) in configurations.items()},
         "imm_config": (workspace.PKG / "config/imm.yaml").read_text(), "settings": {
             k: getattr(args, k) for k in ("backend", "drive", "seed", "scene_every", "scene_seeds", "grid_delay_ms", "passes")},
         "machine": report.machine(), "made": time.strftime("%Y-%m-%d %H:%M:%S%z")}
-    report.write(output, facts, ready, passes, {n: parts[NODE[n], "recorded"] for n in CONFIGURATIONS},
-                 {n: parts[NODE[n], "disturbed"] for n in ROBUST}, {n: timing[NODE[n]] for n in CONFIGURATIONS},
-                 [task["out"] for task in loops], ROBUST, grid)
+    report.write(output, facts, ready, passes, {n: parts[NODE[n], "recorded"] for n in configurations},
+                 {n: parts[NODE[n], "disturbed"] for n in robust}, {n: timing[NODE[n]] for n in configurations},
+                 [task["out"] for task in loops], robust, grid)
     tell(f"Xong: {output / 'report.md'}")
     return output
 

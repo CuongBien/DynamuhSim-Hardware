@@ -17,7 +17,8 @@ def workspace(home, name, v3=True):
     if v3:
         (share / "msg/SocialDecision.msg").touch()
     (share / "model").mkdir()
-    (share / "model/stgcnn_eth.onnx").write_text("model")
+    for weights in ("stgcnn_eth.onnx", "gst.onnx"):
+        (share / "model" / weights).write_text("model")
     stub = install / "bin/ros2"
     stub.parent.mkdir()
     stub.write_text(f'#!/bin/bash\nif [[ "$1" == launch ]]; then printf "ARG %s\\n" "$@"; else echo "{share}"; fi\n')
@@ -54,8 +55,8 @@ def test_defaults_enable_fused_v3_and_can_be_overridden(home):
     assert social(run(home, "social_mode:=off")[1]) == ("off", "fused", "grid")
     assert social(run(home, "social_mode:=shadow", "social_source:=yolo_rgbd")[1]) == ("shadow", "yolo_rgbd", "grid")
     assert social(run(home, "social_planning:=grid")[1]) == ("mppi", "fused", "grid")
-    assert run(home)[1]["social_profile"] == "dual"
-    for profile in ("full52", "cv8"):
+    assert run(home)[1]["social_profile"] == "gst"
+    for profile in ("dual", "full52", "cv8"):
         old = run(home, f"social_profile:={profile}")[1]
         assert old["social_profile"] == profile and social(old) == ("mppi", "fused", "predictive")
     assert social(run(home, "social_profile:=eth")[1]) == ("mppi", "fused", "grid")
@@ -71,8 +72,14 @@ def test_defaults_enable_fused_v3_and_can_be_overridden(home):
     config.parent.mkdir()
     config.write_text("parameters")
     assert social(run(home, "social_profile:=imm")[1]) == ("mppi", "fused", "predictive")
+    gst = eth.with_name("gst.onnx")
+    gst.unlink()
+    for args, fails in (((), True), (("social_profile:=dual",), False)):
+        result, _ = run(home, *args)
+        assert (result.returncode == 1 and "gst.onnx is missing" in result.stderr) == fails
+    gst.write_text("model")
     eth.unlink()
-    for profile, fails in (("dual", True), ("eth", True), ("full52", False), ("tutr", False), ("imm", False)):
+    for profile, fails in (("gst", False), ("dual", True), ("eth", True), ("full52", False), ("tutr", False), ("imm", False)):
         result, _ = run(home, f"social_profile:={profile}")
         assert (result.returncode == 1 and "ETH is missing" in result.stderr) == fails
     assert not any(key.startswith("camera_") for key in run(home)[1])

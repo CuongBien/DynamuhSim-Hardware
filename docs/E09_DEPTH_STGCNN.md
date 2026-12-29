@@ -22,7 +22,7 @@ chỉ thấy chân. Chế độ này không chạy YOLO và có thể bắt cả
 Hai chế độ dùng chung tracker, model và critic. Không tự đổi nguồn khi lỗi.
 
 [V3 Full52](SOCIAL_V3.md) thêm `social_planning:=predictive` khi chạy MPPI.
-Đây là mặc định với `mppi` + `dual` ([V4](SOCIAL_V4.md)), `full52`, `cv8`, `tutr`, `imm`, `full52_robust` hoặc `tutr_robust`. `dual` dùng bộ né V4,
+Đây là mặc định với `mppi` + `gst` ([GST](SOCIAL_GST.md)), `dual` ([V4](SOCIAL_V4.md)), `full52`, `cv8`, `tutr`, `imm`, `full52_robust` hoặc `tutr_robust`. `gst` và `dual` dùng bộ né V4,
 các model còn lại dùng bộ né V3. Chế độ `grid` hỗ trợ mọi model.
 
 ## TUTR
@@ -94,6 +94,7 @@ Tham số chỉ đọc trong phiên, độc lập với `social_mode`, `social_b
 |---|---|---|---|---|
 | `full52` | `stgcnn.onnx`, đầu vào đềximét | 100 ms | 0,7 s | 1,2 s |
 | `eth` | [ONNX ETH](../ros2/mecanum_social_grid/model/stgcnn_eth.onnx), đầu vào mét | 400 ms | 2,8 s | 4,8 s |
+| `gst` | Full52 và [GST](../ros2/mecanum_social_grid/model/NOTICE-GST.md), xem [GST](SOCIAL_GST.md) | 100 ms và 400 ms | 0,4 s | 4,8 s |
 | `near_far` | Full52 và [mạng xa](../ros2/mecanum_social_grid/model/NOTICE-FAR.md), xem [gần và xa](GAN_XA.md) | 100 ms và 400 ms | 0,7 s và 2,8 s | 4,8 s |
 | `cv8` | Không có. Hồi quy vận tốc không đổi trên 8 điểm | 100 ms | 0,7 s | 1,2 s |
 | `tutr` | [ONNX TUTR](../ros2/mecanum_social_grid/model/NOTICE-TUTR.md), đầu vào mét | 100 ms | 0,7 s | 1,2 s |
@@ -220,7 +221,7 @@ tên chứa mã model, phiên bản TensorRT và kiến trúc GPU. Runtime chỉ
 không build trong callback hay âm thầm fallback CPU. GPU/CUDA/engine không sẵn
 sàng sẽ báo lỗi và hướng dẫn chạy lại setup. Có thể chỉ định engine đã build
 bằng `DYNAMUHSIM_SOCIAL_ENGINE` cho Full52, `DYNAMUHSIM_SOCIAL_ETH_ENGINE`
-cho ETH và `DYNAMUHSIM_SOCIAL_TUTR_ENGINE` cho TUTR. Setup kiểm tra từng engine riêng. Không dùng engine từ nguồn
+cho ETH và `DYNAMUHSIM_SOCIAL_TUTR_ENGINE` cho TUTR, `DYNAMUHSIM_SOCIAL_GST_ENGINE` cho GST. Setup kiểm tra từng engine riêng. Không dùng engine từ nguồn
 không tin cậy. Engine không được commit vì phụ thuộc Jetson/TensorRT.
 
 ```bash

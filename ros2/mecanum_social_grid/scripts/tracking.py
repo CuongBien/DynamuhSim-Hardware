@@ -93,6 +93,27 @@ class Track:
         return resample([*self.samples, (t, xy + v * (t - last) * 1e-9)], t, step_ns)
 
 
+def partly_seen(samples, step_ns, count=8, hole_ns=300_000_000):
+    """Positions step_ns apart ending at the last sample, and which of them were seen.
+
+    A step counts as seen between two samples at most hole_ns apart, one of the last two steps up to MAX_GAP_NS, because
+    the velocity depends on them. Nothing is made up across a longer gap or before the first sample: those steps are NaN.
+    """
+    stamps = np.array([s for s, _ in samples], np.int64)
+    points = np.array([p for _, p in samples], float)
+    query = stamps[-1] + np.arange(1 - count, 1) * step_ns
+    after = np.searchsorted(stamps, query).clip(0, len(stamps) - 1)
+    before = np.maximum(after - 1, 0)
+    exact = stamps[after] == query
+    limit = np.where(np.arange(count) < count - 2, hole_ns, MAX_GAP_NS)
+    seen = exact | ((query > stamps[before]) & (query < stamps[after]) & (stamps[after] - stamps[before] <= limit))
+    span = np.maximum(stamps[after] - stamps[before], 1)
+    u = np.where(exact, 1.0, (query - stamps[before]) / span)[:, None]
+    result = points[before] * (1 - u) + points[after] * u
+    result[~seen] = np.nan
+    return result, seen
+
+
 def extended(samples, step_ns):
     """Eight positions step_ns apart ending at the last sample, extended backwards at the mean velocity."""
     end = samples[-1][0]
@@ -139,6 +160,10 @@ class Tracker:
     def long_history(self, key, t, xy, step_ns):
         """Input of the ETH network: eight samples ending at xy, the position of this person at t."""
         return self.tracks[key].long_history(t, xy, step_ns)
+
+    def observed(self, key):
+        """Real detections of this person as (ns, xy), oldest first."""
+        return self.tracks[key].samples
 
     def step(self, t, center, xy):
         """Match observations at the current image stamp (integer ns).
@@ -270,6 +295,10 @@ class FusedHistories:
         only for the displacement after 1.2 s, never for the position it starts from.
         """
         return extended(self.samples[key], step_ns)
+
+    def observed(self, key):
+        """Real measurements of this person as (ns, xy), oldest first."""
+        return self.samples[key]
 
     def step(self, t, center, people):
         if t <= 0 or not np.isfinite(center).all() or (self.time is not None and t <= self.time):

@@ -150,13 +150,13 @@ File: `include/microros/config.h`, `include/config/settings.h`, `include/config/
 | Mục | Mặc định |
 |---|---|
 | Truyền động | `drive_mode:=mecanum`. Chạy đầu hướng theo đường, chỉ đi ngang hoặc lùi khi cần. `diff_drive` chỉ dùng khi truyền `drive_mode:=diff_drive` |
-| AI tránh người | Bật ở `navigation`, `rviz_navigation`, `first_navigation`: `social_mode:=mppi`, `social_profile:=dual`, `social_planning:=predictive`, `social_source:=fused` (riêng `start_social_demo.sh` dùng `yolo_rgbd`), `social_weight:=8.0` |
+| AI tránh người | Bật ở `navigation`, `rviz_navigation`, `first_navigation`: `social_mode:=mppi`, `social_profile:=gst` (chỉ trên nhánh `feat/social-gst`, các nhánh khác là `dual`), `social_planning:=predictive`, `social_source:=fused` (riêng `start_social_demo.sh` dùng `yolo_rgbd`), `social_weight:=8.0` |
 | Thoát kẹt | `config/navigate_with_backoff.xml`: sau 8 giây không tiến triển thì lùi 0,30 m, rồi xóa costmap, chờ 3 giây, xoay 90° |
 
 - Launch lái robot mới, kể cả launch thử nghiệm, phải có đủ thoát kẹt và AI tránh người. Dùng lại `dynamuhsim_control/social_launch.py` và `motion_config.py`.
 - Giới hạn lùi `min_velocity[0]` của `velocity_smoother` phải âm. Đặt bằng 0 thì bước lùi thoát kẹt bị chặn.
 - Giới hạn ngang phải khớp giữa MPPI `vy_max` và `velocity_smoother`. Smoother bằng 0 thì robot không bao giờ đi ngang.
-- `predictive` chỉ chạy với `mppi`. `dual` là V4 (hai checkpoint, dùng độ bất định), `full52` là V3 để đối chứng. `cv8`, `tutr`, `imm` cũng dùng bộ né V3. `eth` phải dùng `social_planning:=grid`. Xem [SOCIAL_V4](docs/SOCIAL_V4.md).
+- `predictive` chỉ chạy với `mppi`. `gst` là [Full52 ghép GST](docs/SOCIAL_GST.md) với bộ né V4. `dual` là V4 (hai checkpoint, dùng độ bất định), `full52` là V3 để đối chứng. `cv8`, `tutr`, `imm` cũng dùng bộ né V3. `eth` phải dùng `social_planning:=grid`. Xem [SOCIAL_V4](docs/SOCIAL_V4.md).
 
 ## 5. Nav2 và MPPI
 

@@ -16,12 +16,13 @@ import yaml
 from rclpy.serialization import serialize_message
 from std_msgs.msg import Header
 from dynamuhsim_control.motion_config import apply_strafe_policy
-from dynamuhsim_control.social import DEFAULT_WEIGHT, add_social_critic
+from dynamuhsim_control.social import DEFAULT_WEIGHT, PLANNERS, add_social_critic
 
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
-from stgcnn_core import DUAL, FULL52, DualPredictor, Predictor, forecast
-from stgcnn_node import dual_forecast, grid_message, predictive_tracks
+from gst_core import GstPredictor
+from stgcnn_core import FULL52, GST, DualPredictor, Predictor, forecast
+from stgcnn_node import dual_forecast, grid_message, predictive_tracks, promote
 from tracking import Tracker
 
 AGE = 0.13  # median grid age measured on the robot
@@ -44,7 +45,7 @@ SCENES = {
 
 
 def record(path, predictor, position, seed):
-    dual = predictor.profile is DUAL
+    joint = predictor.profile.joint
     rng, tracker = np.random.default_rng(seed), Tracker(predictor.profile.history_ns)
     center, last = np.array([1.5, 0.0]), None
     with path.open("wb") as handle:
@@ -54,7 +55,9 @@ def record(path, predictor, position, seed):
                 stamp = 10_000_000_000 + k * 50_000_000
                 seen = np.array(position(k * 0.05 - AGE)) + rng.normal(0, 0.03, 2)
                 ready, warm = tracker.step(stamp, center, [seen])
-                if dual:
+                if predictor.profile is GST:
+                    ready, warm = promote(tracker, stamp, ready, warm)
+                if joint:
                     paths, covs, _, messages = dual_forecast(predictor, tracker, stamp, ready, warm)
                     origin, costs, _ = predictor.raster(center, paths, covs)
                 else:
@@ -71,7 +74,7 @@ def record(path, predictor, position, seed):
 def drive(binary, folder, name, mode, frames, domain):
     cfg = yaml.safe_load((PKG.parent / "dynamuhsim_navigation/config/nav2_mecanum.yaml").read_text())
     apply_strafe_policy(cfg, True)
-    add_social_critic(cfg, 0.0 if mode == "off" else DEFAULT_WEIGHT, "predictive")
+    add_social_critic(cfg, 0.0 if mode == "off" else DEFAULT_WEIGHT, "predictive", horizons=PLANNERS.get(mode))
     mppi = cfg["controller_server"]["ros__parameters"]["FollowPath"]
     mppi["SocialGridCritic"]["topic"] = "/test/social_grid"
     mppi["visualize"] = False
@@ -102,7 +105,7 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--backend", default="cpu", choices=["cpu", "tensorrt"])
-    parser.add_argument("--modes", default="off,v3,v4")
+    parser.add_argument("--modes", default="off,v3,v4,gst")
     parser.add_argument("--scenes", default=",".join(SCENES))
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
@@ -110,14 +113,17 @@ def main():
     if domain <= 0:
         raise SystemExit("Use an unused ROS_DOMAIN_ID")
     modes, scenes = args.modes.split(","), args.scenes.split(",")
-    full, dual = Predictor(PKG / "model" / FULL52.filename, args.backend), DualPredictor(PKG / "model", args.backend)
+    if unknown := set(modes) - {"off", "v3", "v4", "gst"}:
+        parser.error(f"unknown modes {sorted(unknown)}")
+    full = Predictor(PKG / "model" / FULL52.filename, args.backend)
+    predictors = {"v4": DualPredictor(PKG / "model", args.backend), "gst": GstPredictor(PKG / "model", args.backend)}
     table, failures = [], []
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
         folder, jobs = Path(tmp), {}
         for name in scenes:
             for mode in modes:
                 frames = folder / f"{name}-{mode}.bin"
-                record(frames, dual if mode == "v4" else full, SCENES[name][0], args.seed)
+                record(frames, predictors.get(mode, full), SCENES[name][0], args.seed)
                 jobs[name, mode] = pool.submit(drive, args.binary, folder, name, mode, frames, 1 + (domain + len(jobs)) % 200)
         for (name, mode), job in jobs.items():
             rows = job.result()
@@ -126,13 +132,13 @@ def main():
                   f"opposite {'-' if s['opposite'] is None else 'YES' if s['opposite'] else 'no':3s}  away {s['away']:+.2f}  "
                   f"x_end {s['x']:.2f}  min_v {s['slowest']:.2f}  p95 {s['ms']:.0f} ms  {','.join(s['actions'])}", flush=True)
             table += [[name, mode, *row] for row in rows]
-            if mode == "v4" and (s["gap"] < 0.45 or s["opposite"] is False and s["away"] < 0.1 and name != "cross"):
-                failures.append(name)
+            if mode in predictors and (s["gap"] < 0.45 or s["opposite"] is False and s["away"] < 0.1 and name != "cross"):
+                failures.append(f"{mode} {name}")
     if args.csv:
         head = "scene,mode,t,x,y,yaw,vx,vy,person_x,person_y,action,conflict,person_left,mppi_ms"
         args.csv.write_text("\n".join([head, *(",".join(row) for row in table)]) + "\n")
     if failures:
-        raise SystemExit(f"V4 failed: {failures}")
+        raise SystemExit(f"Failed: {failures}")
 
 
 if __name__ == "__main__":

@@ -243,7 +243,7 @@ def segments(task):
     return rows
 
 
-def build(root, split, per_session, seed, workers):
+def build(root, split, per_session, seed, workers, reach=None):
     """Bags, reference and manifest. Never overwrites a data folder."""
     import tempfile
     import yaml
@@ -261,6 +261,8 @@ def build(root, split, per_session, seed, workers):
     root.mkdir(parents=True, exist_ok=True)
     (root / "chia_tap.yaml").write_text(yaml.safe_dump({k: [f"P{first + n:02d}" for n in range(1, 11)] for k, first in PEOPLE.items()}))
     for row in rows:
+        if reach:
+            row["reach"] = reach
         path = root / f"{row['run']}.npy"
         np.save(path, row["tracks"])
         row["tracks"] = str(path)
@@ -283,9 +285,10 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path)
     parser.add_argument("--per-session", type=int, default=4)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--reach", type=float, help="nobody is seen before they are this close in metres, as if they came out of a door")
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     if args.command == "download":
         download(DATA / "csv")
     else:
-        build(args.root or DATA / f"runs_{args.split}", args.split, args.per_session, args.seed, args.workers)
+        build(args.root or DATA / f"runs_{args.split}", args.split, args.per_session, args.seed, args.workers, args.reach)

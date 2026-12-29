@@ -115,6 +115,42 @@ int main()
   Config bad_horizon = two;
   bad_horizon.near = .2;
   CHECK(!bad_horizon.valid());
+  // Caution scales every threshold: a conflict that is too unlikely to act on becomes one, a likelier one is left alone.
+  Config careful = cfg, bold = cfg;
+  careful.caution = .5;
+  careful.swap = .65;
+  bold.caution = 2.;
+  auto between = [&](double low, double high) {  // somebody passing behind the robot with this chance of a conflict
+      for (double y = -1.5; y > -6.; y -= .02) {
+        Memory k;
+        const double chance = ahead(scene(1.2, y, 0., .75, .22), k, 1., cfg).nominal.probability;
+        if (chance > low && chance < high) {return scene(1.2, y, 0., .75, .22);}
+      }
+      return Grid{};
+    };
+  const auto unlikely = between(.12, .18), likely = between(.22, .38);
+  CHECK(available(unlikely) && available(likely));
+  Memory a1, a2, b1, b2;
+  CHECK(!ahead(unlikely, a1, 1., cfg).ref.active && ahead(unlikely, a2, 1., careful).ref.active);
+  CHECK(ahead(likely, b1, 1., cfg).ref.active && !ahead(likely, b2, 1., bold).ref.active);
+  // Somebody steps to the side the robot already took. An honest, wide forecast never gives the evidence V4 waits for.
+  auto swaps = [&](const Config & with, double sideways) {
+      Memory k;
+      plan(path, .4, read(scene(2.5, 0., -.8, 0., .3), .1), with, 1., k, free);
+      Plan last;
+      for (double s = 1.1; s < 1.45; s += .1) {
+        last = plan(path, .4, read(scene(2.2, 0., -.4, -sideways, .3), .1), with, s, k, free, -.05);
+      }
+      return last.ref.offset > 0.;
+    };
+  int sooner = 0;
+  for (double v = .05; v < .8; v += .05) {
+    CHECK(!swaps(cfg, v) || swaps(careful, v));  // never later than before
+    sooner += !swaps(cfg, v) && swaps(careful, v);
+  }
+  CHECK(sooner > 0);
+  bold.caution = .1;
+  CHECK(careful.valid() && !bold.valid());
   std::cout << "penalty straight " << straight << " aside " << aside << "\n";
   CHECK(aside + .3 < straight);
   return 0;

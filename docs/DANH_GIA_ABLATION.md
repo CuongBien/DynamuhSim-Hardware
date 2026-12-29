@@ -18,8 +18,10 @@ Công cụ không gửi lệnh nào tới robot. Muốn dùng bag tự ghi thay 
 | M4 | E3 với TUTR train lại | `social_profile:=tutr_robust` |
 | V4 | Profile `dual`, node gốc của commit `9a2e09c` | chạy đúng file script của commit đó |
 | V4+ | V4 + ID, thời điểm đo thật và người mới | `social_profile:=dual social_fused_ids:=true social_warm_start:=true` |
+| NF | V4+ với mạng xa của [GAN_XA](GAN_XA.md) và ngưỡng gần, xa của bộ né | `social_profile:=near_far`, còn lại như V4+ |
+| GST | V4+ với [GST](SOCIAL_GST.md) | `social_profile:=gst`, còn lại như V4+ |
 
-E0 đến M4 dùng bộ né V3. V4 và V4+ dùng bộ né V4. Mọi cấu hình dùng chung tham số Nav2, MPPI và `social_weight` trong repo.
+E0 đến M4 dùng bộ né V3. V4, V4+, NF và GST dùng bộ né V4. Thêm `--only M0,V4+,GST` để chỉ chấm vài cấu hình. Mọi cấu hình dùng chung tham số Nav2, MPPI và `social_weight` trong repo.
 
 E3 chỉ khác E2 ở bộ chấm điểm MPPI. Hai cấu hình vì vậy có cùng dự báo, cùng ADE và FDE; khác biệt chỉ có thể hiện ở phần vòng kín.
 

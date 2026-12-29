@@ -12,7 +12,7 @@ import numpy as np
 
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
-from stgcnn_core import PROFILES, Predictor
+from stgcnn_core import GST_NET, PROFILES, Predictor
 
 
 class BackendTests(unittest.TestCase):
@@ -203,6 +203,9 @@ class FakeContext:
         return True
 
 
+KNOWN = {**PROFILES, "gst_net": GST_NET}  # with the network that is no profile of its own
+
+
 class EngineCallTests(unittest.TestCase):
     """Buffers, shapes and graph replay of TensorRTEngine. Real kernels and FP16 need check_gpu.py on the Jetson."""
 
@@ -217,9 +220,10 @@ class EngineCallTests(unittest.TestCase):
                 ("eth", "DYNAMUHSIM_SOCIAL_ETH_ENGINE", ["v", "a"], ["params"], 1e-5),
                 ("tutr", "DYNAMUHSIM_SOCIAL_TUTR_ENGINE", ["ped", "neighbours", "mask"], ["paths", "logits"], HALF_TOLERANCE[0]),
                 ("full52_robust", "DYNAMUHSIM_SOCIAL_ROBUST_ENGINE", ["v", "a"], ["params"], 1e-5),
-                ("tutr_robust", "DYNAMUHSIM_SOCIAL_TUTR_ROBUST_ENGINE", ["ped", "neighbours", "mask"], ["paths", "logits"], HALF_TOLERANCE[0])):
-            path = PKG / "model" / PROFILES[name].filename
-            load, gpu = MODELS[PROFILES[name].model], FakeGpu(inputs, outputs)
+                ("tutr_robust", "DYNAMUHSIM_SOCIAL_TUTR_ROBUST_ENGINE", ["ped", "neighbours", "mask"], ["paths", "logits"], HALF_TOLERANCE[0]),
+                ("gst_net", "DYNAMUHSIM_SOCIAL_GST_ENGINE", ["position", "seen"], ["params"], 1e-5)):
+            path = PKG / "model" / KNOWN[name].filename
+            load, gpu = MODELS[KNOWN[name].model], FakeGpu(inputs, outputs)
             with tempfile.TemporaryDirectory() as tmp:
                 engine = Path(tmp) / "test.engine"
                 engine.write_bytes(backend.network(path)[1])
@@ -228,15 +232,17 @@ class EngineCallTests(unittest.TestCase):
                     fast = load(path, backend="tensorrt")
             reference = load(path, backend="cpu")
             self.assertEqual((gpu.contexts, len(gpu.graphs)), (12, 12))
+            run, expected = ((lambda h, p=p: p.distribution(h, np.arange(8) >= 3 * (np.arange(len(h))[:, None] % 2))[0]) if name == "gst_net" else p
+                             for p in (fast, reference))
             for n in (1, 12, 4, 2, 12):
                 history = (rng.normal(0, .035, (n, 8, 2)).cumsum(1) + rng.uniform(-2, 2, (n, 1, 2))).astype(np.float32)
-                if PROFILES[name].model == "tutr":
+                if KNOWN[name].model == "tutr":
                     for a, b, bound in zip(fast.candidates(history), reference.candidates(history), HALF_TOLERANCE):
                         np.testing.assert_allclose(a, b, rtol=0, atol=bound)
                 else:
-                    np.testing.assert_allclose(fast(history), reference(history), rtol=0, atol=limit)
+                    np.testing.assert_allclose(run(history), expected(history), rtol=0, atol=limit)
             with self.assertRaisesRegex(ValueError, "1..12"):
-                fast(np.zeros((13, 8, 2), np.float32))
+                run(np.zeros((13, 8, 2), np.float32))
             fast.close()
             self.assertEqual(gpu.memory, {}, "every buffer is freed")
 

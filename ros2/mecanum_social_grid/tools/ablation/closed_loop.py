@@ -94,14 +94,14 @@ def work(task):
     pkg = Path(__file__).resolve().parents[2]
     sys.path[:0] = [str(pkg / "test"), str(pkg / "scripts")]
     from check_optimizer import critic_parameters, drive_scenes
-    from dynamuhsim_control.social import DEFAULT_WEIGHT
+    from dynamuhsim_control.social import DEFAULT_WEIGHT, PLANNERS
 
     scenes = [scene for folder in task["runs"] for scene in cut(load(Path(folder) / "head.pkl"), task["every_s"])]
     rows, seeds = [], range(task["seeds"])
     with tempfile.TemporaryDirectory() as folder:
-        def drive(veto, jobs):
+        def drive(veto, jobs, planner=None):
             path = Path(folder) / "probe.yaml"
-            critic_parameters(path, task["drive"] == "mecanum", "predictive", DEFAULT_WEIGHT, veto, "/ablation/grid")
+            critic_parameters(path, task["drive"] == "mecanum", "predictive", DEFAULT_WEIGHT, veto, "/ablation/grid", planner)
             return drive_scenes(task["program"], path, jobs) if scenes else {}
         # With nobody around the robot does the same in every scene, so once per seed is enough.
         start = 1_800_000_000 * m.SECOND
@@ -113,7 +113,7 @@ def work(task):
                 nothing = np.full((1, STEPS, 2), np.nan)
                 empty = m.scene_scores(poses, poses, speeds, np.full(STEPS, "BASE"), nothing)
                 rows += [{"configuration": "alone", **{k: scenes[0][k] for k in ("run", "scenario", "start_s")}, "seed": seed, **empty}]
-        for name, veto, source in task["configurations"]:
+        for name, veto, profile, source in task["configurations"]:
             mine = {f"{s['run']}|recorded" for s in scenes}
             found = {key: run for path in source for key, run in load(path)["runs"].items() if key in mine}
 
@@ -123,7 +123,7 @@ def work(task):
                     sent = arriving(s, found[f"{s['run']}|recorded"]["frames"], task["delay_ns"])
                     for seed in seeds:
                         yield f"{i}-{seed}", seed, s["start"], sent
-            results = drive(veto, jobs())
+            results = drive(veto, jobs(), task.get("planners", PLANNERS).get(profile))
             for i, scene in enumerate(scenes):
                 for seed in seeds:
                     rows.append({"configuration": name, **{k: scene[k] for k in ("run", "scenario", "start_s")}, "seed": seed,

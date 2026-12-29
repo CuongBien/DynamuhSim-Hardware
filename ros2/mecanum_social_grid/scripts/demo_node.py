@@ -13,8 +13,8 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Header, String
 from ros_predictor import configured_predictor
-from stgcnn_core import DUAL, RADIUS, RESOLUTION, SIZE, forecast, preview_slice
-from stgcnn_node import dual_forecast
+from stgcnn_core import GST, RADIUS, RESOLUTION, SIZE, forecast, preview_slice
+from stgcnn_node import dual_forecast, promote
 from tracking import Tracker
 from visualization_msgs.msg import MarkerArray
 
@@ -54,6 +54,8 @@ class SocialDemo(Node):
         t = (stamp - self.started) * 1e-9
         start = perf_counter()
         ready, warm = self.tracker.step(stamp, np.zeros(2), observations(t, self.scenario))
+        if self.profile is GST:
+            ready, warm = promote(self.tracker, stamp, ready, warm)
         if self.profile.joint:
             paths, covs, tracks, _ = dual_forecast(self.predict, self.tracker, stamp, ready, warm)
             origin, costs, _ = self.predict.raster(np.zeros(2), paths, covs, with_mask=False)

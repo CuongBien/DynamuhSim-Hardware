@@ -11,6 +11,15 @@ DEFAULT_WEIGHT = 8.0
 # part of the cruise speed). Without these every conflict in the next 3.5 s counts the same, as in dual.
 NEAR_FAR = {"near_horizon": 1.5, "far_enter": 0.30, "far_confirm": 0.3, "far_speed": 0.5}
 
+# social_profile:=gst. The thresholds of the planner were chosen for dual, whose forecasts are too sure of themselves.
+# GST knows how unsure it is, so with the same thresholds the robot reacts late and never gives up the side it took.
+# caution multiplies the thresholds of a conflict, side_evidence is the chance needed to change sides (0.85 for dual).
+# Chosen on six sessions of the THÖR-MAGNI train days, see docs/SOCIAL_GST.md.
+GST = {"caution": 0.5, "side_evidence": 0.58}
+
+# Settings of the V4 planner by profile. The others use the defaults of the critic.
+PLANNERS = {"near_far": NEAR_FAR, "gst": GST}
+
 
 def add_social_critic(params, weight, planning="grid", model_veto=True, horizons=None):
     if planning not in ("grid", "predictive"):

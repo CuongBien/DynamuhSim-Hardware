@@ -129,6 +129,8 @@ public:
       param(cfg_.veto, "model_veto", true, ParameterType::Static);
       param(cfg_.near, "near_horizon", 3.5, ParameterType::Static);
       param(cfg_.far_enter, "far_enter", 0.20, ParameterType::Static);
+      param(cfg_.caution, "caution", 1.0, ParameterType::Static);
+      param(cfg_.swap, "side_evidence", 0.85, ParameterType::Static);
       param(cfg_.far_confirm, "far_confirm", 0.0, ParameterType::Static);
       param(cfg_.far_speed, "far_speed", 0.0, ParameterType::Static);
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);

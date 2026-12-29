@@ -4,12 +4,13 @@ from pathlib import Path
 import numpy as np
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from gst_core import GstNet, GstPredictor
 from imm_core import Config, Imm
 from rcl_interfaces.msg import ParameterDescriptor
-from stgcnn_core import DUAL, PROFILES, ConstantVelocity, DualPredictor, Predictor
+from stgcnn_core import GST, PROFILES, ConstantVelocity, DualPredictor, Predictor
 from tutr_core import Tutr
 
-MODELS = {"stgcnn": Predictor, "tutr": Tutr}
+MODELS = {"stgcnn": Predictor, "tutr": Tutr, "gst": GstNet}
 
 
 def load_predictor(name, imm_config=""):
@@ -22,6 +23,8 @@ def load_predictor(name, imm_config=""):
     if name == "imm":
         path = Path(imm_config).expanduser() if imm_config else share / "config/imm.yaml"
         return Imm(Config.load(yaml.safe_load(path.read_text())))
+    if name == GST.name:
+        return GstPredictor(share / "model")
     if PROFILES[name].joint:
         return DualPredictor(share / "model", profile=PROFILES[name])
     path = share / "model" / PROFILES[name].filename
@@ -30,7 +33,7 @@ def load_predictor(name, imm_config=""):
 
 def configured_predictor(node):
     name = node.declare_parameter(
-        "social_profile", DUAL.name, ParameterDescriptor(read_only=True)
+        "social_profile", GST.name, ParameterDescriptor(read_only=True)
     ).value
     imm_config = node.declare_parameter("social_imm_config", "", ParameterDescriptor(read_only=True)).value
     predict = load_predictor(name, imm_config)

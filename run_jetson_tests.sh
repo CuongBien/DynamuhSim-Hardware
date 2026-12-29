@@ -96,23 +96,26 @@ if full; then
         ((domain % 2)) || wait
     done
     # 6. Closed loop, the command of docs/SOCIAL_V4.md
-    check closed-loop 600 env ROS_DOMAIN_ID=112 "$py" "$test/check_social_loop.py" "$grid/social_loop" --modes v3,v4 --seed 21
+    check closed-loop 600 env ROS_DOMAIN_ID=112 "$py" "$test/check_social_loop.py" "$grid/social_loop" --modes v3,v4,gst --seed 21
 else
     check merge 120 "$py" "$test/check_merge.py"
     wait
 fi
 # 7. The launched nodes on fake sensors
 if full; then
-    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles dual,near_far,full52,tutr,imm,cv8,full52_robust,tutr_robust
+    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles gst,dual,near_far,full52,tutr,imm,cv8,full52_robust,tutr_robust
     if [[ -d "$bag" ]]; then
         check camera-bag 300 "$py" "$test/check_rgbd_ros.py" --bag "$bag" --start "$bag_start"
     else
         skip camera-bag "no recorded camera at $bag, set DYNAMUHSIM_TEST_BAG"
     fi
+    # The node in real time on detections like those of the D435i, then behind the fusion
+    check live-camera 60 env ROS_DOMAIN_ID=77 "$py" "$test/check_live_node.py" --backend tensorrt --source yolo_rgbd
+    check live-fused 60 env ROS_DOMAIN_ID=77 "$py" "$test/check_live_node.py" --backend tensorrt --source fused
     # 8. Continuous running
-    check endurance 800 "$py" "$test/check_ros_graph.py" --seconds 600 --profiles dual
+    check endurance 800 "$py" "$test/check_ros_graph.py" --seconds 600 --profiles gst
 else
-    check graph 60 "$py" "$test/check_ros_graph.py" --seconds 8 --profiles dual
+    check graph 60 "$py" "$test/check_ros_graph.py" --seconds 8 --profiles gst
 fi
 skip live-sensors "needs the camera, the LiDAR and a person in front of the robot"
 skip motors "needs the ESP32 and lifted wheels. These tests never drive"

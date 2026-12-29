@@ -27,6 +27,7 @@ class Profile:
     predicted: int = 12
     track_ns: int = 0  # spacing of the tracked history, when it differs from the grid step
     horizon_ns: int = 0
+    needs_ns: int = 0  # history before the first forecast, when it is shorter than all observed steps
 
     @property
     def history_ns(self):
@@ -34,7 +35,7 @@ class Profile:
 
     @property
     def joint(self):
-        """Two networks, one for the near and one for the far forecast, with covariances for the V4 planner."""
+        """Forecasts up to 4.8 s with covariances for the V4 planner: dual, near_far and gst."""
         return self.horizon_ns > 0
 
     @property
@@ -44,7 +45,7 @@ class Profile:
 
     def status(self):
         return {"social_profile": self.name, "model": self.model, "step_ns": self.step_ns,
-                "history_s": (self.observed - 1) * self.history_ns / 1e9,
+                "history_s": (self.needs_ns or (self.observed - 1) * self.history_ns) / 1e9,
                 "horizon_s": (self.horizon_ns or self.predicted * self.step_ns) / 1e9}
 
 
@@ -66,8 +67,12 @@ IMM = Profile("imm", None, STEP_NS, 1.0, None, model="imm")
 DUAL = Profile("dual", None, 200_000_000, 1.0, None, track_ns=STEP_NS, horizon_ns=4_800_000_000)
 # Same two horizons, but the far network learned from THÖR-MAGNI and tracks like this robot's, see NOTICE-FAR.md.
 FAR = Profile("far", "stgcnn_far.onnx", 400_000_000, 1.0, "d77c7506651e77bac12f76d675d02ee2038164928b6caf54e4d5b78815681063")
+# Full52 again, then a network that also forecasts people seen only briefly, see NOTICE-GST.md and gst_core.py.
+GST_NET = Profile("gst_net", "gst.onnx", 400_000_000, 1.0, "911fc2cacd5a95f5ca5f6babdaa527fbfc86e5e27a7dac34c25c51f2c2b6ac76", model="gst")
+GST = Profile("gst", None, 200_000_000, 1.0, None, model="gst", track_ns=STEP_NS, horizon_ns=4_800_000_000,
+              needs_ns=400_000_000)
 NEAR_FAR = Profile("near_far", None, 200_000_000, 1.0, None, track_ns=STEP_NS, horizon_ns=4_800_000_000)
-PROFILES = {p.name: p for p in (DUAL, NEAR_FAR, FULL52, ETH, CV8, TUTR, IMM, FULL52_ROBUST, TUTR_ROBUST)}
+PROFILES = {p.name: p for p in (DUAL, NEAR_FAR, GST, FULL52, ETH, CV8, TUTR, IMM, FULL52_ROBUST, TUTR_ROBUST)}
 SAMPLES = 49  # forecast of one person every 100 ms, 0..4.8 s
 
 # Fitted as in tools/calibrate_dual.py on the five ETH/UCY scenes of the authors' repository, each
@@ -101,7 +106,7 @@ FAR_BLEND = Blend(np.ones(12), np.ones(12),
 
 def checked_profile(path, data):
     digest = hashlib.sha256(data).hexdigest()
-    for profile in (*PROFILES.values(), FAR):
+    for profile in (*PROFILES.values(), FAR, GST_NET):
         if path.name == profile.filename and digest == profile.digest:
             return profile
     raise ValueError(f"Unknown social model or checksum mismatch: {path}")

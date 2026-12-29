@@ -42,11 +42,11 @@ class KnowsTheTurn(ConstantVelocity):
         return np.array([[turning_away(t + .1*k) for k in range(1, 13)]], np.float32)
 
 
-def critic_parameters(path, omni, mode, weight, veto, topic):
+def critic_parameters(path, omni, mode, weight, veto, topic, horizons=None):
     """Controller of the robot's own nav2_mecanum.yaml with the social critic, for the node of optimizer_probe."""
     cfg = yaml.safe_load((PKG.parent / "dynamuhsim_navigation/config/nav2_mecanum.yaml").read_text())
     apply_strafe_policy(cfg, omni)
-    add_social_critic(cfg, weight, mode, veto)
+    add_social_critic(cfg, weight, mode, veto, horizons)
     mppi = cfg["controller_server"]["ros__parameters"]["FollowPath"]
     mppi["SocialGridCritic"]["topic"] = topic
     path.write_text(yaml.safe_dump({"v3_probe": {"ros__parameters": {"FollowPath": mppi}}}))

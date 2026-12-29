@@ -32,8 +32,9 @@ SPECS = {
     "stgcnn": Spec({"v": lambda n: (1, 2, 8, n), "a": lambda n: (8, n, n)}, {"params": lambda n: (1, 5, 12, n)}),
     "tutr": Spec({"ped": lambda n: (n, 8, 2), "neighbours": lambda n: (n, 8, 8, 2), "mask": lambda n: (n, 8, 8)},
                  {"paths": lambda n: (n, 50, 12, 2), "logits": lambda n: (n, 50)}, "fp16"),
+    "gst": Spec({"position": lambda n: (1, 8, n, 2), "seen": lambda n: (1, 8, n)}, {"params": lambda n: (1, 12, n, 5)}),
 }
-ENGINE_OVERRIDES = {"full52": "DYNAMUHSIM_SOCIAL_ENGINE", "eth": "DYNAMUHSIM_SOCIAL_ETH_ENGINE", "far": "DYNAMUHSIM_SOCIAL_FAR_ENGINE",
+ENGINE_OVERRIDES = {"full52": "DYNAMUHSIM_SOCIAL_ENGINE", "eth": "DYNAMUHSIM_SOCIAL_ETH_ENGINE", "far": "DYNAMUHSIM_SOCIAL_FAR_ENGINE", "gst_net": "DYNAMUHSIM_SOCIAL_GST_ENGINE",
                     "tutr": "DYNAMUHSIM_SOCIAL_TUTR_ENGINE", "full52_robust": "DYNAMUHSIM_SOCIAL_ROBUST_ENGINE",
                     "tutr_robust": "DYNAMUHSIM_SOCIAL_TUTR_ROBUST_ENGINE"}
 

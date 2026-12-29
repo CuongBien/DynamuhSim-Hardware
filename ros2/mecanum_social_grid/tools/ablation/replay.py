@@ -230,7 +230,7 @@ def forecast(task):
     before = rss_mib()
     node = stgcnn_node.SocialForecast()
     walk = np.cumsum(np.full((2, 8, 2), .05), 1) + [[[0, 0]], [[0, 1]]]
-    if params["social_profile"] in ("dual", "near_far"):  # also takes the long histories, velocities and who is turning
+    if params["social_profile"] in ("dual", "near_far", "gst"):  # also takes the long histories, velocities and who is turning
         node.predict(walk, 4 * walk, np.full((2, 2), .5), np.zeros(2, bool))
     else:
         node.predict(walk)

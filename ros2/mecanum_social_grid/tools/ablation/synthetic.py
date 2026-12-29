@@ -149,7 +149,7 @@ def simulate(row, seed, start):
             if d < np.linalg.norm(me) and other @ me > 0 and abs(other[0] * me[1] - other[1] * me[0]) / np.linalg.norm(me) < LEGS:
                 return True
         return False
-    seen = lambda i, t: (not hidden[i][0] <= t < hidden[i][1] and .3 < np.linalg.norm(at(i, t)) < REACH
+    seen = lambda i, t: (not hidden[i][0] <= t < hidden[i][1] and .3 < np.linalg.norm(at(i, t)) < row.get("reach", REACH)
                          and not (real and behind(i, t)))
     messages = [(ns(-1), "/tf_static", TFMessage(transforms=[
         transform(ns(-1), "base_footprint", "camera_color_optical_frame", (*CAMERA, .2), (-.5, .5, -.5, .5)),

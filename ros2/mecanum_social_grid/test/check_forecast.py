@@ -24,9 +24,10 @@ from depth_geometry import read_depth, transform
 import stgcnn_core
 import stgcnn_node
 from stgcnn_core import (
-    DUAL, ETH, FULL52, SIGMA, STEP_NS, TRACK_SIGMA, DualPredictor, Predictor, forecast, graph, raster,
+    DUAL, ETH, FULL52, GST, SIGMA, STEP_NS, TRACK_SIGMA, DualPredictor, Predictor, forecast, graph, raster,
 )
 from stgcnn_node import SocialForecast, fused_points, human_points
+from gst_core import GstNet, GstPredictor
 import tracking
 from tracking import Tracker, assign, recent_motion
 from markers import markers
@@ -653,6 +654,110 @@ class DepthTests(unittest.TestCase):
         self.addCleanup(node.predict.close)
         return node
 
+    def gst_node(self, **options):
+        """GST on fused people, or with source="yolo_rgbd" on the detections of the camera."""
+        node = self.make_node(GST)
+        node.source, node.humans, node.mode, node.planning = "fused", MagicMock(), "mppi", "predictive"
+        for key, value in options.items():
+            setattr(node, key, value)
+        node.reset_stream()
+        node.tf.lookup_transform.return_value = TransformStamped()
+        node.predict = GstPredictor(PKG / "model", TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        return node
+
+    def test_gst_uses_the_network_from_four_tenths_of_a_second_on(self):
+        node, sources = self.gst_node(), {}
+        for ms in range(0, 1300, 100):
+            state = self.send_fused(node, ms, [(2.01, -1 + 0.8 * ms / 1000, 0.8, 0, -1)], [9], std=0.1)
+            person, = self.sent(node)[0]
+            row, = [*state["tracks"], *state["warming_tracks"]]
+            sources[ms] = row["forecast_source"]
+            mean = np.array([person.mean_x, person.mean_y]).T
+            self.assertEqual(mean.shape, (49, 2))
+            np.testing.assert_allclose(mean[0], [2.01, -1 + 0.8 * ms / 1000], atol=1e-3)
+            self.assertLess(np.linalg.norm(np.diff(mean, axis=0), axis=1).max(), 0.15)
+            self.assertGreater(mean[-1, 1] - mean[0, 1], 1.5)  # still walking on
+            size = np.linalg.eigvalsh(self.spread_of(person))
+            self.assertTrue((size > 0).all() and (np.diff(size.sum(1)) > -1e-6).all())
+        self.assertEqual({ms for ms, source in sources.items() if source == "model"}, set(range(400, 1300, 100)))
+        self.assertEqual({sources[ms] for ms in range(0, 400, 100)}, {"velocity"})
+        labels = {m.ns: m.text for m in node.paths.publish.call_args.args[0].markers}
+        self.assertIn("Full52 + GST", labels["dashboard"])
+
+    def test_gst_reads_the_camera_alone_as_well(self):
+        node = self.gst_node(source="yolo_rgbd")
+        for i in range(12):
+            node.get_clock().now().nanoseconds = 10**9 + i * STEP_NS + 45_000_000
+            node.receive(self.rgbd(i))
+            state = json.loads(node.status.publish.call_args.args[0].data)
+            self.assertEqual(len(state["tracks"]), int(i >= 4), i)
+        grid = node.grid.publish.call_args.args[0]
+        self.assertEqual((grid.step_ns, len(grid.forecasts)), (200_000_000, 1))
+        planes = np.array(grid.data).reshape(13, 120, 120)
+        self.assertGreater(planes[0].max(), 95)
+        self.assertLess(planes[12].max(), planes[4].max())
+
+    def test_gst_keeps_going_from_the_last_measurement_while_somebody_is_covered(self):
+        node, seen = self.gst_node(), {}
+        for ms in range(0, 2000, 100):
+            age = max(0, ms - 1500) / 1000  # the fusion moves them on, the sensors see nothing
+            self.send_fused(node, ms, [(2, -1 + 0.8 * ms / 1000, 0.8, age, -1)], [4], std=0.1)
+            seen[ms] = np.array([self.sent(node)[0][0].mean_x, self.sent(node)[0][0].mean_y]).T
+        for ms in (1600, 1800, 1900):
+            shift = (ms - 1500) // 100  # the same course as at the last measurement, read later
+            np.testing.assert_allclose(seen[ms][:49 - shift], seen[1500][shift:], atol=0.2)
+        long, flags = tracking.partly_seen(node.tracker.observed("4"), ETH.step_ns)
+        np.testing.assert_allclose(long[flags][-1], [2, 0.2], atol=1e-6)  # what was measured last, not where the fusion moved them
+
+    def test_gst_walks_on_when_the_last_measurement_is_old_and_the_history_short(self):
+        node = self.gst_node()
+        for ms in range(0, 800, 100):
+            age = max(0, ms - 300) / 1000  # seen for 0.3 s only, then covered: 0.7 s of history, one real step of 0.4 s missing
+            state = self.send_fused(node, ms, [(2, -1 + 0.8 * ms / 1000, 0.8, age, -1)], [4], std=0.1)
+        self.assertFalse(tracking.partly_seen(node.tracker.observed("4"), ETH.step_ns)[1][-2])
+        self.assertEqual([row["forecast_source"] for row in state["tracks"]], ["model"])
+        person, = self.sent(node)[0]
+        steps = np.diff(person.mean_y)
+        self.assertGreater(steps.min(), 0.04)  # 0.4 m/s or more at every time, also after the near forecast ends
+        self.assertLess(steps.max(), 0.12)
+
+    def test_gst_never_reads_steps_that_were_not_seen_nor_the_order_of_people(self):
+        predict = GstNet(PKG / "model" / stgcnn_core.GST_NET.filename, TEST_BACKEND)
+        self.addCleanup(predict.close)
+        rng = np.random.default_rng(8)
+        history = rng.normal(0.25, 0.1, (5, 8, 2)).cumsum(1) + rng.uniform(-3, 3, (5, 1, 2))
+        seen = np.ones((5, 8), bool)
+        seen[0, :6] = seen[1, 2:4] = seen[2, 5] = False
+        mean, cov = predict.distribution(np.where(seen[..., None], history, np.nan), seen)
+        other = np.where(seen[..., None], history, 1e3)
+        for a, b in zip((mean, cov), predict.distribution(other, seen)):
+            np.testing.assert_allclose(a, b, atol=1e-5)
+        order = rng.permutation(5)
+        np.testing.assert_allclose(predict.distribution(other[order], seen[order])[0], mean[order], atol=1e-4)
+        np.testing.assert_allclose(predict.distribution(other + [30.0, -20.0], seen)[0], mean, atol=1e-3)
+        self.assertGreater(np.linalg.eigvalsh(cov).min(), 0)
+        # Without the last two steps there is no velocity, so no forecast.
+        seen[3, -2] = False
+        np.testing.assert_allclose(predict.distribution(other, seen)[0][3], 0, atol=1e-6)
+        for bad in (np.full((1, 8, 2), np.nan), np.zeros((1, 7, 2)), np.zeros((0, 8, 2))):
+            with self.assertRaises(ValueError):
+                predict.distribution(bad, np.ones(bad.shape[:2], bool))
+
+    def test_steps_across_a_gap_or_before_the_first_sample_are_not_seen(self):
+        ms = 10**6
+        samples = [(k * 100 * ms, np.array([k / 10, 0.0])) for k in range(0, 21) if not 8 <= k <= 12]
+        positions, seen = tracking.partly_seen(samples, 400 * ms)
+        # Steps at 0.0, 0.4, ... 2.0 s. Nobody was there before 0 s, 0.8 and 1.2 s lie in a gap of 0.6 s.
+        self.assertEqual(seen.tolist(), [False, False, True, True, False, False, True, True])
+        np.testing.assert_allclose(positions[seen][:, 0], [0.0, 0.4, 1.6, 2.0])
+        self.assertTrue(np.isnan(positions[~seen]).all())
+        # The step before the last may lie in a gap of up to 0.5 s: the mean velocity across it is better than none.
+        late = [(k * 100 * ms, np.array([k / 10, 0.0])) for k in range(0, 21) if not 15 <= k <= 18]
+        self.assertTrue(tracking.partly_seen(late, 400 * ms)[1][-2:].all())
+        self.assertFalse(tracking.partly_seen(samples[-3:], 400 * ms)[1][-2])
+        self.assertEqual(tracking.partly_seen(samples[-1:], 400 * ms)[1].sum(), 1)
+
     def spread_of(self, person):
         cov = np.array([[person.cov_xx, person.cov_xy], [person.cov_xy, person.cov_yy]])
         self.assertEqual(cov.shape, (2, 2, 49))
@@ -1023,7 +1128,7 @@ class ModelInterfaceTests(unittest.TestCase):
 
     def test_predictive_depends_on_step_and_points_not_on_the_name(self):
         self.assertEqual({n: p.predictive for n, p in stgcnn_core.PROFILES.items()},
-                         {"dual": True, "near_far": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
+                         {"dual": True, "near_far": True, "gst": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
                           "full52_robust": True, "tutr_robust": True})
         self.assertTrue(dataclasses.replace(FULL52, name="another").predictive)
         for change in ({"step_ns": 400_000_000}, {"predicted": 20}, {"observed": 5}):
@@ -1255,7 +1360,7 @@ class TutrTests(unittest.TestCase):
                 self.assertLess(np.abs(a - b).max(), limit)
 
     def test_every_profile_has_a_loader(self):
-        self.assertEqual(set(self.models), {p.model for p in stgcnn_core.PROFILES.values() if p.filename})
+        self.assertEqual(set(self.models), {p.model for p in (*stgcnn_core.PROFILES.values(), stgcnn_core.GST_NET) if p.filename})
 
 
 class SocialCheckTests(unittest.TestCase):

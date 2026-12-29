@@ -15,9 +15,10 @@ GROUPS = {"all": "Tất cả", "straight": "Đi thẳng", "turn": "Rẽ ≥ 45°
 HORIZONS = {"0.4": 3, "0.8": 7, "1.2": 11}
 STEPS = (("E1", "E0"), ("E2", "E1"), ("E3", "E2"), ("M0", "E3"), ("M1", "E3"), ("M2", "E3"),
          ("M3", "E3"), ("M4", "M1"), ("M3", "M4"),
-         ("V4+", "V4"), ("V4+", "E3"))
+         ("V4+", "V4"), ("V4+", "E3"),
+         ("NF", "V4+"), ("GST", "V4+"), ("GST", "NF"), ("GST", "M0"))
 REPEATS = 2000
-HISTORY = ("E3", "M1", "M3", "M4")  # The networks for 1.2 s, also with the history of the reference
+HISTORY = ("E3", "M1", "M3", "M4", "GST")  # The networks for 1.2 s, also with the history of the reference
 SPLITS = {"val": "validation", "train+val": "train + validation", "test": "TEST"}
 
 
@@ -329,8 +330,9 @@ def markdown(facts, table, robust, grid):
         [n, c["description"], c["file"] or "không có trọng số", f"`{c['sha256']}`" if c["sha256"] else "-"]
         for n, c in facts["configurations"].items()])]
     out += [f"E2 và E3 dùng chung dự báo vì chỉ khác nhau trong bộ chấm điểm MPPI. Khác biệt của chúng chỉ có thể thấy ở phần vòng kín.", "",
-            "V4 và V4+ dùng bộ né V4, các cấu hình khác dùng bộ né V3. Trong 1,2 s đầu, V4 và V4+ lấy đúng đường của Full52 nên sai số ở đây "
-            "bằng cấu hình Full52 có cùng dữ liệu vào (E0 và E3). Báo cáo không chấm dự báo của chúng từ 1,2 đến 4,8 s.", ""]
+            "V4, V4+, NF và GST dùng bộ né V4, các cấu hình khác dùng bộ né V3. Trong 1,2 s đầu, V4 và V4+ lấy đúng đường của Full52 nên sai số ở đây "
+            "bằng cấu hình Full52 có cùng dữ liệu vào (E0 và E3). NF cũng vậy. GST dùng một mạng cho mọi tầm. "
+            "Báo cáo không chấm dự báo từ 1,2 đến 4,8 s, far_horizon.py làm việc đó.", ""]
 
     out += ["## Sai số trên tập chung", "",
             f"{counts['usable']} cửa sổ có vị trí chuẩn, bộ hợp nhất thấy người trong {counts['seen']}. "

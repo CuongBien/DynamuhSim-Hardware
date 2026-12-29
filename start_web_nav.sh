@@ -9,7 +9,8 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_mode:=shadow      Show AI predictions without feeding MPPI
   social_mode:=mppi        Feed AI predictions into MPPI for either drive mode (default)
   social_planning:=predictive early yielding and passing (default with mppi, except eth), or grid
-  social_profile:=dual     Full52 + ETH, 4.8 s with uncertainty (default), full52, cv8 constant velocity,
+  social_profile:=gst      Gumbel Social Transformer, 4.8 s, also for people seen for 0.4 s only (default)
+  social_profile:=dual     Full52 + ETH, 4.8 s with uncertainty (V4), full52, cv8 constant velocity,
                            tutr, imm, full52_robust or tutr_robust 1.2 s with the V3 planner,
                            or eth 4.8 s (grid only)
   social_profile:=near_far Full52 for acting now, far STGCNN trained on THÖR-MAGNI for planning ahead
@@ -61,7 +62,7 @@ option() {
 }
 SOCIAL_MODE="$(option social_mode mppi "$@")"
 SOCIAL_SOURCE="$(option social_source fused "$@")"
-SOCIAL_PROFILE="$(option social_profile dual "$@")"
+SOCIAL_PROFILE="$(option social_profile gst "$@")"
 SOCIAL_PLANNING=grid
 if [[ "$SOCIAL_MODE" == mppi && "$SOCIAL_PROFILE" != eth ]]; then SOCIAL_PLANNING=predictive; fi
 SOCIAL_PLANNING="$(option social_planning "$SOCIAL_PLANNING" "$@")"
@@ -76,7 +77,7 @@ if [[ "$SOCIAL_MODE" != off ]]; then
     echo "ETH is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
     exit 1
   fi
-  declare -A weights=([near_far]=stgcnn_far.onnx [tutr]=tutr.onnx [full52_robust]=stgcnn_robust.onnx [tutr_robust]=tutr_robust.onnx)
+  declare -A weights=([gst]=gst.onnx [near_far]=stgcnn_far.onnx [tutr]=tutr.onnx [full52_robust]=stgcnn_robust.onnx [tutr_robust]=tutr_robust.onnx)
   if [[ -n "${weights[$SOCIAL_PROFILE]:-}" && ! -s "$social_share/model/${weights[$SOCIAL_PROFILE]}" ]]; then
     echo "${weights[$SOCIAL_PROFILE]} is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
     exit 1

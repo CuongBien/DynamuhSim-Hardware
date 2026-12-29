@@ -16,7 +16,7 @@ import numpy as np
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
 from ros_predictor import MODELS
-from stgcnn_core import FAR, MAX_TRACKS, PROFILES
+from stgcnn_core import FAR, GST_NET, MAX_TRACKS, PROFILES
 from tutr_core import HALF_TOLERANCE
 
 COUNTS = (1, 4, 8, 12)
@@ -42,10 +42,17 @@ def people(rng, n):
     return history + rng.uniform(-2, 2, (n, 1, 2)).astype(np.float32)
 
 
+def call(predict):
+    """What reads one history. GST also wants to know what was seen of it: here the first person only in the end."""
+    if predict.profile.model != "gst":
+        return predict
+    return lambda h: np.concatenate([z.reshape(len(h), -1) for z in predict.distribution(h, np.arange(8) >= np.where(np.arange(len(h)) == 0, 5, 0)[:, None])], 1)
+
+
 def compare(profile, cpu, gpu, history):
     """Largest path and score error, and how many people got another mode. TUTR is checked on all 50 candidates."""
     if profile.model != "tutr":
-        expected, actual = cpu(history), gpu(history)
+        expected, actual = call(cpu)(history), call(gpu)(history)
         np.testing.assert_allclose(actual, expected, rtol=2e-4, atol=2e-4)
         return np.abs(actual - expected).max(), 0.0, 0
     (paths, scores), (gpu_paths, gpu_scores) = (p.candidates(history)[:2] for p in (cpu, gpu))
@@ -75,7 +82,7 @@ def check(profile, backends):
                           changed_modes=f"{int(errors[:, 2].sum())} of {sum(map(len, scenes))} people")
         else:
             report["gpu_parity"] = "NOT RUN (--cpu-only)"
-        report["benchmark"] = [{"people": n, **{b: benchmark(p, h) for b, p in predictors.items()}}
+        report["benchmark"] = [{"people": n, **{b: benchmark(call(p), h) for b, p in predictors.items()}}
                                for n in COUNTS for h in [people(rng, n)]]
         print(json.dumps(report, indent=2), flush=True)
     finally:
@@ -84,7 +91,7 @@ def check(profile, backends):
 
 
 if __name__ == "__main__":
-    networks = {p.name: p for p in (*PROFILES.values(), FAR) if p.filename}  # far runs inside near_far only
+    networks = {p.name: p for p in (*PROFILES.values(), FAR, GST_NET) if p.filename}  # the last two run inside near_far and gst only
     weights = list(networks)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("profiles", nargs="*", metavar="profile", help=f"default: {' '.join(weights)}")

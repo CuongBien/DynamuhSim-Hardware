@@ -21,16 +21,17 @@ Xem [docs/NETWORK_RELIABILITY_REPORT.md](docs/NETWORK_RELIABILITY_REPORT.md) và
 
 Mặc định khi bật social, YOLO26n nhận diện người trên ảnh RGB. Depth đã căn
 chỉnh cung cấp khoảng cách. Tracker nối các vị trí trong `odom` theo ID trước
-khi Social-STGCNN dự báo 4,8 giây (`social_profile:=dual`, mặc định, ghép Full52 với
-checkpoint ETH của tác giả, chỉ cần 0,7 giây lịch sử). `social_mode:=mppi` đưa lưới dự báo
+khi [GST](docs/SOCIAL_GST.md) dự báo 4,8 giây (`social_profile:=gst`, mặc định của nhánh này,
+ghép Full52 với Gumbel Social Transformer, chỉ cần thấy người 0,4 giây). `social_mode:=mppi` đưa lưới dự báo
 vào MPPI. Có thể chọn `social_source:=depth` để chạy lại phân cụm hình học cũ.
 Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_start_yolo:=false`.
 
-[V4 tránh người theo xác suất](docs/SOCIAL_V4.md) dùng cả 5 kênh của mạng. Thêm
+[V4 tránh người theo xác suất](docs/SOCIAL_V4.md) là bộ né của `gst`, `dual` và `near_far`. Thêm `social_profile:=dual`
+để chạy lại Full52 ghép ETH với cùng bộ né. Thêm
 `social_profile:=full52` để chạy lại [V3](docs/SOCIAL_V3.md) khi đối chứng. `cv8`, `tutr`, `imm`, `full52_robust` và `tutr_robust` cũng dùng bộ né V3.
 [Gần và xa](docs/GAN_XA.md): `social_profile:=near_far social_lidar_movers:=true` dùng dự báo gần để phản ứng ngay, dự báo xa để lên kế hoạch,
 và LiDAR để thấy người ngoài vùng camera.
-V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
+Bộ né V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
 [Thu dữ liệu người đi bộ](docs/THU_DU_LIEU.md) ghi bag và vị trí chuẩn trên Jetson.

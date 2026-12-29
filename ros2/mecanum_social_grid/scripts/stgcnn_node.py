@@ -25,6 +25,7 @@ from ros_predictor import configured_predictor, load_predictor
 from stgcnn_core import (
     DUAL,
     ETH,
+    GST,
     STILL_SIGMA,
     TRACK_SIGMA,
     MAX_AGE_NS,
@@ -37,7 +38,7 @@ from stgcnn_core import (
     forecast,
 )
 from tf2_ros import Buffer, TransformException, TransformListener
-from tracking import FusedHistories, FusedPerson, Tracker, camera_noise, recent_motion
+from tracking import FusedHistories, FusedPerson, Tracker, camera_noise, extended, partly_seen, recent_motion
 from visualization_msgs.msg import MarkerArray
 
 
@@ -128,8 +129,28 @@ def new_people(predict, warm, starts, spreads):
     return {key: (line[i], cov[i] + spreads[key]) for i, key in enumerate(keys)}
 
 
+def promote(tracker, stamp, ready, warm):
+    """GST needs somebody for 0.4 s, not 0.7 s. These people get a history like the others, extended backwards."""
+    ready, waiting = dict(ready), {}
+    for key, xy in warm.items():
+        samples = tracker.observed(key)
+        if partly_seen(samples, ETH.step_ns)[1][-2:].all():
+            ready[key] = extended([*(s for s in samples if s[0] != stamp), (stamp, xy)], STEP_NS)
+        else:
+            waiting[key] = xy
+    return ready, waiting
+
+
+def gst_people(predict, tracker, stamp, ready, velocities):
+    """GST gets only what was really measured, until the last measurement."""
+    samples = [tracker.observed(key) for key in ready]
+    history, seen = (np.array(z) for z in zip(*(partly_seen(s, ETH.step_ns) for s in samples)))
+    age = np.array([(stamp - s[-1][0]) * 1e-9 for s in samples])
+    return predict.people(list(ready.values()), history, seen, velocities, age)
+
+
 def dual_forecast(predict, tracker, stamp, ready, warm, starts=None, spreads=None):
-    """Join both checkpoints. Return grid paths and covariances, dashboard rows and messages.
+    """Forecast with a joint profile. Return grid paths and covariances, dashboard rows and messages.
 
     starts and spreads hold the velocity and FusedPerson.spread() of new people. Without them this is V4:
     new people stay where they are, on the grid only.
@@ -144,8 +165,11 @@ def dual_forecast(predict, tracker, stamp, ready, warm, starts=None, spreads=Non
     if not ready:
         return paths, covs, [], newcomers
     motion = [recent_motion(h) for h in ready.values()]
-    long = [tracker.long_history(key, stamp, h[-1], ETH.step_ns) for key, h in ready.items()]
-    mean, cov, held = predict(list(ready.values()), long, [m[0] for m in motion], [m[1] for m in motion])
+    if predict.profile is GST:
+        mean, cov, held = gst_people(predict, tracker, stamp, ready, [m[0] for m in motion])
+    else:
+        long = [tracker.long_history(key, stamp, h[-1], ETH.step_ns) for key, h in ready.items()]
+        mean, cov, held = predict(list(ready.values()), long, [m[0] for m in motion], [m[1] for m in motion])
     rows, messages = [], []
     for i, (key, h) in enumerate(ready.items()):
         velocity, turning = motion[i]
@@ -491,6 +515,8 @@ class SocialForecast(Node):
             sensed = perf_counter()
             native = isinstance(self.tracker, FusedHistories)
             ready, warm = self.tracker.step(stamp, center, people if native else points)
+            if self.profile is GST:
+                ready, warm = promote(self.tracker, stamp, ready, warm)
             starts, spreads = {}, {}
             if native and self.warm_start and self.profile.history_ns == STEP_NS:
                 new = {str(p.id): p for p in people if str(p.id) in warm}
@@ -620,6 +646,8 @@ def self_test_dual(predict):
             xy = [[2.0 - 0.06 * i * np.cos(k), 0.7 * k - 4 + 0.06 * i * np.sin(k)] for k in range(n)]
             ready, warm = tracker.step(stamp, np.zeros(2), xy)
             start = perf_counter()
+            if predict.profile is GST:
+                ready, warm = promote(tracker, stamp, ready, warm)
             paths, covs, _, messages = dual_forecast(predict, tracker, stamp, ready, warm)
             origin, costs, _ = predict.raster(np.zeros(2), paths, covs, with_mask=False)
             grid = grid_message(Header(frame_id="odom"), origin, costs, DUAL.step_ns)
@@ -627,8 +655,8 @@ def self_test_dual(predict):
             if i >= 20:
                 samples.append((perf_counter() - start) * 1000)
         if len(messages) != n or len(grid.data) != 13 * SIZE * SIZE or not costs.any():
-            raise RuntimeError("Invalid dual forecast")
-        print(f"{predict.backend} dual + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
+            raise RuntimeError(f"Invalid {predict.profile.name} forecast")
+        print(f"{predict.backend} {predict.profile.name} + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
     print("Social-STGCNN self-test OK")
     predict.close()
 

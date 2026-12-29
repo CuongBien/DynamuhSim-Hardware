@@ -283,7 +283,7 @@ def check(profile, seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=int, default=15)
-    parser.add_argument("--profiles", default="dual")
+    parser.add_argument("--profiles", default="gst")
     args = parser.parse_args()
     if int(os.environ.get("ROS_DOMAIN_ID") or 0) <= 0:
         parser.error("Choose an unused, nonzero ROS_DOMAIN_ID")

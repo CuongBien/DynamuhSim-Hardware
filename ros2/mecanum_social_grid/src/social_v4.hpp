@@ -21,7 +21,6 @@ constexpr double enter = 0.20;   // start reacting at this chance of entering th
 constexpr double leave = 0.12;   // and stop reacting to the same person below this one
 constexpr double accept = 0.15;  // a manoeuvre is good enough below this chance
 constexpr double unsure = 0.05;  // |P(left)-0.5| below this: keep right, like people in a corridor
-constexpr double change = 0.85;  // evidence needed to give up a side already taken
 constexpr double persist = 0.15;  // for this long, s: one noisy observation must not turn the robot
 constexpr double revealed = 0.85;  // until a walking person shows a side this clearly, only
 constexpr double hint = 0.10;      // step aside this far, metres, a larger lean cannot be undone in time,
@@ -98,7 +97,8 @@ struct Conflict
   int closest = 0;
 };
 
-inline Conflict conflict(const Curve & robot, const Person & p, double radius, int until = steps)
+inline Conflict conflict(
+  const Curve & robot, const Person & p, double radius, int until = steps, double alarm = enter)
 {
   Conflict c;
   c.id = p.id;
@@ -115,7 +115,7 @@ inline Conflict conflict(const Curve & robot, const Person & p, double radius, i
     if (i == 0) {first = chance;}
     if (i == 2) {second = chance;}
     if (chance > c.probability) {c.probability = chance;}
-    if (c.ttc < 0. && chance >= enter) {c.ttc = i*dt;}
+    if (c.ttc < 0. && chance >= alarm) {c.ttc = i*dt;}
   }
   // Already close and moving apart: nothing left to decide, the grid keeps the distance.
   if (c.closest == 0 && c.probability <= first + 1.e-6 && second < first) {c.probability = 0.;}
@@ -133,7 +133,7 @@ inline Conflict worst(
 {
   Conflict result;
   for (const auto & p : people) {
-    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze), until);
+    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze), until, enter*cfg.caution);
     if (!result.id || c.probability > result.probability) {result = c;}
   }
   return result;
@@ -168,6 +168,7 @@ Plan plan(
   speed = std::clamp(speed, 0., cfg.cruise);
   result.ref = v3::trial(path, speed, cfg.cruise, 0., cfg, start);
   const auto & keep = result.ref;
+  const double enter = v4::enter*cfg.caution, leave = v4::leave*cfg.caution, accept = v4::accept*cfg.caution;
   auto known = [&](uint64_t id) {
       return id == memory.id && stamp >= memory.last_conflict && stamp - memory.last_conflict < 0.6;
     };
@@ -177,13 +178,13 @@ Plan plan(
   result.immediate = soon.probability >= (known(soon.id) ? leave : enter);
   if (result.immediate && soon.id != c.id) {
     c = conflict(keep.xy, *std::find_if(people.begin(), people.end(),
-        [&](const auto & p) {return p.id == soon.id;}), cfg.radius);
+        [&](const auto & p) {return p.id == soon.id;}), cfg.radius, steps, enter);
   }
   const bool recent = known(c.id);
   result.nominal = c;
   // The far forecast is less certain, so it must be clearer and last before it changes the plan.
   if (!result.immediate) {
-    if (c.probability < cfg.far_enter - (recent ? enter-leave : 0.)) {
+    if (c.probability < cfg.far_enter*cfg.caution - (recent ? enter-leave : 0.)) {
       if (!recent) {memory = {};}
       return result;
     }
@@ -218,7 +219,7 @@ Plan plan(
   const bool committed = recent && memory.side != 0. && stamp-memory.last_side < 0.6;
   bool contradicted = false, doubtful = false;
   if (committed) {
-    auto toward = [&](double left) {return (memory.side > 0. ? left : 1.-left) > change;};
+    auto toward = [&](double left) {return (memory.side > 0. ? left : 1.-left) > cfg.swap;};
     contradicted = toward(result.left);
     doubtful = contradicted || (!person.standing && toward(intention));
     side = memory.side;

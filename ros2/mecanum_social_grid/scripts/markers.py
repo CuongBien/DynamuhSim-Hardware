@@ -5,7 +5,7 @@ from geometry_msgs.msg import Point
 from rclpy.duration import Duration
 from visualization_msgs.msg import Marker, MarkerArray
 
-from stgcnn_core import STEP_NS
+from stgcnn_core import PROFILES, STEP_NS
 
 CURRENT = (0.12, 0.95, 0.64, 1.0)
 FUTURE = (1.0, 0.55, 0.12, 1.0)
@@ -59,14 +59,14 @@ def markers(header, state, radius):
         source = "Depth geometry | unclassified objects\n"
     step_s = state.get("step_ns", STEP_NS) / 1e9
     profile = state.get("social_profile", "full52")
-    model = {"cv": "Constant velocity", "tutr": "TUTR", "imm": "Kalman CV+CT"}.get(state.get("model"), "Social-STGCNN")
+    model = {"cv": "Constant velocity", "tutr": "TUTR", "imm": "Kalman CV+CT", "gst": "GST"}.get(state.get("model"), "Social-STGCNN")
     seen_s, horizon_s = state.get("history_s", 7 * step_s), state.get("horizon_s", 12 * step_s)
-    dual = profile in ("dual", "near_far")
+    dual = PROFILES[profile].joint
     caption = (
         f"{source}"
         f"{model} {profile} | {'TensorRT GPU' if state.get('backend') == 'tensorrt' else 'CPU reference'} | {route}\n"
         f"{health} | AI moving: {moving} | held: {len(state['tracks']) - moving} | warming: {state.get('warming', 0)}\n"
-        f"{seen_s:.1f} s observed -> {horizon_s:.1f} s ahead{' | Full52 + far STGCNN, 5 channels' if profile == 'near_far' else ' | Full52 + ETH, 5 channels' if dual else ''}\n"
+        f"{seen_s:.1f} s observed -> {horizon_s:.1f} s ahead{' | Full52 + far STGCNN, 5 channels' if profile == 'near_far' else ' | Full52 + GST, 5 channels, from 0.4 s on' if profile == 'gst' else ' | Full52 + ETH, 5 channels' if dual else ''}\n"
         f"{timing}\n"
         + ("GRAY: observed | GREEN: now | ORANGE: predicted | ellipses: where 50 % of people end up"
            if dual else "GRAY: observed | GREEN: now | ORANGE: predicted | discs: occupancy radius")
