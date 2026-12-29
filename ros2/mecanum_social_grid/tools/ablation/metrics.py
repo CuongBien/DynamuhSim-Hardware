@@ -19,7 +19,7 @@ LEFT_NS = 2 * SECOND  # unseen for longer: the next sighting is a new appearance
 WALK, STILL = 0.30, 0.15  # m/s
 SEPARATION, CLEAR = 0.65, 0.73  # V3 separation, and the same with its 0.08 m hysteresis
 HALF_LENGTH, HALF_WIDTH, BODY = 0.1275, 0.110, 0.30
-REACTIONS = ("YIELD", "STOP", "LEFT", "RIGHT")
+REACTIONS = ("YIELD", "STOP", "LEFT", "RIGHT", "BACK", "GO", "GO_LEFT", "GO_RIGHT", "SIDE_LEFT", "SIDE_RIGHT", "ASIDE")
 
 DEFINITIONS = {
     "cửa sổ": "Một người tại một thời điểm t. t lấy từ mốc của /perception/fused_objects đã ghi, cách nhau ít nhất 55 ms, "
