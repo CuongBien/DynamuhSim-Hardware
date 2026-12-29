@@ -136,6 +136,10 @@ class Tracker:
         self.coasting = 0
         self.measurements, self.known = [], set()
 
+    def seen(self, key):
+        """Measurements (ns, xy) of this person, oldest first."""
+        return self.tracks[key].samples
+
     def long_history(self, key, t, xy, step_ns):
         """Input of the ETH network: eight samples ending at xy, the position of this person at t."""
         return self.tracks[key].long_history(t, xy, step_ns)
@@ -260,8 +264,18 @@ class FusedHistories:
     def __init__(self, step_ns=STEP_NS):
         self.step_ns = step_ns
         self.samples = {}
+        self.restored = set()
         self.time = None
         self.measurements, self.known = [], set()
+
+    def seen(self, key):
+        """Measurements (ns, xy) of this person, oldest first."""
+        return self.samples[key]
+
+    def restore(self, key, samples):
+        """Somebody known before is back: see memory.py. Their next measurement continues these ones."""
+        self.samples[key] = deque(samples, maxlen=100)
+        self.restored.add(key)
 
     def long_history(self, key, t, xy, step_ns):
         """Input of the ETH network: real measurements only, ending at the last one, at most MAX_GAP_NS before t.
@@ -283,7 +297,7 @@ class FusedHistories:
             key, xy = str(person.id), np.asarray(person.xy, dtype=float)
             stamp = t if t - stamp < SAME_NS else stamp
             rows = self.samples.setdefault(key, deque(maxlen=100))
-            if rows and stamp - rows[-1][0] > MAX_GAP_NS:
+            if rows and stamp - rows[-1][0] > MAX_GAP_NS and key not in self.restored:
                 rows.clear()  # do not interpolate across a long absence
             if not rows or stamp > rows[-1][0] + SAME_NS:
                 # The fusion moved the estimate at constant velocity since the measurement. Undo that.
@@ -292,6 +306,7 @@ class FusedHistories:
                 rows.append((stamp, xy - back))
                 accepted.append((key, stamp, xy - back, np.reshape(person.covariance, (4, 4))[:2, :2]))
             present[key] = xy
+        self.restored.clear()
         self.samples = {k: v for k, v in self.samples.items() if t - v[-1][0] <= MAX_GAP_NS + SAME_NS}
         self.measurements, self.known = accepted, set(self.samples)
         histories, warm = {}, {}

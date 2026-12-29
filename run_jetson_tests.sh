@@ -74,6 +74,7 @@ check launch 120 /usr/bin/python3 "$test/check_launch.py" -v &
 check forecast-gpu 300 env DYNAMUHSIM_TEST_BACKEND=tensorrt "$py" "$test/check_forecast.py" -v
 wait
 check movers 60 "$py" "$test/check_movers.py" -v
+check memory 60 "$py" "$test/check_memory.py" -v
 check calibration 60 "$py" "$test/check_calibration.py" -v
 check backend 120 "$py" "$test/check_backend.py" -v
 if full; then

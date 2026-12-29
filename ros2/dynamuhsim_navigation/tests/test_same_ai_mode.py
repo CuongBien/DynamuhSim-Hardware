@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-KEYS = ("social_mode", "social_source", "social_profile", "social_planning", "drive_mode", "social_lidar_movers",
+KEYS = ("social_mode", "social_source", "social_profile", "social_planning", "drive_mode", "social_lidar_movers", "social_memory",
         "social_fused_ids", "social_warm_start", "social_weight", "social_backend")
 pytestmark = pytest.mark.skipif(not Path("/opt/ros/jazzy/setup.bash").is_file(), reason="needs ROS 2 Jazzy")
 
@@ -103,6 +103,13 @@ def test_near_far_brings_the_lidar_walkers_only_with_the_fusion():
     assert resolved({"social_profile": "jmid"})["social_lidar_movers"] == "false"
     assert resolved({"social_profile": "near_far", "social_source": "yolo_rgbd"})["social_lidar_movers"] == "false"
     assert resolved({})["social_lidar_movers"] == "false"
+
+
+def test_people_out_of_sight_are_remembered_where_the_forecast_reaches_far_enough():
+    for profile in ("near_far", "jmid", "jmid_risk"):
+        assert resolved({"social_profile": profile})["social_memory"] == "2.5"
+    for profile in ("dual", "full52", "tutr"):
+        assert resolved({"social_profile": profile})["social_memory"] == "0.0"
 
 
 def test_nodes_come_from_the_checkout_of_the_script(home):

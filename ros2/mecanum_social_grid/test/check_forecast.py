@@ -13,7 +13,7 @@ import yaml
 from geometry_msgs.msg import Point, TransformStamped
 from dynamuhsim_perception_msgs.msg import FusedObject, FusedObjectArray, HumanDetection, HumanDetectionArray
 from rclpy.qos import ReliabilityPolicy
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import Header
 from tf2_ros import TransformException
 
@@ -182,6 +182,7 @@ class DepthTests(unittest.TestCase):
         node.fused_ids = node.warm_start = True
         node.warm_start_std = 0.35
         node.lidar_movers = False
+        node.memory_s = 0.0
         node.reset_stream()
         node.last_now = 0
         node.rejected = 0
@@ -625,6 +626,57 @@ class DepthTests(unittest.TestCase):
             msg, still = FusedObjectArray(objects=[obj]), TransformStamped().transform
             still.rotation.w = 1.0
             self.assertEqual(len(node.walkers(10**9, msg, still)), count)
+
+    def scan(self, ms, wall):
+        """Free all around, or with a wall 1 m ahead of the robot."""
+        scan = LaserScan(header=Header(frame_id="laser"), angle_min=-np.pi, angle_increment=np.pi / 360)
+        scan.header.stamp.sec, scan.header.stamp.nanosec = 1 + ms // 1000, ms % 1000 * 10**6
+        angles = scan.angle_min + np.arange(720) * scan.angle_increment
+        scan.ranges = np.where(wall & (np.abs(angles) < 0.9), 1.0, np.inf).tolist()
+        return scan
+
+    def test_people_out_of_sight_stay_in_the_message(self):
+        """The whole node, both kinds of forecast: hidden for 1.5 s behind a wall, back under another ID of the fusion."""
+        for joint in (False, True):
+            with self.subTest(joint=joint):
+                node = self.dual_node(memory_s=2.5)
+                node.tf.lookup_transform.return_value.transform.rotation.w = 1.0
+                if joint:
+                    node.predict = stgcnn_core.JointPredictor(PKG / "model", TEST_BACKEND)
+                    self.addCleanup(node.predict.close)
+                place = lambda ms: -1 + 0.8 * ms / 1000  # noqa: E731
+
+                def step(ms, people, wall):
+                    node.receive_scan(self.scan(ms, wall))
+                    state = self.send_fused(node, ms, people, ids=[1 if ms < 1200 else 7])
+                    return state, node.grid.publish.call_args.args[0]
+                for ms in range(0, 1200, 100):
+                    state, _ = step(ms, [(2.0, place(ms), 0.8, 0, -1)], False)
+                    self.assertEqual(state["unseen"], [])
+                for ms in range(1200, 2700, 100):
+                    state, grid = step(ms, [], True)
+                    person, = grid.forecasts  # nobody disappears from the planner
+                    if ms >= 1700:
+                        self.assertEqual((state["tracks"], [row["id"] for row in state["unseen"]]), ([], ["1"]))
+                        self.assertEqual((len(person.mean_x), len(person.scenario_x)), (49, 260 if joint else 0))
+                        np.testing.assert_allclose([person.mean_x[0], person.mean_y[0]], [2, place(ms)], atol=0.35)
+                        self.assertGreater(max(grid.data), 20)
+                self.assertGreater(person.cov_xx[0], 0.02)  # less certain than somebody seen
+                stamps = [m for m in node.paths.publish.call_args.args[0].markers if "out of sight" in m.text]
+                self.assertEqual(len(stamps), 1)
+                state, grid = step(2700, [(2.0, place(2700), 0.8, 0, -1)], False)
+                self.assertEqual((state["unseen"], [f.id for f in grid.forecasts]), ([], [1]))
+                self.assertEqual(state["tracks"][0]["forecast_source"], "model")
+                # Gone for good: the LiDAR looks through the place, and they do not stay for 2.5 s.
+                left = [bool(step(ms, [], False)[1].forecasts) for ms in range(2800, 4000, 100)]
+                self.assertLessEqual(sum(left), 6)
+
+    def test_memory_needs_a_forecast_that_reaches_far_enough(self):
+        node = self.dual_node()
+        self.assertIsNone(node.memory)
+        for ms in (*range(0, 900, 100), 1500):
+            self.send_fused(node, ms, [(2, ms / 1000, 0, 0, -1)] if ms < 900 else [])
+        self.assertEqual(len(node.grid.publish.call_args.args[0].forecasts), 0)  # off: as before
 
     def test_near_far_keeps_the_near_forecast_and_is_less_certain_far_ahead(self):
         near_far, dual = (DualPredictor(PKG / "model", TEST_BACKEND, profile=p) for p in (stgcnn_core.NEAR_FAR, DUAL))

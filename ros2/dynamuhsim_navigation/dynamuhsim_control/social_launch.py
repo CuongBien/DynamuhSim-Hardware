@@ -63,6 +63,15 @@ def social_arguments():
                         "On by default with near_far and jmid_risk.",
         ),
         DeclareLaunchArgument(
+            "social_memory",
+            default_value=PythonExpression([
+                "'2.5' if '", LaunchConfiguration("social_profile"), "' in ('near_far', 'jmid', 'jmid_risk') else '0.0'",
+            ]),
+            description="Seconds for which walking people who go out of sight are still expected where their last forecast says, unless the "
+                        "LiDAR sees that they are not there. 0 forgets them 0.5 s after the last measurement. "
+                        "2.5 with near_far, jmid and jmid_risk, at most 4.",
+        ),
+        DeclareLaunchArgument(
             "social_warm_start_std", default_value="0.35",
             description="Largest velocity deviation in m/s accepted for that forecast.",
         ),
@@ -135,6 +144,7 @@ def forecaster_actions(context):
             "social_warm_start": LaunchConfiguration("social_warm_start", default="true"),
             "social_warm_start_std": LaunchConfiguration("social_warm_start_std", default="0.35"),
             "social_lidar_movers": LaunchConfiguration("social_lidar_movers", default="false"),
+            "social_memory": LaunchConfiguration("social_memory", default="0.0"),
             "social_imm_config": LaunchConfiguration("social_imm_config", default=""),
             "social_start_yolo": LaunchConfiguration("social_start_yolo"),
             "yolo_engine_path": LaunchConfiguration("yolo_engine_path"),

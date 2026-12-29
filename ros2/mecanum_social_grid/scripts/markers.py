@@ -11,6 +11,7 @@ from stgcnn_core import STEP_NS
 CURRENT = (0.12, 0.95, 0.64, 1.0)
 FUTURE = (1.0, 0.55, 0.12, 1.0)
 FAR = (0.85, 0.35, 1.0, 0.9)
+UNSEEN = (0.55, 0.65, 1.0, 0.8)
 
 
 def ellipse(marker, cov):
@@ -91,7 +92,7 @@ def markers(header, state, radius):
                 label += (f"\nperson will be on robot's {side} ({chance:.0%})"
                           f" | conflict {d['conflict_probability']:.0%}")
         text(0, "behavior", [base[0], base[1] + 1.9], 0.4, label, CURRENT)
-        positions = {int(row["id"]): row["xy"] for row in [*state["tracks"], *state.get("warming_tracks", [])]}
+        positions = {int(row["id"]): row["xy"] for row in [*state["tracks"], *state.get("warming_tracks", []), *state.get("unseen", [])]}
         for motion in state["motion"]:
             xy = positions[motion["id"]]
             line = create(motion["id"], "recent_velocity", Marker.LINE_STRIP,
@@ -109,6 +110,14 @@ def markers(header, state, radius):
         if by_velocity:
             line = create(key, "warming_forecast", Marker.LINE_STRIP, 0.045, (1.0, 0.85, 0.1, 1.0))
             line.points = [point(p, 0.12) for p in [xy, *row["path"]]]
+
+    for row in state.get("unseen", []):
+        key, xy = row["id"], row["xy"]
+        dot = create(key, "current", Marker.SPHERE, 0.14, UNSEEN)
+        dot.pose.position = point(xy, 0.12)
+        text(key, "id", xy, 0.45, f"#{key} out of sight - expected here", UNSEEN)
+        line = create(key, "forecast", Marker.LINE_STRIP, 0.045, UNSEEN)
+        line.points = [point(p, 0.12) for p in [xy, *row["path"]]]
 
     for row in state["tracks"]:
         key = row["id"]

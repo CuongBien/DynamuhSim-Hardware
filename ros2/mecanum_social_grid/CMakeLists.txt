@@ -35,7 +35,7 @@ install(DIRECTORY model launch rviz config DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS scripts/social_stgcnn scripts/social_demo scripts/social_check.py DESTINATION lib/${PROJECT_NAME})
 install(FILES scripts/stgcnn_node.py scripts/ros_predictor.py scripts/stgcnn_core.py scripts/markers.py
   scripts/depth_geometry.py scripts/tracking.py scripts/demo_node.py scripts/tensorrt_backend.py
-  scripts/tutr_core.py scripts/tutr_onnx.py scripts/imm_core.py scripts/movers.py
+  scripts/tutr_core.py scripts/tutr_onnx.py scripts/imm_core.py scripts/movers.py scripts/memory.py
   DESTINATION lib/${PROJECT_NAME})
 if(BUILD_TESTING)
   enable_testing()

@@ -198,7 +198,8 @@ def check(profile, seconds):
         process = subprocess.Popen(["ros2", "launch", "mecanum_social_grid", "social_depth.launch.py", "social_source:=fused",
                                     "social_start_yolo:=false", "social_mode:=mppi", "social_planning:=predictive",
                                     f"social_profile:={profile}", "social_backend:=tensorrt", "rviz:=false",
-                                    f"social_lidar_movers:={str(sensors.behind).lower()}"],
+                                    f"social_lidar_movers:={str(sensors.behind).lower()}",
+                                    f"social_memory:={2.5 if profile in ('near_far', 'jmid', 'jmid_risk') else 0.0}"],  # as navigation.launch.py
                                    start_new_session=True, stdout=sys.stderr, stderr=sys.stderr)
         deadline = time.monotonic() + 45
         while not arrivals:

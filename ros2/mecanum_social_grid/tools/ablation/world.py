@@ -9,7 +9,8 @@ boxes, and people stop in front of it, wait for it, or stand in a doorway. Simul
     velocity_smoother, collision_monitor (FootprintApproach) and the recovery tree of navigate_with_backoff.xml;
     people known when the LiDAR has a line of sight and the camera sees them (1.15 rad) or they walk, 0.12 s late, 3 cm noise.
 Not simulated: wheel slip, wrong detections, localisation errors. A result here is not a result of the real robot.
-SETTINGS.json as for explore.py: {"name": {"profile": "jmid" or "near_far", ...parameters of SocialGridCritic}}.
+SETTINGS.json as for explore.py: {"name": {"profile": "jmid", "near_far" or "none"
+(no AI: only LiDAR, costmaps, collision_monitor and recovery), "memory": seconds, ...parameters of SocialGridCritic}}.
 """
 
 import argparse
@@ -200,47 +201,78 @@ def route(cost, start, goal):
 
 
 class Forecaster:
-    """Forecast of the node for ideal but noisy and late tracks: the same messages as on the robot."""
+    """The histories, networks, memory and messages of the node, behind a fusion that follows everybody it can see.
 
-    def __init__(self, models, profile):
+    As on the robot somebody is confirmed after three measurements and gets a new ID after 1.2 s without one.
+    """
+
+    def __init__(self, models, profile, memory_s=0.0):
         from stgcnn_core import NEAR_FAR, DualPredictor, JointPredictor
 
         backend = os.environ.get("SOCIAL_BACKEND", "tensorrt")
         self.predict = JointPredictor(models, backend) if profile == "jmid" else DualPredictor(models, backend, NEAR_FAR)
+        self.memory_s = memory_s
         self.reset()
 
     def reset(self):
-        self.tracks = {}
+        from memory import Memory
+        from tracking import FusedHistories
 
-    def __call__(self, stamp, measured, origin):
-        """measured: id -> xy. origin: of the robot. Returns the serialized grid."""
-        import closed_loop
-        from stgcnn_core import ETH
-        from tracking import extended, recent_motion
+        self.tracks, self.count, self.histories = {}, 0, FusedHistories()
+        self.memory = Memory(round(self.memory_s * NS)) if self.memory_s else None
 
-        rows = {}
+    def fused(self, stamp, measured):
+        from tracking import FusedPerson
+
         for key, xy in measured.items():
-            old = self.tracks.get(key)
-            if old is None or stamp - old[-1][0] > NS:
-                old = self.tracks[key] = []
-            old.append((stamp, np.asarray(xy, float)))
-            del old[:-80]
-        for key in list(self.tracks):
-            if stamp - self.tracks[key][-1][0] > 0.8 * NS:
-                del self.tracks[key]  # forgotten
-            elif len(self.tracks[key]) >= 4:
-                samples = self.tracks[key]
-                xy = samples[-1][1]
-                rows[key] = extended(samples, 10**8), extended(samples, ETH.step_ns), *recent_motion(extended(samples, 10**8)), xy
-        if not rows:
-            return closed_loop.serialized(stamp, [])
-        fine, coarse, v, turning, xy = (list(x) for x in zip(*rows.values()))
-        joint = hasattr(self.predict, "scenarios")
-        mean, cov, _ = self.predict(fine, coarse, v, turning, **({"keys": list(rows)} if joint else {}))
-        sent = [(key, mean[i][:13], v[i], bool(turning[i]), (mean[i], cov[i], bool(np.linalg.norm(v[i]) < 0.15),
-                 *([self.predict.scenarios[:, i]] if joint else []))) for i, key in enumerate(rows)]
-        closed_loop.CENTRE = np.asarray(origin, float)
-        return closed_loop.serialized(stamp, [m[:13] for m in mean], sent)
+            track = self.tracks.get(key)
+            if track is None:
+                self.count += 1
+                track = self.tracks[key] = [self.count, []]
+            track[1].append((stamp, np.asarray(xy, float)))
+            del track[1][:-6]
+        out = []
+        for key, (number, samples) in list(self.tracks.items()):
+            last, xy = samples[-1]
+            if stamp - last > (1.2 if len(samples) >= 3 else 0.4) * NS:
+                del self.tracks[key]
+            elif len(samples) >= 3:
+                t = np.array([(s - last) * 1e-9 for s, _ in samples])
+                p = np.array([q for _, q in samples])
+                off = t - t.mean()
+                v = off @ (p - p.mean(0)) / (off @ off)
+                deviation = max(0.15, 0.03 / np.sqrt(off @ off))
+                out.append(FusedPerson(id=number, xy=tuple(xy + v * (stamp - last) * 1e-9), velocity=tuple(v), tracking_state=1,
+                                       covariance=tuple(np.diag([.05**2, .05**2, deviation**2, deviation**2]).ravel()),
+                                       lidar_stamp=last, camera_stamp=None))
+        return out
+
+    def __call__(self, stamp, measured, origin, ways, reach):
+        """measured: ID -> xy. origin: of the robot. ways, reach: the scan. Returns the serialized grid."""
+        from rclpy.serialization import serialize_message
+        from stgcnn_core import DUAL, SAMPLES, raster
+        from stgcnn_node import dual_forecast, grid_message, remembered
+        from std_msgs.msg import Header
+
+        people, origin = self.fused(stamp, measured), np.asarray(origin, float)
+        if self.memory:
+            self.memory.scan(stamp, origin, np.arctan2(ways[:, 1], ways[:, 0]), np.where(reach > 5.99, np.inf, reach))
+            people = self.memory.back(stamp, people, self.histories)
+        ready, warm = self.histories.step(stamp, origin, people)
+        new = {str(p.id): p for p in people if str(p.id) in warm}
+        starts = {k: v for k, p in new.items() if (v := p.start_velocity(0.35)) is not None}
+        spreads = {k: new[k].spread(np.arange(SAMPLES) * 0.1) for k in starts}
+        paths, covs, _, messages = dual_forecast(self.predict, self.histories, stamp, ready, warm, starts, spreads)
+        if self.memory:
+            self.memory.learn(stamp, messages, self.histories)
+            more = remembered(self.memory.missing(stamp, origin, warm | {k: h[-1] for k, h in ready.items()}, self.histories))
+            paths, covs, messages = [*paths, *more[0]], [*covs, *more[1]], [*messages, *more[3]]
+        corner, costs, _ = raster(origin, np.reshape(paths, (-1, 13, 2)), np.reshape(covs, (-1, 13, 2, 2)), with_mask=False)
+        header = Header(frame_id="odom")
+        header.stamp.sec, header.stamp.nanosec = divmod(int(stamp), NS)
+        grid = grid_message(header, corner, costs, DUAL.step_ns)
+        grid.forecasts = messages
+        return serialize_message(grid)
 
 
 class Controller:
@@ -309,12 +341,30 @@ def suite(seed):
               for i in range(12)]
     yield "across", World((11, 11), []), people, (2.6, 3), (9, 3)
     yield "crossing", World((9, 6), []), crowd, (1, 3), (8, 3)
+    # Seen, then hidden by a panel for 1 to 2.5 s, and never looking at the robot. They come out on the way of the robot,
+    # stop there, or turn round. pillars: five people cross between three pillars.
+    for name in ("hidden_cross", "hidden_stop", "hidden_turn"):
+        meet, speed, hidden, ahead = u(6.0, 8.0), u(.8, 1.3), u(1.0, 2.5), u(1.0, 1.5)
+        cross, angle = np.array([1 + .45 * meet, 3.0]), side * np.pi / 2 + u(-.5, .5)
+        at = lambda t: cross + (meet - t) * speed * np.array([np.cos(angle), np.sin(angle)])  # noqa: E731,B023
+        begin, end = meet - ahead - hidden, meet - ahead
+        ends = [(1 - .6) * np.array([1 + .45 * t, 3.0]) + .6 * at(t) for t in (begin, end)]
+        n = max(int(np.linalg.norm(ends[1] - ends[0]) / .08), 2)
+        panel = [(*(q - .05), *(q + .05)) for q in ends[0] + np.linspace(-.05, 1.05, n)[:, None] * (ends[1] - ends[0])]
+        way = {"hidden_cross": [at(0), at(meet + 3)], "hidden_stop": [at(0), at((begin + end) / 2)],
+               "hidden_turn": [at(0), at((begin + end) / 2), at(0)]}[name]
+        yield name, World((11, 16), [tuple(v + 5 * (i % 2) for i, v in enumerate(p)) for p in panel]), [
+            Person([q + [0, 5] for q in way], speed, "blind")], (1, 8), (9, 8)
+    pillars = [(x - .2, y - .2, x + .2, y + .2) for x, y in ((3.2, 3 + side * 1.1), (4.8, 3 - side * 1.1), (6.2, 3 + side * 1.0))]
+    yield "pillars", World((9, 6), pillars), [Person([(u(3, 7), 0.4 if i % 2 else 5.6), (u(3, 7), 5.6 if i % 2 else 0.4)],
+                                                     u(.7, 1.2), "blind", begins=u(0, 5)) for i in range(5)], (1, 3), (8, 3)
 
 
 def drive(controller, forecaster, scene, seed, limit=45.0):
     name, world, people, start, goal = scene
     controller.restart(seed)
-    forecaster.reset()
+    if forecaster:
+        forecaster.reset()
     rng = np.random.default_rng(seed)
     goal = np.array(goal, float)
     pose, sent = np.array([*start, 0.0], float), np.zeros(3)  # commanded by MPPI and sent after smoother and monitor
@@ -367,7 +417,8 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
                 to = (p.xy - pose[:2]) @ turn
                 if (abs(np.arctan2(to[1], to[0])) < 0.575 and to[0] > 0.6 or np.linalg.norm(p.v) > 0.3) and world.seen(pose[:2], p.xy):
                     measured[i + 1] = p.xy + rng.normal(0, 0.03, 2)
-            pending.append((now + 120_000_000, forecaster(now, measured, pose[:2])))
+            if forecaster:
+                pending.append((now + 120_000_000, forecaster(now, measured, pose[:2], ways, reach)))
         grid = b""
         while pending and pending[0][0] <= now:
             grid = pending.pop(0)[1]
@@ -467,20 +518,21 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
 def run(args):
     settings = json.loads(args.settings.read_text())
     k, n = map(int, args.shard.split("/"))
-    os.environ.update(ROS_DOMAIN_ID=str(71 + k), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST")
+    os.environ.update(ROS_DOMAIN_ID=str(args.domain + k), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST")
     names = [s[0] for s in suite(0)]
     wanted = [(name, seed) for seed in range(args.first, args.first + args.seeds) for name in names if not args.only or name in args.only.split(",")][k::n]
     rows, forecasters = [], {}
     with tempfile.TemporaryDirectory() as folder, open(f"{args.out}-{k}.log", "wb") as log:
         for i, (label, extra) in enumerate(settings.items()):
             extra = dict(extra)
-            profile = extra.pop("profile", "jmid")
-            if profile not in forecasters:
-                forecasters[profile] = Forecaster(args.models, profile)
+            profile, memory_s = extra.pop("profile", "jmid"), extra.pop("memory", 0.0)
+            if profile != "none":
+                forecaster = forecasters.get(profile) or forecasters.setdefault(profile, Forecaster(args.models, profile))
+                forecaster.memory_s = memory_s
             controller = Controller(args.program, folder, i, extra, log)
             for name, seed in wanted:
                 scene = next(s for s in suite(seed) if s[0] == name)
-                rows.append({"configuration": label, **drive(controller, forecasters[profile], scene, seed)})
+                rows.append({"configuration": label, **drive(controller, forecaster if profile != "none" else None, scene, seed)})
             controller.close()
     with open(f"{args.out}-{k}.pkl", "wb") as handle:
         pickle.dump(rows, handle)
@@ -518,6 +570,7 @@ if __name__ == "__main__":
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--only", default="")
     parser.add_argument("--shard", default="0/1")
+    parser.add_argument("--domain", type=int, default=71, help="ROS domain of the first shard; runs at the same time need others")
     parser.add_argument("--detail", action="store_true")
     args = parser.parse_args()
     if args.command == "show":

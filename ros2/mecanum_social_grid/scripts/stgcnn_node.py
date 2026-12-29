@@ -12,6 +12,7 @@ from time import perf_counter
 import numpy as np
 import rclpy
 from markers import markers
+from memory import Memory
 from movers import Movers
 from mecanum_social_grid.msg import SocialDecision, TimedGrid, TrackForecast
 from nav_msgs.msg import OccupancyGrid
@@ -168,6 +169,18 @@ def dual_forecast(predict, tracker, stamp, ready, warm, starts=None, spreads=Non
     return paths, covs, rows, messages + newcomers
 
 
+def remembered(kept):
+    """Grid paths and covariances, dashboard rows and messages of people out of sight, as dual_forecast() gives them."""
+    paths, covs, rows, messages = [], [], [], []
+    for key, now in kept.items():
+        velocity = (now.mean[5] - now.mean[0]) / 0.5
+        paths.append(now.mean[PLANES])
+        covs.append(now.cov[PLANES])
+        rows.append({"id": key, "xy": now.mean[0].tolist(), "path": now.mean[2:25:2].tolist()})
+        messages.append(dual_message(key, velocity, False, now.mean, now.cov, now.scenarios))
+    return paths, covs, rows, messages
+
+
 def pose(tf):
     from depth_geometry import transform
 
@@ -250,6 +263,12 @@ class SocialForecast(Node):
         self.lidar_movers = self.declare_parameter("social_lidar_movers", False).value
         if self.lidar_movers and self.source != "fused":
             raise ValueError("social_lidar_movers needs social_source fused")
+        # Seconds for which somebody who walked out of sight is still expected where their last forecast says, see memory.py.
+        self.memory_s = self.declare_parameter("social_memory", 0.0).value
+        if not 0 <= self.memory_s <= 4.0:
+            raise ValueError("social_memory must be 0 to 4 s: the forecast ends at 4.8 s")
+        if self.memory_s and not self.profile.joint:
+            raise ValueError(f"social_memory needs a forecast with uncertainty over 4.8 s, {self.profile.name} has none")
         self.last_center = [0.0, 0.0]
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
@@ -276,8 +295,6 @@ class SocialForecast(Node):
                 FusedObjectArray, FUSED_TOPIC, self.receive, 1
             )
             topic = self.humans.topic_name
-            if self.lidar_movers:
-                self.scans = self.create_subscription(LaserScan, "/scan", self.receive_scan, qos_profile_sensor_data)
         else:
             self.dilate = self.declare_parameter("depth_dilate", True).value
             self.calibration = self.create_subscription(
@@ -290,6 +307,8 @@ class SocialForecast(Node):
             self.create_timer(1.0, self.match_image_qos)
             self.match_image_qos()
             topic = self.images.topic_name
+        if self.lidar_movers or self.memory_s:
+            self.scans = self.create_subscription(LaserScan, "/scan", self.receive_scan, qos_profile_sensor_data)
         self.create_timer(0.01, self.process)
         self.create_timer(0.05, self.report_waiting)
         self.get_logger().info(
@@ -363,6 +382,7 @@ class SocialForecast(Node):
         self.tracker = new_tracker(self.profile, self.source, self.fused_ids)
         self.pending = deque(maxlen=5)
         self.movers = Movers() if self.lidar_movers else None
+        self.memory = Memory(round(self.memory_s * 1e9)) if self.memory_s else None
         self.scan_queue = deque(maxlen=20)
         self.info = None
         self.last_stamp = 0
@@ -379,11 +399,11 @@ class SocialForecast(Node):
         self.get_logger().warning(reason, throttle_duration_sec=3.0)
 
     def receive_scan(self, msg):
-        if self.movers is not None and msg.header.frame_id:
+        if (self.movers is not None or self.memory is not None) and msg.header.frame_id:
             self.scan_queue.append(msg)
 
-    def walkers(self, stamp, msg, transform):
-        """IDs of LiDAR-only walkers in msg. Scans wait here until odometry reaches them."""
+    def read_scans(self, stamp):
+        """Scans in odom for the walkers and the memory. They wait here until odometry reaches them."""
         while self.scan_queue:
             scan = self.scan_queue[0]
             when = Time.from_msg(scan.header.stamp)
@@ -398,12 +418,20 @@ class SocialForecast(Node):
             ranges = np.asarray(scan.ranges, float)
             angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
             hit = np.isfinite(ranges) & (ranges > 0.15) & (ranges < 7.0)
-            r, a, q = ranges[hit], angles[hit], laser.rotation
+            q, origin = laser.rotation, np.array([laser.translation.x, laser.translation.y])
             # First two rows of the rotation, so a LiDAR mounted upside down is right as well.
-            x, y = r * np.cos(a), r * np.sin(a)
-            self.movers.scan(when.nanoseconds, np.stack([
-                laser.translation.x + (1 - 2 * (q.y**2 + q.z**2)) * x + 2 * (q.x * q.y - q.w * q.z) * y,
-                laser.translation.y + 2 * (q.x * q.y + q.w * q.z) * x + (1 - 2 * (q.x**2 + q.z**2)) * y], 1))
+            x, y = np.cos(angles), np.sin(angles)
+            ways = np.stack([(1 - 2 * (q.y**2 + q.z**2)) * x + 2 * (q.x * q.y - q.w * q.z) * y,
+                             2 * (q.x * q.y + q.w * q.z) * x + (1 - 2 * (q.x**2 + q.z**2)) * y], 1)
+            if self.movers is not None:
+                self.movers.scan(when.nanoseconds, origin + ranges[hit, None] * ways[hit])
+            if self.memory is not None:
+                # Too near, 0 or NaN is no measurement: it never shows that a place is empty.
+                told = ranges > 0.15
+                self.memory.scan(when.nanoseconds, origin, np.arctan2(ways[told, 1], ways[told, 0]), ranges[told])
+
+    def walkers(self, stamp, msg, transform):
+        """IDs of LiDAR-only walkers in msg."""
         p, q = transform.translation, transform.rotation
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y**2 + q.z**2))
         unnamed = [o for o in msg.objects if o.class_id != 1 or o.semantic_confidence < 0.25]
@@ -478,6 +506,7 @@ class SocialForecast(Node):
         start = perf_counter()
         people = None
         try:
+            self.read_scans(stamp)
             if self.source == "yolo_rgbd":
                 # The detector already localized all people in odom. No raw images,
                 # point cloud, second camera TF lookup or geometry pass in Python.
@@ -499,8 +528,10 @@ class SocialForecast(Node):
                 points = read_depth(msg, self.info, optical, robot[2], self.dilate)
             sensed = perf_counter()
             native = isinstance(self.tracker, FusedHistories)
+            if native and self.memory is not None:
+                people = self.memory.back(stamp, people, self.tracker)
             ready, warm = self.tracker.step(stamp, center, people if native else points)
-            starts, spreads = {}, {}
+            starts, spreads, unseen = {}, {}, []
             if native and self.warm_start and self.profile.history_ns == STEP_NS:
                 new = {str(p.id): p for p in people if str(p.id) in warm}
                 starts = {key: p.start_velocity(self.warm_start_std) for key, p in new.items()}
@@ -512,6 +543,11 @@ class SocialForecast(Node):
             if self.profile.joint:
                 paths, covs, tracks, messages = dual_forecast(
                     self.predict, self.tracker, stamp, ready, warm, starts, spreads)
+                if self.memory is not None:
+                    self.memory.learn(stamp, messages, self.tracker)
+                    more = remembered(self.memory.missing(
+                        stamp, center, warm | {key: h[-1] for key, h in ready.items()}, self.tracker))
+                    paths, covs, unseen, messages = [*paths, *more[0]], [*covs, *more[1]], more[2], [*messages, *more[3]]
                 origin, costs, mask = self.predict.raster(center, paths, covs, with_mask=with_mask)
             else:
                 if self.predict.stateful is True:
@@ -596,6 +632,7 @@ class SocialForecast(Node):
                         else {"forecast_source": "hold"})}
                     for (key, xy), path in zip(warm.items(), paths)
                 ],
+                "unseen": unseen,
                 "heights_m": heights,
                 "sensors": sensors,
                 "detections": len(points),
@@ -605,7 +642,7 @@ class SocialForecast(Node):
                 "measurement_age_ms": {
                     key: round((stamp - self.tracker.samples[key][-1][0]) / 1e6, 1) for key in (*ready, *warm)
                 } if native else None,
-                "dropped": len(points) - len(paths) + self.tracker.coasting,
+                "dropped": len(points) - (len(paths) - len(unseen)) + self.tracker.coasting,
                 "rejected": self.rejected,
                 "age_ms": age / 1e6,
                 "sensing_ms": sensing_ms,

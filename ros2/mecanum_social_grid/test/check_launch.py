@@ -82,13 +82,13 @@ class LaunchTests(unittest.TestCase):
     def test_forecast_ablation_switches_reach_the_node(self):
         from dynamuhsim_control.social_launch import forecaster_actions
 
-        names = ("social_fused_ids", "social_warm_start", "social_warm_start_std")
-        self.assertEqual([self.drive_context()[k] for k in names], ["true", "true", "0.35"])
+        names = ("social_fused_ids", "social_warm_start", "social_warm_start_std", "social_memory")
+        self.assertEqual([self.drive_context()[k] for k in names], ["true", "true", "0.35", "0.0"])
         share = Path(get_package_share_directory("mecanum_social_grid"))
         describe = runpy.run_path(str(share / "launch/social_depth.launch.py"))["generate_launch_description"]
-        for values, typed in ((("true", "true", "0.35"), (True, True, 0.35)),
-                              (("false", "true", "0.35"), (False, True, 0.35)),
-                              (("true", "false", "0.5"), (True, False, 0.5))):
+        for values, typed in ((("true", "true", "0.35", "0.0"), (True, True, 0.35, 0.0)),
+                              (("false", "true", "0.35", "0.0"), (False, True, 0.35, 0.0)),
+                              (("true", "false", "0.5", "2.5"), (True, False, 0.5, 2.5))):
             context = LaunchContext()
             context.launch_configurations.update(self.drive_context(**dict(zip(names, values))))
             group, = forecaster_actions(context)
