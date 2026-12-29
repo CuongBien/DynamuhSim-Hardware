@@ -29,6 +29,7 @@ Lái hằng ngày thì `near_far` đã chỉnh vẫn hợp hơn. Dùng `jmid_ris
 Dựa trên: [SICNav-Diffusion](https://arxiv.org/abs/2503.08858) cho dự báo chung,
 [DRA-MPPI](https://arxiv.org/abs/2506.21205) cho MPPI xét rủi ro,
 [RACP](https://arxiv.org/html/2402.17387v2) và [Branch MPC với CVaR](https://arxiv.org/pdf/2109.05128) cho kế hoạch dự phòng.
+Sơ đồ, công thức và trọng số: [SO_DO_JMID.md](SO_DO_JMID.md).
 Mã viết riêng cho robot này: [risk.hpp](../ros2/mecanum_social_grid/src/risk.hpp),
 [escape.hpp](../ros2/mecanum_social_grid/src/escape.hpp), [courtesy.hpp](../ros2/mecanum_social_grid/src/courtesy.hpp).
 
@@ -61,6 +62,11 @@ Robot đếm số người dự kiến gặp, trung bình trên 20 kịch bản.
 - **Được:** đoàn cắt ngang thì robot dừng trước luồng người, chờ qua hết rồi đi, không chen vào giữa.
 - **Chưa được:** đoàn đi ngược chiều trong hành lang hẹp. Robot dạt ngang chỉ khoảng 0,19 m/s, thường không kịp ra mép trước khi họ tới.
   Đứng kẹt giữa hai làn còn làm phiền người hơn đi tiếp, nên bản đang dùng không nép trong trường hợp đó.
+
+## Người bị che khuất
+
+`social_memory:=2.5`, bật sẵn. Người đang đi mà mất dấu vẫn nằm trong 20 kịch bản ở nơi dự báo cuối cùng nói, tối đa 2,5 s, trừ khi LiDAR thấy chỗ đó
+trống. Cách làm và số đo cho cả JMID, Near-Far và robot không có AI: [BAO_CAO_MAT_DAU.md](BAO_CAO_MAT_DAU.md).
 
 ## Kết quả
 
@@ -95,6 +101,7 @@ Trong ngoặc là khoảng tin cậy 95 % của mức chênh so với `near_far`
 
 12 cảnh: người đứng chắn, đối đầu, nhóm nói chuyện, cửa, thùng chưa có trên bản đồ, lối bị bịt, người đứng sau lưng, ba cảnh 12 người, cắt ngang.
 4 lần gieo mới mỗi cảnh, 48 lượt mỗi bản. Có LiDAR, costmap, `collision_monitor` và phần hồi phục của Nav2.
+Đo khi chưa có phần nhớ người bị che, với bản mô phỏng cũ quên người sau 0,8 s. Số đo mới: [BAO_CAO_MAT_DAU.md](BAO_CAO_MAT_DAU.md).
 
 | | Tới đích trong 45 s | Thời gian | Chạm tường | Chạm người khi robot đang chạy |
 |---|---|---|---|---|

@@ -6,6 +6,8 @@
 **Kết luận:** dự báo chính xác hơn rõ và đủ nhẹ cho Orin Nano, nhưng robot **không** né người tốt hơn `near_far`
 khi cả hai được chỉnh ngưỡng cùng cách.
 
+Người bị che khuất vẫn được chờ thêm 2,5 s (`social_memory`), xem [BAO_CAO_MAT_DAU.md](BAO_CAO_MAT_DAU.md).
+
 ## Cách hoạt động
 
 Theo ý tưởng của [SICNav-Diffusion](https://arxiv.org/abs/2503.08858) ([mã nguồn](https://github.com/sepsamavi/safe-interactive-crowdnav)).

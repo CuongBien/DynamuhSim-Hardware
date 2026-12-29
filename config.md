@@ -157,6 +157,7 @@ File: `include/microros/config.h`, `include/config/settings.h`, `include/config/
 - Giới hạn lùi `min_velocity[0]` của `velocity_smoother` phải âm. Đặt bằng 0 thì bước lùi thoát kẹt bị chặn.
 - Giới hạn ngang phải khớp giữa MPPI `vy_max` và `velocity_smoother`. Smoother bằng 0 thì robot không bao giờ đi ngang.
 - `predictive` chỉ chạy với `mppi`. `dual` là V4 (hai checkpoint, dùng độ bất định), `full52` là V3 để đối chứng. `cv8`, `tutr`, `imm` cũng dùng bộ né V3. `eth` phải dùng `social_planning:=grid`. Xem [SOCIAL_V4](docs/SOCIAL_V4.md).
+- `social_memory` (2,5 s, bật sẵn với `near_far`, `jmid`, `jmid_risk`) giữ người đang đi mà bị khuất trong dự báo. Không nâng `MAX_GAP_NS` thay cho nó, xem [BAO_CAO_MAT_DAU](docs/BAO_CAO_MAT_DAU.md).
 
 ## 5. Nav2 và MPPI
 

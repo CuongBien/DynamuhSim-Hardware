@@ -24,6 +24,11 @@
   cách robot tối đa 5 m, bán kính tối đa 0,42 m, và đang ở chỗ mà các lần quét trước là sàn trống.
 - Quy tắc nằm ở [movers.py](../ros2/mecanum_social_grid/scripts/movers.py).
 
+## Người bị che khuất
+
+`social_memory:=2.5`, bật sẵn với `near_far`, `jmid` và `jmid_risk`. Người đang đi mà mất dấu vẫn được chờ ở nơi dự báo cuối cùng nói, tối đa 2,5 s.
+Trước đây họ biến khỏi kế hoạch sau 0,5 s. `social_memory:=0` trở lại cách cũ. Cách làm và số đo: [BAO_CAO_MAT_DAU.md](BAO_CAO_MAT_DAU.md).
+
 ## Kết quả
 
 Tập validation của THÖR-MAGNI (ngày 170522, 10 phiên), cảm biến mô phỏng. Tập test chưa được mở.
