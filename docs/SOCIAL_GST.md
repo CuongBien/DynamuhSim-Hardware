@@ -234,6 +234,8 @@ Trong [social_gst_eval](social_gst_eval):
 - Người trong dữ liệu không phản ứng với robot.
 - Validation và test của THÖR-MAGNI đều quay trong một phòng, mỗi ngày 10 phiên.
 - Người đi tới rồi né sang phải của robot: GST tới gần hơn V4 khoảng 10 cm. Bất định trung thực làm bộ né chờ lâu hơn mới tin người đã chọn bên.
+- `near_far` ở đây là bản tại commit `5a35876`. Nhánh `feat/near-far-forecast` sau đó đã đổi ngưỡng bộ né (`6c092a4`) và báo cáo ít va chạm hơn. Bản mới chưa
+  được so với GST, và các ngưỡng mới chưa được thử với dự báo của GST.
 - Mỗi cảnh vòng kín chỉ chạy một seed. Tỉ lệ va chạm có sai số khoảng 4 điểm phần trăm.
 - Engine TensorRT chưa được build. `setup_social.sh` so engine với bản CPU và dừng nếu lệch. Khi đó dùng tạm `social_profile:=dual`.
 - Máy phát triển không có CUDA, nên chưa chạy qua node theo dõi LiDAR và YOLO thật.
