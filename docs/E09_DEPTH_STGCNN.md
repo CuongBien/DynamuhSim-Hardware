@@ -94,6 +94,7 @@ Tham số chỉ đọc trong phiên, độc lập với `social_mode`, `social_b
 |---|---|---|---|---|
 | `full52` | `stgcnn.onnx`, đầu vào đềximét | 100 ms | 0,7 s | 1,2 s |
 | `eth` | [ONNX ETH](../ros2/mecanum_social_grid/model/stgcnn_eth.onnx), đầu vào mét | 400 ms | 2,8 s | 4,8 s |
+| `near_far` | Full52 và [mạng xa](../ros2/mecanum_social_grid/model/NOTICE-FAR.md), xem [gần và xa](GAN_XA.md) | 100 ms và 400 ms | 0,7 s và 2,8 s | 4,8 s |
 | `cv8` | Không có. Hồi quy vận tốc không đổi trên 8 điểm | 100 ms | 0,7 s | 1,2 s |
 | `tutr` | [ONNX TUTR](../ros2/mecanum_social_grid/model/NOTICE-TUTR.md), đầu vào mét | 100 ms | 0,7 s | 1,2 s |
 | `full52_robust` | [Full52 train lại](../ros2/mecanum_social_grid/model/NOTICE-ROBUST.md), đầu vào đềximét | 100 ms | 0,7 s | 1,2 s |

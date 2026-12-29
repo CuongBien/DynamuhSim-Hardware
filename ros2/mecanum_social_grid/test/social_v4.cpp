@@ -90,6 +90,31 @@ int main()
   const auto z = zones(chosen, people, cfg);
   const double straight = penalty(chosen, z, 1.75, [](double t) {return Point{.4*t, 0.};});
   const double aside = penalty(chosen, z, 1.75, [](double t) {return Point{.33*t, -.2*t};});
+  // Near and far horizon. Somebody who will cross in about 2.5 s: planned for, once that has lasted, without a stop.
+  Config two = cfg;
+  two.near = 1.5;
+  two.far_enter = .3;
+  two.far_confirm = .3;
+  two.far_speed = .5;
+  CHECK(two.valid() && cfg.near_steps() == steps && two.near_steps() == 15);
+  auto ahead = [&](const Grid & g, Memory & k, double stamp, const Config & with) {
+      return plan(path, .4, read(g, .1), with, stamp, k, free);
+    };
+  const auto later = scene(1.2, -2., 0., .75, .05), soon = scene(.7, -.9, 0., .75, .05);
+  Memory once, far, near;
+  CHECK(ahead(later, once, 1., cfg).ref.active);  // one horizon reacts to the first message
+  CHECK(!ahead(later, far, 1., two).ref.active && !ahead(later, far, 1.2, two).ref.active);
+  d = ahead(later, far, 1.35, two);
+  CHECK(d.ref.active && !d.immediate && d.ref.speed >= .5*two.cruise - 1.e-9);
+  d = ahead(soon, near, 1., two);  // close: at once, and as slow as it takes
+  CHECK(d.ref.active && d.immediate && d.ref.speed < .5*two.cruise);
+  // A gap in the evidence starts the wait again, and so does another person.
+  Memory gap;
+  CHECK(!ahead(later, gap, 1., two).ref.active && !ahead(scene(3., 3., 0., .5), gap, 1.2, two).ref.active);
+  CHECK(!ahead(later, gap, 1.4, two).ref.active && ahead(later, gap, 1.75, two).ref.active);
+  Config bad_horizon = two;
+  bad_horizon.near = .2;
+  CHECK(!bad_horizon.valid());
   std::cout << "penalty straight " << straight << " aside " << aside << "\n";
   CHECK(aside + .3 < straight);
   return 0;

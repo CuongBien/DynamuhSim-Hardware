@@ -61,12 +61,12 @@ def markers(header, state, radius):
     profile = state.get("social_profile", "full52")
     model = {"cv": "Constant velocity", "tutr": "TUTR", "imm": "Kalman CV+CT"}.get(state.get("model"), "Social-STGCNN")
     seen_s, horizon_s = state.get("history_s", 7 * step_s), state.get("horizon_s", 12 * step_s)
-    dual = profile == "dual"
+    dual = profile in ("dual", "near_far")
     caption = (
         f"{source}"
         f"{model} {profile} | {'TensorRT GPU' if state.get('backend') == 'tensorrt' else 'CPU reference'} | {route}\n"
         f"{health} | AI moving: {moving} | held: {len(state['tracks']) - moving} | warming: {state.get('warming', 0)}\n"
-        f"{seen_s:.1f} s observed -> {horizon_s:.1f} s ahead{' | Full52 + ETH, 5 channels' if dual else ''}\n"
+        f"{seen_s:.1f} s observed -> {horizon_s:.1f} s ahead{' | Full52 + far STGCNN, 5 channels' if profile == 'near_far' else ' | Full52 + ETH, 5 channels' if dual else ''}\n"
         f"{timing}\n"
         + ("GRAY: observed | GREEN: now | ORANGE: predicted | ellipses: where 50 % of people end up"
            if dual else "GRAY: observed | GREEN: now | ORANGE: predicted | discs: occupancy radius")

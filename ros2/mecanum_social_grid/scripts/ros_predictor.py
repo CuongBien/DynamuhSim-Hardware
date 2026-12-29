@@ -22,8 +22,8 @@ def load_predictor(name, imm_config=""):
     if name == "imm":
         path = Path(imm_config).expanduser() if imm_config else share / "config/imm.yaml"
         return Imm(Config.load(yaml.safe_load(path.read_text())))
-    if name == DUAL.name:
-        return DualPredictor(share / "model")
+    if PROFILES[name].joint:
+        return DualPredictor(share / "model", profile=PROFILES[name])
     path = share / "model" / PROFILES[name].filename
     return MODELS[PROFILES[name].model](path)
 

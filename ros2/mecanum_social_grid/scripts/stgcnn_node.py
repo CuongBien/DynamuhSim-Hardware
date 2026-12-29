@@ -12,13 +12,14 @@ from time import perf_counter
 import numpy as np
 import rclpy
 from markers import markers
+from movers import Movers
 from mecanum_social_grid.msg import SocialDecision, TimedGrid, TrackForecast
 from nav_msgs.msg import OccupancyGrid
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import Header, String
 from ros_predictor import configured_predictor, load_predictor
 from stgcnn_core import (
@@ -134,7 +135,7 @@ def dual_forecast(predict, tracker, stamp, ready, warm, starts=None, spreads=Non
     new people stay where they are, on the grid only.
     """
     t = np.arange(0, 25, 2) * 0.1
-    still = np.interp(t, np.arange(13) * 0.4, np.r_[0.0, STILL_SIGMA])
+    still = np.interp(t, np.arange(13) * 0.4, np.r_[0.0, predict.blend.still if getattr(predict, "blend", None) else STILL_SIGMA])
     waiting = ((still**2) + TRACK_SIGMA**2)[:, None, None] * np.eye(2)
     fresh = new_people(predict, warm, starts or {}, spreads or {})
     paths = [fresh[key][0][PLANES] if key in fresh else np.tile(xy, (13, 1)) for key, xy in warm.items()]
@@ -170,8 +171,11 @@ HUMAN_TOPIC = "/perception/human_detections"
 FUSED_TOPIC = "/perception/fused_objects"
 
 
-def fused_points(msg):
-    """Confirmed/coasted fused people (CLASS_PERSON with live semantic confidence) in odom, as FusedPerson."""
+def fused_points(msg, walkers=()):
+    """Confirmed/coasted fused people (CLASS_PERSON with live semantic confidence) in odom, as FusedPerson.
+
+    walkers: IDs that count as people without a name from YOLO, see movers.py.
+    """
     if msg.header.frame_id != "odom":
         raise ValueError("Expected fused objects in odom")
     people = []
@@ -179,7 +183,7 @@ def fused_points(msg):
         # TRACKING_TENTATIVE=0; CLASS_PERSON=1
         if obj.tracking_state == 0:
             continue
-        if obj.class_id != 1 or obj.semantic_confidence < 0.25:
+        if (obj.class_id != 1 or obj.semantic_confidence < 0.25) and obj.id not in walkers:
             continue
         p, v = obj.position, obj.velocity
         if all(map(math.isfinite, (p.x, p.y))):
@@ -233,6 +237,10 @@ class SocialForecast(Node):
         self.warm_start_std = self.declare_parameter("social_warm_start_std", 0.35).value
         if not (math.isfinite(self.warm_start_std) and self.warm_start_std > 0):
             raise ValueError("social_warm_start_std must be positive")
+        # People beside or behind the robot, whom only the LiDAR sees. Off: only people named by YOLO, as before.
+        self.lidar_movers = self.declare_parameter("social_lidar_movers", False).value
+        if self.lidar_movers and self.source != "fused":
+            raise ValueError("social_lidar_movers needs social_source fused")
         self.last_center = [0.0, 0.0]
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
@@ -259,6 +267,8 @@ class SocialForecast(Node):
                 FusedObjectArray, FUSED_TOPIC, self.receive, 1
             )
             topic = self.humans.topic_name
+            if self.lidar_movers:
+                self.scans = self.create_subscription(LaserScan, "/scan", self.receive_scan, qos_profile_sensor_data)
         else:
             self.dilate = self.declare_parameter("depth_dilate", True).value
             self.calibration = self.create_subscription(
@@ -343,6 +353,8 @@ class SocialForecast(Node):
         self.last_output_stamp = None
         self.tracker = new_tracker(self.profile, self.source, self.fused_ids)
         self.pending = deque(maxlen=5)
+        self.movers = Movers() if self.lidar_movers else None
+        self.scan_queue = deque(maxlen=20)
         self.info = None
         self.last_stamp = 0
 
@@ -356,6 +368,37 @@ class SocialForecast(Node):
     def reject(self, reason):
         self.rejected += 1
         self.get_logger().warning(reason, throttle_duration_sec=3.0)
+
+    def receive_scan(self, msg):
+        if self.movers is not None and msg.header.frame_id:
+            self.scan_queue.append(msg)
+
+    def walkers(self, stamp, msg, transform):
+        """IDs of LiDAR-only walkers in msg. Scans wait here until odometry reaches them."""
+        while self.scan_queue:
+            scan = self.scan_queue[0]
+            when = Time.from_msg(scan.header.stamp)
+            try:
+                laser = self.tf.lookup_transform("odom", scan.header.frame_id, when).transform
+            except TransformException:
+                if 0 <= stamp - when.nanoseconds < 10**9:
+                    break
+                self.scan_queue.popleft()
+                continue
+            self.scan_queue.popleft()
+            ranges = np.asarray(scan.ranges, float)
+            angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+            hit = np.isfinite(ranges) & (ranges > 0.15) & (ranges < 7.0)
+            r, a, q = ranges[hit], angles[hit], laser.rotation
+            # First two rows of the rotation, so a LiDAR mounted upside down is right as well.
+            x, y = r * np.cos(a), r * np.sin(a)
+            self.movers.scan(when.nanoseconds, np.stack([
+                laser.translation.x + (1 - 2 * (q.y**2 + q.z**2)) * x + 2 * (q.x * q.y - q.w * q.z) * y,
+                laser.translation.y + 2 * (q.x * q.y + q.w * q.z) * x + (1 - 2 * (q.x**2 + q.z**2)) * y], 1))
+        p, q = transform.translation, transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y**2 + q.z**2))
+        unnamed = [o for o in msg.objects if o.class_id != 1 or o.semantic_confidence < 0.25]
+        return self.movers.select(stamp, unnamed, (p.x, p.y, yaw))
 
     def receive_info(self, msg):
         prev = self.info
@@ -435,7 +478,8 @@ class SocialForecast(Node):
             elif self.source == "fused":
                 p = base.transform.translation
                 center = np.array([p.x, p.y])
-                people = fused_points(msg)
+                walkers = self.walkers(stamp, msg, base.transform) if self.movers is not None else ()
+                people = fused_points(msg, walkers)
                 points = [person.xy for person in people]
             else:
                 from depth_geometry import read_depth
@@ -452,11 +496,11 @@ class SocialForecast(Node):
                 new = {str(p.id): p for p in people if str(p.id) in warm}
                 starts = {key: p.start_velocity(self.warm_start_std) for key, p in new.items()}
                 starts = {key: velocity for key, velocity in starts.items() if velocity is not None}
-                if self.profile is DUAL:
+                if self.profile.joint:
                     spreads = {key: new[key].spread(np.arange(SAMPLES) * 0.1) for key in starts}
                     starts = {key: velocity for key, velocity in starts.items() if spreads[key] is not None}
             with_mask = bool(self.mask.get_subscription_count())
-            if self.profile is DUAL:
+            if self.profile.joint:
                 paths, covs, tracks, messages = dual_forecast(
                     self.predict, self.tracker, stamp, ready, warm, starts, spreads)
                 origin, costs, mask = self.predict.raster(center, paths, covs, with_mask=with_mask)
@@ -509,6 +553,7 @@ class SocialForecast(Node):
                     "frame": msg.header.frame_id,
                     "total_objects": len(msg.objects),
                     "forecast_candidates": len(points),
+                    "lidar_walkers": len(walkers),
                 }}
             else:
                 height = float(optical[0][2] - robot[2])
@@ -591,7 +636,7 @@ def self_test_dual(predict):
 def main():
     if sys.argv[1:2] == ["--self-test"]:
         predict = load_predictor(sys.argv[2] if len(sys.argv) > 2 else "full52")
-        if predict.profile is DUAL:
+        if predict.profile.joint:
             self_test_dual(predict)
             return
         # Also exercise the native ROS message bindings in the deployed interpreter.

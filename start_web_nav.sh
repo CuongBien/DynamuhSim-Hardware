@@ -12,6 +12,7 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_profile:=dual     Full52 + ETH, 4.8 s with uncertainty (default), full52, cv8 constant velocity,
                            tutr, imm, full52_robust or tutr_robust 1.2 s with the V3 planner,
                            or eth 4.8 s (grid only)
+  social_profile:=near_far Full52 for acting now, far STGCNN trained on THÖR-MAGNI for planning ahead
   social_source:=fused     LiDAR + YOLO RGB-D tracking (default), yolo_rgbd, or depth
   rviz:=true              Open prediction demo view when social is enabled
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
@@ -75,7 +76,7 @@ if [[ "$SOCIAL_MODE" != off ]]; then
     echo "ETH is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
     exit 1
   fi
-  declare -A weights=([tutr]=tutr.onnx [full52_robust]=stgcnn_robust.onnx [tutr_robust]=tutr_robust.onnx)
+  declare -A weights=([near_far]=stgcnn_far.onnx [tutr]=tutr.onnx [full52_robust]=stgcnn_robust.onnx [tutr_robust]=tutr_robust.onnx)
   if [[ -n "${weights[$SOCIAL_PROFILE]:-}" && ! -s "$social_share/model/${weights[$SOCIAL_PROFILE]}" ]]; then
     echo "${weights[$SOCIAL_PROFILE]} is missing from $ROBOT_WS. Set DYNAMUHSIM_WS to the workspace built by setup_social.sh." >&2
     exit 1

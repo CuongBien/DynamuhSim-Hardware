@@ -20,6 +20,7 @@ Options:
                                               các profile còn lại dùng bộ né V3
   social_profile:=dual|full52|eth|cv8|tutr|imm  Full52 + ETH +4,8 s (mặc định), Full52 +1,2 s, ETH +4,8 s,
                                               CV8 vận tốc đều, TUTR hoặc IMM +1,2 s
+  social_profile:=near_far                      Full52 để phản ứng ngay, STGCNN xa train trên THÖR-MAGNI để lên kế hoạch, +4,8 s
   social_profile:=full52_robust|tutr_robust     Full52 hoặc TUTR train thêm với nhiễu của robot, +1,2 s
   social_source:=yolo_rgbd|depth               YOLO + depth căn chỉnh (mặc định) hoặc hình học cũ
   social_start_yolo:=false                     Dùng node YOLO ngoài đang phát /perception/human_detections
@@ -93,10 +94,10 @@ done
 
 [[ -z "$social_planning" || "$social_planning" == grid || "$social_planning" == predictive ]] || fail "social_planning phải là grid hoặc predictive."
 case "$social_profile" in
-  dual) history=0,7; horizon=4,8 ;;
+  dual|near_far) history=0,7; horizon=4,8 ;;
   full52|cv8|tutr|imm|full52_robust|tutr_robust) history=0,7; horizon=1,2 ;;  # 12 điểm cách nhau 100 ms, dùng bộ né V3
   eth) history=2,8; horizon=4,8 ;;
-  *) fail "social_profile phải là dual, full52, eth, cv8, tutr, imm, full52_robust hoặc tutr_robust." ;;
+  *) fail "social_profile phải là dual, near_far, full52, eth, cv8, tutr, imm, full52_robust hoặc tutr_robust." ;;
 esac
 command=(ros2 launch)
 if [[ "$synthetic" == true ]]; then
@@ -201,6 +202,7 @@ if [[ "$synthetic" == true || "$social_mode" != off ]]; then
   [[ -f "$social_share/launch/social_demo.launch.py" ]] || fail "Overlay cũ chưa có demo. Chạy lại bash setup_social.sh."
   [[ "$social_planning" != predictive || -f "$social_share/msg/SocialDecision.msg" ]] || fail "Workspace $robot_ws chưa có V3. Chạy lại bash setup_social.sh."
   [[ ! "$social_profile" =~ ^(dual|eth)$ || -s "$social_share/model/stgcnn_eth.onnx" ]] || fail "Workspace $robot_ws chưa có ETH. Chạy lại bash setup_social.sh."
+  [[ "$social_profile" != near_far || -s "$social_share/model/stgcnn_far.onnx" ]] || fail "Workspace $robot_ws chưa có near_far. Chạy lại bash setup_social.sh."
   [[ "$social_profile" != tutr || -s "$social_share/model/tutr.onnx" ]] || fail "Workspace $robot_ws chưa có TUTR. Chạy lại bash setup_social.sh."
   [[ "$social_profile" != full52_robust || -s "$social_share/model/stgcnn_robust.onnx" ]] || fail "Workspace $robot_ws chưa có full52_robust. Chạy lại bash setup_social.sh."
   [[ "$social_profile" != tutr_robust || -s "$social_share/model/tutr_robust.onnx" ]] || fail "Workspace $robot_ws chưa có tutr_robust. Chạy lại bash setup_social.sh."

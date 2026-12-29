@@ -114,7 +114,8 @@ int run_scene(
     if (i < 0) {continue;}
     auto & p = pose.pose.position;
     std::cout << p.x << ' ' << p.y << ' ' << yaw << ' ' << speed.linear.x << ' ' << speed.linear.y << ' '
-              << speed.angular.z << ' ' << last.action << '\n';
+              << speed.angular.z << ' ' << last.action << ' ' << last.track_id << ' ' << last.hypothesis << ' '
+              << last.ttc_s << ' ' << last.conflict_probability << '\n';
     p.x += .05 * (speed.linear.x * std::cos(yaw) - speed.linear.y * std::sin(yaw));
     p.y += .05 * (speed.linear.x * std::sin(yaw) + speed.linear.y * std::cos(yaw));
     yaw += speed.angular.z * .05;

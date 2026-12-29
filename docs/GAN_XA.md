@@ -1,0 +1,69 @@
+# Dự báo gần để hành động, dự báo xa để lập kế hoạch
+
+`social_profile:=near_far social_lidar_movers:=true`. Mặc định của robot vẫn là `dual`.
+**Mới chạy trong mô phỏng, chưa lái robot thật với người thật.**
+
+## Cách hoạt động
+
+| | Gần | Xa |
+|---|---|---|
+| Mạng | Full52, giữ nguyên | Social-STGCNN 8 bước vào, 12 bước ra, train trên THÖR-MAGNI và ETH/UCY |
+| Dùng cho | 0 đến 1,2 s | 1,2 đến 4,8 s, nối tiếp từ điểm 1,2 s của Full52 |
+| Robot làm gì | Xung đột trong `near_horizon`: xử lý ngay, được phép dừng hẳn | Xung đột xa hơn: chỉ chỉnh kế hoạch, không dừng hẳn |
+| Điều kiện | Xác suất va chạm từ 0,20 | Xác suất từ `far_enter`, kéo dài `far_confirm` giây, tốc độ không dưới `far_speed` × tốc độ thường |
+
+- Người ở gần luôn được xử lý trước người ở xa, kể cả khi xung đột xa có xác suất cao hơn.
+- `/social/decision` ghi `near` hoặc `far` ở trường `hypothesis`, để biết quyết định dựa vào dự báo nào.
+- Bốn ngưỡng nằm ở `NEAR_FAR` trong [social.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/social.py).
+
+## Camera và LiDAR
+
+- **Trong vùng nhìn của camera** (±0,50 rad, 0,8 đến 6 m): chỉ YOLO quyết định ai là người.
+- **Ngoài vùng đó**: `social_lidar_movers:=true` cho phép LiDAR thêm người. Vật phải di chuyển 0,3 đến 2,2 m/s,
+  cách robot tối đa 5 m, bán kính tối đa 0,42 m, và đang ở chỗ mà các lần quét trước là sàn trống.
+- Quy tắc nằm ở [movers.py](../ros2/mecanum_social_grid/scripts/movers.py).
+
+## Kết quả
+
+Tập validation của THÖR-MAGNI (ngày 170522, 10 phiên), cảm biến mô phỏng. Tập test chưa được mở.
+
+**Dự báo**, 4.228 cửa sổ, sai số vị trí trung bình (cm). Tới 1,2 s hai bản giống nhau.
+
+| | 2,4 s | 3,6 s | 4,8 s | Elip 80 % chứa vị trí thật |
+|---|---|---|---|---|
+| `dual` | 127 | 222 | 330 | 36 đến 51 % |
+| `near_far` | 126 | 212 | 308 | 59 đến 72 % |
+
+Theo điều người đó thật sự làm sau đó, ở 4,8 s: rẽ giảm 11 %, dừng giảm 21 %, đi thẳng tăng 14 %.
+
+**Vòng kín**, 153 tình huống có người, 91 lần sắp va chạm và 54 lần đường trống. Ngưỡng chọn trên 242 tình huống train.
+Trong ngoặc là khoảng tin cậy 95 % của mức chênh so với `dual`, tính theo phiên.
+
+| | Va chạm | Không kịp phản ứng | Nhường nhầm |
+|---|---|---|---|
+| `dual` | 34,0 % | 17,6 % | 85,2 % |
+| `near_far`, chỉ camera quyết định ai là người | 37,3 % (−1 đến +7) | 19,8 % (0 đến +6) | 66,7 % (−27 đến −9) |
+| `near_far` và `social_lidar_movers` | 30,7 % (−9 đến +2) | 3,3 % (−23 đến −7) | 66,7 % (−28 đến −8) |
+
+- Tách gần và xa giảm nhường nhầm. LiDAR ngoài vùng camera giảm số lần không kịp phản ứng. Nên bật cả hai.
+- Mức giảm va chạm chưa đủ chắc chắn.
+- Người trong dữ liệu không né robot, nên tỉ lệ va chạm cao hơn thực tế và chỉ dùng để so sánh.
+
+**Tốc độ** hai mạng và lưới trên GPU, p95: 1 người 3,1 ms, 4 người 4,8 ms, 12 người 5,6 ms. `dual` bằng như vậy.
+
+## Giới hạn
+
+- Trên bag thật khi robot chạy, bộ lọc LiDAR giảm vật bị nhầm là đang di chuyển từ 112 xuống 10 ID trong khoảng 22 phút.
+  Nó cũng chỉ giữ 5/11 ID là người thật ở phần đối chiếu với camera. Số nhầm còn lại chủ yếu là lan can và cột.
+- LiDAR chỉ thêm người đang đi. Người đứng yên ngoài vùng camera vẫn chỉ là vật cản trên costmap.
+- Một chỗ có người qua lại liên tục có thể bị coi là nền trong 15 giây.
+
+## Chạy
+
+```bash
+bash setup_social.sh        # build, gồm engine của mạng xa
+bash start_social_demo.sh --synthetic social_profile:=near_far
+bash start_web_nav.sh social_profile:=near_far social_lidar_movers:=true
+```
+
+Train lại mạng xa: [train_far.py](../ros2/mecanum_social_grid/tools/train_far.py).

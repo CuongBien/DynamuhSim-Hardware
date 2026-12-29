@@ -75,13 +75,14 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("social_mode", default_value="shadow", choices=["shadow", "mppi"]),
         DeclareLaunchArgument("social_planning", default_value="grid", choices=["grid", "predictive"]),
-        DeclareLaunchArgument("social_profile", default_value="dual", choices=["dual", "full52", "eth", "cv8", "tutr", "imm",
+        DeclareLaunchArgument("social_profile", default_value="dual", choices=["dual", "near_far", "full52", "eth", "cv8", "tutr", "imm",
                                        "full52_robust", "tutr_robust"]),
         DeclareLaunchArgument("social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"]),
         # Ablation of a 100 ms model: false,* is E0 (1678a65), true,false is E1, true,true is E2. Of dual: false,* is V4
         # (9a2e09c), true,true is V4+. Only the fused source uses them, but false also gives dual V4's fixed RGB-D noise.
         DeclareLaunchArgument("social_fused_ids", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("social_warm_start", default_value="true", choices=["true", "false"]),
+        DeclareLaunchArgument("social_lidar_movers", default_value="false", choices=["true", "false"]),
         DeclareLaunchArgument("social_warm_start_std", default_value="0.35"),
         DeclareLaunchArgument("social_imm_config", default_value=""),
         DeclareLaunchArgument("social_start_yolo", default_value="true", choices=["true", "false"]),
@@ -103,6 +104,7 @@ def generate_launch_description():
                 "social_source": LaunchConfiguration("social_source"),
                 "social_fused_ids": ParameterValue(LaunchConfiguration("social_fused_ids"), value_type=bool),
                 "social_warm_start": ParameterValue(LaunchConfiguration("social_warm_start"), value_type=bool),
+                "social_lidar_movers": ParameterValue(LaunchConfiguration("social_lidar_movers"), value_type=bool),
                 "social_warm_start_std": ParameterValue(LaunchConfiguration("social_warm_start_std"), value_type=float),
                 "social_imm_config": ParameterValue(LaunchConfiguration("social_imm_config"), value_type=str),
                 "use_sim_time": ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool),

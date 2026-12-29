@@ -11,9 +11,9 @@ import numpy as np
 
 import check_forecast  # also puts scripts/ on the path
 from ros_predictor import load_predictor
-from stgcnn_core import DUAL, MAX_TRACKS, PROFILES, SIZE
+from stgcnn_core import MAX_TRACKS, PROFILES, SIZE
 
-NAMES = ("full52", "tutr", "imm", "cv8", "full52_robust", "tutr_robust", "dual")
+NAMES = ("full52", "tutr", "imm", "cv8", "full52_robust", "tutr_robust", "dual", "near_far")
 SPEED = 0.8
 
 
@@ -55,8 +55,8 @@ class ProfileTests(unittest.TestCase):
         for f in grid.forecasts:
             fields = [f.x, f.y, [f.vx, f.vy], f.mean_x, f.mean_y, f.cov_xx, f.cov_xy, f.cov_yy]
             self.assertTrue(all(np.isfinite(v).all() for v in fields))
-            self.assertEqual({len(v) for v in fields[3:]}, {49 if node.profile is DUAL else 0})
-            if node.profile is DUAL:
+            self.assertEqual({len(v) for v in fields[3:]}, {49 if node.profile.joint else 0})
+            if node.profile.joint:
                 cov = np.array([[f.cov_xx, f.cov_xy], [f.cov_xy, f.cov_yy]]).transpose(2, 0, 1)
                 self.assertGreater(np.linalg.eigvalsh(cov).min(), 0)
         return grid, state

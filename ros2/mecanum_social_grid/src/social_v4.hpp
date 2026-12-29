@@ -98,12 +98,12 @@ struct Conflict
   int closest = 0;
 };
 
-inline Conflict conflict(const Curve & robot, const Person & p, double radius)
+inline Conflict conflict(const Curve & robot, const Person & p, double radius, int until = steps)
 {
   Conflict c;
   c.id = p.id;
   double first = 0., second = 0.;
-  for (int i = 0; i <= steps; ++i) {
+  for (int i = 0; i <= until; ++i) {
     const Point d = p.xy[i] - robot[i];
     const double distance = std::sqrt(d.squared());
     if (distance < c.distance) {c.distance = distance; c.tcpa = i*dt; c.closest = i;}
@@ -128,11 +128,12 @@ inline double radius_for(const Person & p, const Config & cfg, bool squeeze)
 }
 
 inline Conflict worst(
-  const Curve & robot, const std::vector<Person> & people, const Config & cfg, bool squeeze = false)
+  const Curve & robot, const std::vector<Person> & people, const Config & cfg, bool squeeze = false,
+  int until = steps)
 {
   Conflict result;
   for (const auto & p : people) {
-    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze));
+    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze), until);
     if (!result.id || c.probability > result.probability) {result = c;}
   }
   return result;
@@ -142,6 +143,8 @@ struct Memory
 {
   uint64_t id = 0;
   double last_conflict = -1., last_side = -1., side = 0., offset = 0., doubt = -1.;
+  uint64_t expected = 0;  // later conflict that is not acted on yet, seen since
+  double since = -1.;
 };
 
 struct Plan
@@ -149,6 +152,7 @@ struct Plan
   Reference ref;
   Conflict nominal;
   double left = -1.;  // chance that the person ends up on the robot's left
+  bool immediate = true;  // decided on the near forecast, otherwise planning ahead
 };
 
 template<class Clear>
@@ -164,14 +168,36 @@ Plan plan(
   speed = std::clamp(speed, 0., cfg.cruise);
   result.ref = v3::trial(path, speed, cfg.cruise, 0., cfg, start);
   const auto & keep = result.ref;
+  auto known = [&](uint64_t id) {
+      return id == memory.id && stamp >= memory.last_conflict && stamp - memory.last_conflict < 0.6;
+    };
   auto c = worst(keep.xy, people, cfg);
-  const bool recent = c.id == memory.id && stamp >= memory.last_conflict &&
-    stamp - memory.last_conflict < 0.6;
-  result.nominal = c;
-  if (c.probability < (recent ? leave : enter)) {
-    if (!recent) {memory = {};}
-    return result;
+  // The near forecast decides what to do now. Whoever is close comes before a likelier conflict later on.
+  const auto soon = worst(keep.xy, people, cfg, false, cfg.near_steps());
+  result.immediate = soon.probability >= (known(soon.id) ? leave : enter);
+  if (result.immediate && soon.id != c.id) {
+    c = conflict(keep.xy, *std::find_if(people.begin(), people.end(),
+        [&](const auto & p) {return p.id == soon.id;}), cfg.radius);
   }
+  const bool recent = known(c.id);
+  result.nominal = c;
+  // The far forecast is less certain, so it must be clearer and last before it changes the plan.
+  if (!result.immediate) {
+    if (c.probability < cfg.far_enter - (recent ? enter-leave : 0.)) {
+      if (!recent) {memory = {};}
+      return result;
+    }
+    if (!recent) {
+      const double since = memory.expected == c.id && stamp >= memory.since ? memory.since : stamp;
+      if (stamp-since < cfg.far_confirm - 1.e-6) {
+        memory = {};
+        memory.expected = c.id;
+        memory.since = since;
+        return result;
+      }
+    }
+  }
+  const double floor = result.immediate ? 0. : cfg.far_speed;
   const auto & person = *std::find_if(people.begin(), people.end(),
       [&](const auto & p) {return p.id == c.id;});
 
@@ -207,9 +233,10 @@ Plan plan(
   // Like people do: lean to one side and slow down, then commit once the other has chosen.
   const bool waiting = meeting && !person.standing && c.ttc > patience &&
     std::abs(intention-0.5) < revealed-0.5;
-  auto choice = v3::trial(path, speed, 0., 0., cfg, start);
+  auto choice = v3::trial(path, speed, cfg.cruise*floor, 0., cfg, start);
   bool found = false;
   auto slow_down = [&](double lowest) {
+      lowest = std::max(lowest, cfg.cruise*floor);
       for (int n = 19; n > 0 && !found; --n) {
         if (cfg.cruise*n/20. < lowest) {break;}
         auto candidate = v3::trial(path, speed, cfg.cruise*n/20., 0., cfg, start);
@@ -228,7 +255,7 @@ Plan plan(
           Point{0.50, 0.35}, Point{0.80, 0.35}, Point{0.80, 0.12}, Point{hint, creep}}) {
         if (waiting != (pass.x == hint && pass.y == creep)) {continue;}
         const double offset = sign*std::min(pass.x, cfg.lateral*steps*dt + std::max(0., start*sign));
-        auto candidate = v3::trial(path, speed, cfg.cruise*pass.y, offset, cfg, start);
+        auto candidate = v3::trial(path, speed, cfg.cruise*std::max(pass.y, floor), offset, cfg, start);
         if (!clear(candidate)) {continue;}
         // Slow enough never to reach a standing person is not a way past them.
         const auto line = v3::trial(path, cfg.cruise, cfg.cruise, offset, cfg, offset);
@@ -269,7 +296,7 @@ Plan plan(
   const bool moved = choice.offset != 0.;
   memory = {c.id, c.probability >= enter ? stamp : memory.last_conflict, moved ? stamp : memory.last_side,
     moved ? (choice.offset > 0. ? 1. : -1.) : memory.side, choice.offset,
-    moved && choice.offset*memory.side < 0. ? -1. : memory.doubt};
+    moved && choice.offset*memory.side < 0. ? -1. : memory.doubt, 0, -1.};
   choice.active = true;
   result.ref = choice;
   return result;

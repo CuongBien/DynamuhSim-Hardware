@@ -6,8 +6,13 @@ import yaml
 # Closed-loop MPPI tests: 6 starts yielding to a head-on person about 0.7 s later than 8, 10 gains nothing.
 DEFAULT_WEIGHT = 8.0
 
+# social_profile:=near_far, V4 planner. What happens within near_horizon seconds is acted on at once. A later conflict
+# only shapes the plan: it must be likelier (far_enter), last (far_confirm, s), and never stops the robot (far_speed,
+# part of the cruise speed). Without these every conflict in the next 3.5 s counts the same, as in dual.
+NEAR_FAR = {"near_horizon": 1.5, "far_enter": 0.30, "far_confirm": 0.3, "far_speed": 0.5}
 
-def add_social_critic(params, weight, planning="grid", model_veto=True):
+
+def add_social_critic(params, weight, planning="grid", model_veto=True, horizons=None):
     if planning not in ("grid", "predictive"):
         raise ValueError("Bad social_planning")
     local = params["local_costmap"]["local_costmap"]["ros__parameters"]
@@ -47,10 +52,11 @@ def add_social_critic(params, weight, planning="grid", model_veto=True):
             passing_separation=0.45,  # only for people standing in the way of a narrow route
             deceleration=0.30,
             model_veto=bool(model_veto),  # ablation E3: false restores the plain straight-line hypothesis
+            **(horizons or {}),
         )
 
 
-def social_overrides(profiles, controller_drive, weight, planning, model_veto=True):
+def social_overrides(profiles, controller_drive, weight, planning, model_veto=True, horizons=None):
     """Controller parameters adding the social critic to launches that pass profile files to Nav2."""
     merged = {}
     for path in profiles:
@@ -58,7 +64,7 @@ def social_overrides(profiles, controller_drive, weight, planning, model_veto=Tr
     mppi = merged["controller_server"]["ros__parameters"]["FollowPath"]
     for key, value in controller_drive.items():
         mppi[key.removeprefix("FollowPath.")] = value
-    add_social_critic(merged, weight, planning, model_veto)
+    add_social_critic(merged, weight, planning, model_veto, horizons)
     return {
         "FollowPath.critics": mppi["critics"],
         **{f"FollowPath.SocialGridCritic.{key}": value for key, value in mppi["SocialGridCritic"].items()},

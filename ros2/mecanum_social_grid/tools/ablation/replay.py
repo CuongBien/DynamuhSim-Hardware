@@ -200,6 +200,19 @@ def rss_mib():
     return pages * os.sysconf("SC_PAGE_SIZE") / 2**20
 
 
+def scans_of(run):
+    """(receive ns, scan) of the bag, and its static transforms, for social_lidar_movers."""
+    from check import read_bag
+
+    scans, static = [], []
+    for topic, ns, msg in read_bag(run, ["/scan", "/tf_static"]):
+        if topic == "/scan":
+            scans.append((ns, "scan", msg))
+        else:
+            static += msg.transforms
+    return scans, static
+
+
 def forecast(task):
     sys.path.insert(0, task["scripts"])
     import numpy as np
@@ -217,7 +230,7 @@ def forecast(task):
     before = rss_mib()
     node = stgcnn_node.SocialForecast()
     walk = np.cumsum(np.full((2, 8, 2), .05), 1) + [[[0, 0]], [[0, 1]]]
-    if params["social_profile"] == "dual":  # also takes the long histories, velocities and who is turning
+    if params["social_profile"] in ("dual", "near_far"):  # also takes the long histories, velocities and who is turning
         node.predict(walk, 4 * walk, np.full((2, 2), .5), np.zeros(2, bool))
     else:
         node.predict(walk)
@@ -247,6 +260,11 @@ def forecast(task):
             node.reset_stream()
             events = [(ns, "tf", (stamp, x, y, yaw)) for ns, stamp, x, y, yaw in head["base"]]
             events += [(ns, "fused", data) for ns, data in load(folder / f"{condition}.pkl")]
+            if params.get("social_lidar_movers"):
+                scans, static = scans_of(task["bags"][head["source"]])
+                events += scans
+                for tf in static:
+                    node.tf.set_transform_static(tf, "bag")
             events.sort(key=lambda e: e[0])
             frames, stamps = [], []
 
@@ -266,6 +284,9 @@ def forecast(task):
                     msg = deserialize_message(data, FusedObjectArray)
                     stamps.append(msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec)
                     advance(lambda: node.receive(msg))
+                    continue
+                if kind == "scan":
+                    node.receive_scan(data)
                     continue
                 stamp, x, y, yaw = data
                 tf = TransformStamped()

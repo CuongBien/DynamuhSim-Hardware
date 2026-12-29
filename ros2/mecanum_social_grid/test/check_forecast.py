@@ -181,6 +181,7 @@ class DepthTests(unittest.TestCase):
         node.source = "depth"
         node.fused_ids = node.warm_start = True
         node.warm_start_std = 0.35
+        node.lidar_movers = False
         node.reset_stream()
         node.last_now = 0
         node.rejected = 0
@@ -609,6 +610,37 @@ class DepthTests(unittest.TestCase):
         self.assertIn("5 channels", labels["dashboard"])
         self.assertIn("intention", labels)
 
+    def test_lidar_only_walkers_count_outside_the_camera_view_only(self):
+        from movers import Movers
+        for y, count in ((0.0, 0), (2.0, 1)):
+            node = self.dual_node()
+            node.movers, node.scan_queue = Movers(), []
+            obj = FusedObject(id=5, class_id=0, tracking_state=1, motion_state=2, radius=0.25, lidar_hits=12)
+            obj.position.x, obj.position.y, obj.velocity.x = 2.0 - y, y, 0.8
+            msg, still = FusedObjectArray(objects=[obj]), TransformStamped().transform
+            still.rotation.w = 1.0
+            self.assertEqual(len(node.walkers(10**9, msg, still)), count)
+
+    def test_near_far_keeps_the_near_forecast_and_is_less_certain_far_ahead(self):
+        near_far, dual = (DualPredictor(PKG / "model", TEST_BACKEND, profile=p) for p in (stgcnn_core.NEAR_FAR, DUAL))
+        for predict in (near_far, dual):
+            self.addCleanup(predict.close)
+        t = np.arange(-28, 1)[:, None] * 0.1
+        fine = (t * [0.9, 0.2] + [2, 1])[None]
+        a, b = (predict(fine[:, -8:], fine[:, ::4], [[0.9, 0.2]], [False]) for predict in (near_far, dual))
+        np.testing.assert_allclose(a[0][:, :13], b[0][:, :13], atol=1e-5)  # 1.2 s, both Full52
+        self.assertLess(np.linalg.norm(np.diff(a[0], axis=1), axis=-1).max(), 0.2)  # no jump where the far network starts
+        size = np.linalg.eigvalsh(a[1][0])
+        self.assertTrue((size > 0).all())
+        self.assertGreater(size[48, 1], size[24, 1])
+        self.assertGreater(size[12, 1], np.linalg.eigvalsh(b[1][0])[12, 1])
+
+    def test_far_checkpoint_is_checked(self):
+        path = PKG / "model" / stgcnn_core.FAR.filename
+        self.assertIs(stgcnn_core.checked_profile(path, path.read_bytes()), stgcnn_core.FAR)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            stgcnn_core.checked_profile(path, path.read_bytes() + b"x")
+
     def dual_node(self, **options):
         """V4+ on fused people. fused_ids=False and warm_start=False make it V4."""
         node = self.make_node(DUAL)
@@ -991,7 +1023,7 @@ class ModelInterfaceTests(unittest.TestCase):
 
     def test_predictive_depends_on_step_and_points_not_on_the_name(self):
         self.assertEqual({n: p.predictive for n, p in stgcnn_core.PROFILES.items()},
-                         {"dual": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
+                         {"dual": True, "near_far": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
                           "full52_robust": True, "tutr_robust": True})
         self.assertTrue(dataclasses.replace(FULL52, name="another").predictive)
         for change in ({"step_ns": 400_000_000}, {"predicted": 20}, {"observed": 5}):

@@ -54,7 +54,7 @@ class SocialDemo(Node):
         t = (stamp - self.started) * 1e-9
         start = perf_counter()
         ready, warm = self.tracker.step(stamp, np.zeros(2), observations(t, self.scenario))
-        if self.profile is DUAL:
+        if self.profile.joint:
             paths, covs, tracks, _ = dual_forecast(self.predict, self.tracker, stamp, ready, warm)
             origin, costs, _ = self.predict.raster(np.zeros(2), paths, covs, with_mask=False)
         else:

@@ -16,7 +16,7 @@ import numpy as np
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
 from ros_predictor import MODELS
-from stgcnn_core import MAX_TRACKS, PROFILES
+from stgcnn_core import FAR, MAX_TRACKS, PROFILES
 from tutr_core import HALF_TOLERANCE
 
 COUNTS = (1, 4, 8, 12)
@@ -84,7 +84,8 @@ def check(profile, backends):
 
 
 if __name__ == "__main__":
-    weights = [name for name, profile in PROFILES.items() if profile.filename]
+    networks = {p.name: p for p in (*PROFILES.values(), FAR) if p.filename}  # far runs inside near_far only
+    weights = list(networks)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("profiles", nargs="*", metavar="profile", help=f"default: {' '.join(weights)}")
     parser.add_argument("--cpu-only", action="store_true", help="no GPU parity and no GPU timing")
@@ -92,4 +93,4 @@ if __name__ == "__main__":
     if unknown := set(args.profiles) - set(weights):
         parser.error(f"unknown profile {', '.join(sorted(unknown))}. Choose from {', '.join(weights)}")
     for name in args.profiles or weights:
-        check(PROFILES[name], ("cpu",) if args.cpu_only else ("cpu", "tensorrt"))
+        check(networks[name], ("cpu",) if args.cpu_only else ("cpu", "tensorrt"))

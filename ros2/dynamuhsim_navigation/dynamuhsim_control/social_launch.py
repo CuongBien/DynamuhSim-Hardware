@@ -6,11 +6,11 @@ from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDesc
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PythonExpression
 
-from .social import DEFAULT_WEIGHT
+from .social import DEFAULT_WEIGHT, NEAR_FAR
 
 # Which profiles forecast every 100 ms, as the V3 and V4 planners need. check_launch.py compares this with
 # stgcnn_core.PROFILES.
-PROFILES = {"dual": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
+PROFILES = {"dual": True, "near_far": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
             "full52_robust": True, "tutr_robust": True}
 
 
@@ -23,7 +23,8 @@ def social_arguments():
         DeclareLaunchArgument(
             "social_profile", default_value="dual", choices=list(PROFILES),
             description="dual (default): Full52 for 1.2 s, then the authors' ETH checkpoint to 4.8 s, with "
-                        "calibrated uncertainty. full52 or eth run one checkpoint alone. cv8 constant velocity, "
+                        "calibrated uncertainty. near_far: Full52 for what to do now and a far network trained on "
+                        "THÖR-MAGNI for planning ahead. full52 or eth run one checkpoint alone. cv8 constant velocity, "
                         "tutr and imm (Kalman CV+CT) forecast 1.2 s. full52_robust and tutr_robust are the same "
                         "networks trained further on noisy tracks.",
         ),
@@ -34,7 +35,7 @@ def social_arguments():
                 LaunchConfiguration("social_profile"), f"' in {[k for k, v in PROFILES.items() if v]} else 'grid'",
             ]),
             choices=["grid", "predictive"],
-            description="predictive yields, stops or passes people early. It requires MPPI. dual uses the V4 planner, "
+            description="predictive yields, stops or passes people early. It requires MPPI. dual and near_far use the V4 planner, "
                         "all others the V3 one. eth has no 100 ms forecast and needs grid.",
         ),
         DeclareLaunchArgument(
@@ -49,6 +50,10 @@ def social_arguments():
         DeclareLaunchArgument(
             "social_warm_start", default_value="true", choices=["true", "false"],
             description="Fused source: forecast new people by velocity until they have 0.7 s of history (ablation E2, V4+).",
+        ),
+        DeclareLaunchArgument(
+            "social_lidar_movers", default_value="false", choices=["true", "false"],
+            description="Fused source: walkers outside the camera view whom only the LiDAR sees also count as people.",
         ),
         DeclareLaunchArgument(
             "social_warm_start_std", default_value="0.35",
@@ -92,6 +97,11 @@ def social_settings(context):
     return mode, planning, profile, value("social_weight", str(DEFAULT_WEIGHT))
 
 
+def horizons(context):
+    """Near and far settings of the planner, for the profile that separates them."""
+    return NEAR_FAR if LaunchConfiguration("social_profile", default="dual").perform(context) == "near_far" else None
+
+
 def model_veto(context):
     """Ablation E3 switch of the V3 planner."""
     return LaunchConfiguration("social_model_veto", default="true").perform(context) == "true"
@@ -117,6 +127,7 @@ def forecaster_actions(context):
             "social_fused_ids": LaunchConfiguration("social_fused_ids", default="true"),
             "social_warm_start": LaunchConfiguration("social_warm_start", default="true"),
             "social_warm_start_std": LaunchConfiguration("social_warm_start_std", default="0.35"),
+            "social_lidar_movers": LaunchConfiguration("social_lidar_movers", default="false"),
             "social_imm_config": LaunchConfiguration("social_imm_config", default=""),
             "social_start_yolo": LaunchConfiguration("social_start_yolo"),
             "yolo_engine_path": LaunchConfiguration("yolo_engine_path"),

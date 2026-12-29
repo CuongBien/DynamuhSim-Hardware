@@ -99,7 +99,7 @@ class SocialGridCritic : public CriticFunction
     if (social) {
       const auto & n = social->nominal;
       d.track_id = n.id;
-      d.hypothesis = n.id ? "dual" : "none";
+      d.hypothesis = !n.id ? "none" : cfg_.near >= 3.5 ? "dual" : social->immediate ? "near" : "far";
       d.ttc_s = n.ttc;
       d.tcpa_s = n.tcpa;
       d.dcpa_m = n.id ? n.distance : -1.;
@@ -127,6 +127,10 @@ public:
       param(cfg_.decel, "deceleration", 0.30, ParameterType::Static);
       param(cfg_.passing, "passing_separation", 0.45, ParameterType::Static);
       param(cfg_.veto, "model_veto", true, ParameterType::Static);
+      param(cfg_.near, "near_horizon", 3.5, ParameterType::Static);
+      param(cfg_.far_enter, "far_enter", 0.20, ParameterType::Static);
+      param(cfg_.far_confirm, "far_confirm", 0.0, ParameterType::Static);
+      param(cfg_.far_speed, "far_speed", 0.0, ParameterType::Static);
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
       RCLCPP_INFO(logger_, "Predictive social critic (V3 geometry, V4 probabilities), 3.5 s, separation %.2f m", cfg_.radius);
     }

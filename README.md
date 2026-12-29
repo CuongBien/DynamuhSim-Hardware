@@ -28,6 +28,8 @@ Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_star
 
 [V4 tránh người theo xác suất](docs/SOCIAL_V4.md) dùng cả 5 kênh của mạng. Thêm
 `social_profile:=full52` để chạy lại [V3](docs/SOCIAL_V3.md) khi đối chứng. `cv8`, `tutr`, `imm`, `full52_robust` và `tutr_robust` cũng dùng bộ né V3.
+[Gần và xa](docs/GAN_XA.md): `social_profile:=near_far social_lidar_movers:=true` dùng dự báo gần để phản ứng ngay, dự báo xa để lên kế hoạch,
+và LiDAR để thấy người ngoài vùng camera.
 V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
