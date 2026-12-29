@@ -3,12 +3,14 @@
 import numpy as np
 from geometry_msgs.msg import Point
 from rclpy.duration import Duration
+from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 
 from stgcnn_core import STEP_NS
 
 CURRENT = (0.12, 0.95, 0.64, 1.0)
 FUTURE = (1.0, 0.55, 0.12, 1.0)
+FAR = (0.85, 0.35, 1.0, 0.9)
 
 
 def ellipse(marker, cov):
@@ -119,13 +121,14 @@ def markers(header, state, radius):
         future = [row["xy"]] * 12 if row["held"] else row["nn"]
         if not row["held"]:
             line = create(key, "forecast", Marker.LINE_STRIP, 0.045, FUTURE)
-            line.points = [point(p, 0.12) for p in [row["xy"], *future]]
+            # The website draws only this line, so it holds the whole forecast. Its later part is purple in RViz.
+            far = row.get("far", [])[1:]
+            line.points = [point(p, 0.12) for p in [row["xy"], *future, *far]]
+            line.colors = [ColorRGBA(r=r, g=g, b=b, a=a) for r, g, b, a in [FUTURE] * (1 + len(future)) + [FAR] * len(far)]
             dots = create(key, "forecast_samples", Marker.SPHERE_LIST, 0.07, FUTURE)
             dots.points = [point(p, 0.12) for p in future]
         if row.get("far") and not row["held"]:
-            line = create(key, "intention", Marker.LINE_STRIP, 0.03, (0.85, 0.35, 1.0, 0.9))
-            line.points = [point(p, 0.12) for p in row["far"]]
-            text(key, "intention_time", row["far"][-1], 0.23, f"+{horizon_s:.1f}s", (0.85, 0.35, 1.0, 1.0), 0.11)
+            text(key, "intention_time", row["far"][-1], 0.23, f"+{horizon_s:.1f}s", FAR, 0.11)
         for step in (0, 3, 6, 9, 12):
             if step and row["held"]:
                 continue

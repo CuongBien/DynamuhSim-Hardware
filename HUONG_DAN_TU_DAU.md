@@ -162,6 +162,8 @@ Hai tần số phải khoảng 8 đến 11 Hz. `action` chỉ có khi robot đan
 
 - Chứng minh dự đoán mà không cần motor: chạy `demo`, đứng cách robot 2 m rồi bước sang một bên. RViz hiện elip và
   nhãn `person will be on robot's LEFT/RIGHT (xx%)`.
+- `ai` in dòng `ĐANG CHẠY` cho biết chế độ thật, dù khởi động từ web hay terminal. Hai bên dùng chung chế độ trong
+  `social_env.sh`. Muốn xem RViz qua RustDesk khi chạy bằng web thì thêm `rviz:=true`.
 - So với bản cũ: thêm `social_profile:=full52` vào cuối lệnh `demo`, `nav` hoặc `web`.
 - Cách hoạt động, số liệu và giới hạn: [docs/SOCIAL_V4.md](docs/SOCIAL_V4.md).
 

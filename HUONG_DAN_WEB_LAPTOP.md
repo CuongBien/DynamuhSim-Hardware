@@ -91,6 +91,17 @@ PBL6_AUTH_COOKIE_SECURE=false
 
 ## 4. Khởi động theo thứ tự T1 → T2 → T3
 
+**Nhánh `feat/near-far-forecast`** dùng `v4.sh` trong chính thư mục của nhánh cho cả T1 và T2. Các file `~/run_web_*.sh`
+bên dưới luôn chạy mã trong `~/DynamuhSim-Hardware`.
+
+```bash
+cd ~/DynamuhSim-Hardware-nearfar
+DYNAMUHSIM_WS=~/dynamuhsim_near_far_ws bash setup_social.sh                       # một lần
+bash v4.sh web corridor_ktx109 social_profile:=near_far rviz:=true   # T1, RViz hiện trên màn hình Jetson (RustDesk)
+bash v4.sh bridge readonly                                           # T2, đổi thành control khi đã kiểm tra
+bash v4.sh ai                                                        # terminal khác: xem chế độ đang chạy
+```
+
 **T1** chạy cấu hình sẵn cho hành lang KTX109, vùng cấm tương ứng, Nav2 Mecanum (đi ngang được, mặc định; thêm `drive_mode:=diff_drive` vào cuối lệnh nếu muốn khóa trục ngang) và dự báo người bằng LiDAR + RGB-D, TensorRT và MPPI.
 
 ```bash

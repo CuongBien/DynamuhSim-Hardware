@@ -1,6 +1,6 @@
 # Dự báo gần để hành động, dự báo xa để lập kế hoạch
 
-`social_profile:=near_far social_lidar_movers:=true`. Mặc định của robot vẫn là `dual`.
+`social_profile:=near_far`, tự bật kèm `social_lidar_movers` khi nguồn là `fused`. Mặc định của robot vẫn là `dual`.
 **Mới chạy trong mô phỏng, chưa lái robot thật với người thật.**
 
 ## Cách hoạt động
@@ -58,12 +58,31 @@ Trong ngoặc là khoảng tin cậy 95 % của mức chênh so với `dual`, t�
 - LiDAR chỉ thêm người đang đi. Người đứng yên ngoài vùng camera vẫn chỉ là vật cản trên costmap.
 - Một chỗ có người qua lại liên tục có thể bị coi là nền trong 15 giây.
 
+## Web và terminal cùng một chế độ
+
+Lệnh web (`start_web_nav.sh`) và lệnh terminal (`start_social_demo.sh`) lấy chế độ AI từ một chỗ là
+[social_env.sh](../social_env.sh). Khi khởi động, cả hai in cùng một dòng `AI: mode=... source=... profile=...`.
+
+| | Trước | Bây giờ |
+|---|---|---|
+| Nguồn thấy người | Web: LiDAR + camera. Terminal: chỉ camera | Cả hai: LiDAR + camera (`fused`) |
+| Dự báo vẽ trên web | Tới 2,4 s, RViz vẽ tới 4,8 s | Cả hai tới 4,8 s |
+| Workspace | Mỗi script tự chọn, có thể chạy node của nhánh khác | Bản build mới nhất của đúng thư mục mã này, sai thì báo lỗi |
+
+- **Đổi chế độ cho cả hai:** sửa `SOCIAL_DEFAULT_PROFILE` trong `social_env.sh`, hoặc
+  `export DYNAMUHSIM_SOCIAL_PROFILE=near_far` trước khi chạy.
+- **Xem RViz qua RustDesk khi chạy bằng web:** thêm `rviz:=true` vào lệnh web.
+- **Kiểm tra chế độ đang chạy thật:** `bash v4.sh ai`, dùng được cho cả web và terminal.
+
+Vẫn khác nhau có chủ ý: `nav` bật lớp kiểm tra mặt sàn và vật cản bằng camera depth, `web` thì không. Khi chạy bằng
+web phải tránh cầu thang và mép sàn.
+
 ## Chạy
 
 ```bash
-bash setup_social.sh        # build, gồm engine của mạng xa
-bash start_social_demo.sh --synthetic social_profile:=near_far
-bash start_web_nav.sh social_profile:=near_far social_lidar_movers:=true
+DYNAMUHSIM_WS=~/dynamuhsim_near_far_ws bash setup_social.sh   # build một lần, gồm engine của mạng xa
+bash v4.sh web TEN_BAN_DO social_profile:=near_far rviz:=true     # điều khiển từ web, RViz trên màn hình Jetson
+bash v4.sh nav TEN_BAN_DO social_profile:=near_far                # hoặc gửi đích trong RViz
 ```
 
 Train lại mạng xa: [train_far.py](../ros2/mecanum_social_grid/tools/train_far.py).

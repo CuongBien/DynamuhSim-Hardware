@@ -173,9 +173,9 @@ Bản FP16 được chuyển bằng NVIDIA ModelOpt AutoCast vì TensorRT 11 đ�
 Build engine có thể mất vài phút. Dừng navigation trước khi build.
 
 Script build tuần tự các package đến `dynamuhsim_navigation` trong
-`~/dynamuhsim_ros2_ws` theo mặc định. Giữ cùng `DYNAMUHSIM_WS` khi mở terminal mới
-Khi không khai báo, [start_web_nav.sh](../start_web_nav.sh) chọn workspace đầu tiên đã build V3,
-xét `~/dynamuhsim_ros2_ws` rồi `~/dynamuhsim_rooms_ws`, và in đường dẫn đã chọn khi khởi động.
+`~/dynamuhsim_ros2_ws` theo mặc định. Khi không khai báo `DYNAMUHSIM_WS`,
+web, demo và `v4.sh` cùng chọn bản build mới nhất của đúng thư mục mã đang chạy ([social_env.sh](../social_env.sh)).
+Workspace của nhánh khác bị từ chối kèm hướng dẫn. Mỗi thư mục mã cần một workspace riêng.
 Giữ nguyên vị trí repo sau khi build vì dùng symlink. Setup kiểm tra cả
 ROS message binding và tạo lại nếu còn mã cũ từ nhánh khác.
 Launch tự chạy riêng `human_detector_node`. Không chạy thêm

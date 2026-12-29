@@ -2,7 +2,15 @@
 # Build the same overlay used by start_web_nav.sh. Never start a robot or a ROS graph here.
 set -eo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-ws="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_ros2_ws}"
+source "$root/social_env.sh"
+ws="${DYNAMUHSIM_WS:-$(robot_workspace "$root" 2>/dev/null || true)}"
+ws="${ws:-$HOME/dynamuhsim_ros2_ws}"
+built_from="$(workspace_checkout "$ws")"
+if [[ -n "$built_from" && "$built_from" != "$(realpath "$root")" ]]; then
+    echo "$ws belongs to $built_from and is left alone. Give this checkout its own workspace:" >&2
+    echo "  DYNAMUHSIM_WS=~/dynamuhsim_near_far_ws bash $root/setup_social.sh" >&2
+    exit 1
+fi
 venv="${DYNAMUHSIM_SOCIAL_VENV:-$HOME/.local/share/dynamuhsim/stgcnn-venv}"
 pkg="$root/ros2/mecanum_social_grid"
 backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
