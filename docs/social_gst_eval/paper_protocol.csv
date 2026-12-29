@@ -1,0 +1,16 @@
+scene,model,tracks,AOE,FOE
+eth,constant velocity,115,0.9666,2.1064
+eth,full seed 1,115,0.8337,1.7916
+eth,full seed 2,115,0.9063,1.9871
+hotel,constant velocity,320,0.3404,0.6339
+hotel,full seed 1,320,0.188,0.3207
+hotel,full seed 2,320,0.1871,0.3269
+univ,constant velocity,3460,0.5221,1.1619
+univ,full seed 1,3460,0.5337,1.147
+univ,full seed 2,3460,0.5368,1.1549
+zara1,constant velocity,377,0.4074,0.9012
+zara1,full seed 1,377,0.408,0.8779
+zara1,full seed 2,377,0.4094,0.8833
+zara2,constant velocity,1409,0.3084,0.693
+zara2,full seed 1,1409,0.3097,0.6712
+zara2,full seed 2,1409,0.3129,0.6781
