@@ -74,6 +74,7 @@ check launch 120 /usr/bin/python3 "$test/check_launch.py" -v &
 check forecast-gpu 300 env DYNAMUHSIM_TEST_BACKEND=tensorrt "$py" "$test/check_forecast.py" -v
 wait
 check movers 60 "$py" "$test/check_movers.py" -v
+check calibration 60 "$py" "$test/check_calibration.py" -v
 check backend 120 "$py" "$test/check_backend.py" -v
 if full; then
     check imm 300 "$py" "$test/check_imm.py" -v &
@@ -105,7 +106,7 @@ else
 fi
 # 7. The launched nodes on fake sensors
 if full; then
-    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles dual,near_far,jmid,full52,tutr,imm,cv8,full52_robust,tutr_robust
+    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles dual,near_far,jmid,jmid_risk,full52,tutr,imm,cv8,full52_robust,tutr_robust
     if [[ -d "$bag" ]]; then
         check camera-bag 300 "$py" "$test/check_rgbd_ros.py" --bag "$bag" --start "$bag_start"
     else

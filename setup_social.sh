@@ -106,4 +106,5 @@ ros2 run mecanum_social_grid social_stgcnn --self-test tutr_robust
 ros2 run mecanum_social_grid social_stgcnn --self-test dual
 ros2 run mecanum_social_grid social_stgcnn --self-test near_far
 ros2 run mecanum_social_grid social_stgcnn --self-test jmid
+ros2 run mecanum_social_grid social_stgcnn --self-test jmid_risk
 echo "Ready. Source $ws/install/setup.bash for standalone ROS commands."

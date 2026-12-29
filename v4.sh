@@ -96,7 +96,7 @@ case "$cmd" in
     run bash "$REPO/start_web_nav.sh" "${args[@]}" "$@" ;;
   bridge)
     mode="${1:-readonly}"; [[ "$mode" =~ ^(readonly|manual|control)$ ]] || fail "MODE là readonly, manual hoặc control"
-    load; run bash "$HOME/DynamuhSim-Website/pbl6-web-bridge/jetson_bridge/start.sh" "--$mode" ;;
+    load; run bash "$(website_checkout "$REPO")/pbl6-web-bridge/jetson_bridge/start.sh" "--$mode" ;;
   ai)
     load
     timeout 8 ros2 topic echo --once --full-length --field data /social/tracks | /usr/bin/python3 -c '

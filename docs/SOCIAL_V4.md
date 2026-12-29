@@ -3,6 +3,7 @@
 V4 là mặc định: `social_mode:=mppi social_profile:=dual social_planning:=predictive`.
 `social_profile:=near_far` tách dự báo gần và xa, xem [GAN_XA.md](GAN_XA.md).
 `social_profile:=jmid` dự báo chung cho cả nhóm, xem [JMID.md](JMID.md).
+`social_profile:=jmid_risk` dùng cùng mạng, xét thêm mức nguy hiểm của từng kịch bản và tự thoát khi mắc kẹt, xem [JMID_RISK.md](JMID_RISK.md).
 `social_profile:=full52` chạy lại [V3](SOCIAL_V3.md) để đối chứng.
 **V4 mới chạy trong mô phỏng, chưa lái robot thật với người thật.**
 

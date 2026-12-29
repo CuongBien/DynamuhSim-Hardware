@@ -49,10 +49,25 @@ robot_workspace() {
 # The same line for website and terminal, to compare them at a glance.
 social_line() {
   local movers=false arg
-  if [[ "$3" == near_far && "$2" == fused ]]; then movers=true; fi
+  if [[ "$3" =~ ^(near_far|jmid_risk)$ && "$2" == fused ]]; then movers=true; fi
   for arg in "${@:5}"; do if [[ "$arg" == social_lidar_movers:=* ]]; then movers="${arg#*:=}"; fi; done
   if [[ "$1" == off ]]; then echo "AI: mode=off"; return; fi
   echo "AI: mode=$1 source=$2 profile=$3 planning=$4 lidar_outside_camera=$movers"
+}
+
+# Whether the Jetson may slow down while driving. Only reports: locking the clocks needs sudo and is up to the operator.
+clock_line() {
+  local low max
+  low="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null)" || return 0
+  max="$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null)" || return 0
+  if [[ "$low" == "$max" ]]; then echo "clocks: locked at maximum"; else echo "clocks: not locked, see: bash jetson_realtime.sh status"; fi
+}
+
+# The website checkout that belongs to the hardware checkout $1: DynamuhSim-Website-x for DynamuhSim-Hardware-x if there is one.
+website_checkout() {
+  local site="$HOME/DynamuhSim-Website${1##*/DynamuhSim-Hardware}"
+  if [[ -n "${DYNAMUHSIM_WEBSITE:-}" ]]; then site="$DYNAMUHSIM_WEBSITE"; elif [[ ! -d "$site" ]]; then site="$HOME/DynamuhSim-Website"; fi
+  printf '%s' "$site"
 }
 
 # RViz on the Jetson's own screen, the one RustDesk shows, also when started over SSH.

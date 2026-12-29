@@ -31,6 +31,7 @@ Chỉ chạy một node YOLO. Nếu đã có node E09 riêng, thêm `social_star
 [Gần và xa](docs/GAN_XA.md): `social_profile:=near_far` dùng dự báo gần để phản ứng ngay, dự báo xa để lên kế hoạch,
 và LiDAR để thấy người ngoài vùng camera.
 [JMID](docs/JMID.md): `social_profile:=jmid`, thử nghiệm, dự báo chung 20 kịch bản cho cả nhóm.
+[JMID xét rủi ro](docs/JMID_RISK.md): `social_profile:=jmid_risk`, thử nghiệm, cùng mạng JMID, thêm thoát mắc kẹt, nép chờ đám đông, khoá xung và chia nhân CPU.
 V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
 
