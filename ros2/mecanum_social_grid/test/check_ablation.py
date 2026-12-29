@@ -219,6 +219,13 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(m.scene_scores(alone, robot, speed, actions, people)["stops"], 2)
 
 
+class ReportTests(unittest.TestCase):
+    def test_scenes_are_counted_without_e0(self):
+        rows = [{"configuration": c, "conflict": i < 2, "clear": i == 3} for c in ("V4+", "GST") for i in range(4)]
+        self.assertEqual(report.scene_counts(rows), {"all": 4, "conflict": 2, "clear": 1})
+        self.assertEqual(report.scene_counts([]), {"all": 0, "conflict": 0, "clear": 0})
+
+
 class ManifestTests(unittest.TestCase):
     """No ROS: folders with the files the manifest tool reads."""
 

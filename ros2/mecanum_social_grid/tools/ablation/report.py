@@ -189,6 +189,12 @@ def timing(table, measured, order):
                                "measure": measure, "unit": "MiB", "value": found[key], "low": None, "high": None, "n": 1, "runs": 0})
 
 
+def scene_counts(scenes):
+    """Scenes of one configuration. All have the same ones, and --only may leave out any of them."""
+    one = [r for r in scenes if r["configuration"] == scenes[0]["configuration"]]
+    return {"all": len(one), "conflict": sum(r["conflict"] for r in one), "clear": sum(r["clear"] for r in one)}
+
+
 def closed_loop(table, scenes, order):
     for c in dict.fromkeys(row["configuration"] for row in scenes):
         rows = [r for r in scenes if r["configuration"] == c]
@@ -263,8 +269,7 @@ def write(output, facts, ready, passes, forecasts, disturbed, measured, loops, r
     others = results_of(disturbed, whole)
     for c in grid:
         *_, counts[condition(*c)] = score_condition(table, whole, every, {r: others[r] for r in robust}, condition(*c), ("robustness", "robustness"))
-    first = [r for r in scenes if r["configuration"] == "E0"]
-    facts |= {"windows": counts, "scenes": {"all": len(first), "conflict": sum(r["conflict"] for r in first), "clear": sum(r["clear"] for r in first),
+    facts |= {"windows": counts, "scenes": {**scene_counts(scenes),
                          "alone_jerk_mps3": float(np.mean([r["jerk_mps3"] for r in alone])) if alone else None,
                          "alone_travel_m": float(np.mean([r["travel_m"] for r in alone])) if alone else None},
               "fusion_repeat": fidelity(base), "live": live_loss(heads), "bootstrap_repeats": REPEATS, "definitions": m.DEFINITIONS,
@@ -331,7 +336,7 @@ def markdown(facts, table, robust, grid):
         for n, c in facts["configurations"].items()])]
     out += [f"E2 và E3 dùng chung dự báo vì chỉ khác nhau trong bộ chấm điểm MPPI. Khác biệt của chúng chỉ có thể thấy ở phần vòng kín.", "",
             "V4, V4+, NF và GST dùng bộ né V4, các cấu hình khác dùng bộ né V3. Trong 1,2 s đầu, V4 và V4+ lấy đúng đường của Full52 nên sai số ở đây "
-            "bằng cấu hình Full52 có cùng dữ liệu vào (E0 và E3). NF cũng vậy. GST dùng một mạng cho mọi tầm. "
+            "bằng cấu hình Full52 có cùng dữ liệu vào (E0 và E3). NF cũng vậy. GST chỉ khác ở người mới thấy từ 0,4 đến 0,7 s, vì nó dự báo họ bằng mạng sớm hơn. "
             "Báo cáo không chấm dự báo từ 1,2 đến 4,8 s, far_horizon.py làm việc đó.", ""]
 
     out += ["## Sai số trên tập chung", "",
