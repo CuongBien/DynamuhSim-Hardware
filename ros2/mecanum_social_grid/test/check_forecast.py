@@ -679,6 +679,18 @@ class DepthTests(unittest.TestCase):
             np.testing.assert_allclose(mean, [person.mean_x[::4], person.mean_y[::4]], atol=1e-3)
             np.testing.assert_allclose(var[0, 6:], person.cov_xx[24::4], rtol=0.25, atol=0.02)
 
+    def test_jmid_risk_forecasts_exactly_like_jmid(self):
+        profile = stgcnn_core.PROFILES["jmid_risk"]
+        self.assertEqual(dataclasses.replace(profile, name="jmid"), stgcnn_core.JMID)
+        predictors = [stgcnn_core.JointPredictor(PKG / "model", TEST_BACKEND, profile=p) for p in (stgcnn_core.JMID, profile)]
+        t = np.arange(-28, 1)[:, None] * 0.1
+        walk = np.stack([t * [0.9, 0.2] + [2, 1], t * [-0.8, 0.0] + [4, 1.5]])
+        for p in predictors:
+            self.addCleanup(p.close)
+            p(walk[:, -8:], walk[:, ::4], [[0.9, 0.2], [-0.8, 0]], [False] * 2, keys=["3", "8"])
+        np.testing.assert_array_equal(predictors[0].scenarios, predictors[1].scenarios)
+        self.assertEqual(predictors[1].profile.name, "jmid_risk")
+
     def test_joint_checkpoint_is_checked(self):
         path = PKG / "model" / stgcnn_core.JOINT.filename
         self.assertIs(stgcnn_core.checked_profile(path, path.read_bytes()), stgcnn_core.JOINT)
@@ -1073,7 +1085,7 @@ class ModelInterfaceTests(unittest.TestCase):
 
     def test_predictive_depends_on_step_and_points_not_on_the_name(self):
         self.assertEqual({n: p.predictive for n, p in stgcnn_core.PROFILES.items()},
-                         {"dual": True, "near_far": True, "jmid": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
+                         {"dual": True, "near_far": True, "jmid": True, "jmid_risk": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
                           "full52_robust": True, "tutr_robust": True})
         self.assertTrue(dataclasses.replace(FULL52, name="another").predictive)
         for change in ({"step_ns": 400_000_000}, {"predicted": 20}, {"observed": 5}):

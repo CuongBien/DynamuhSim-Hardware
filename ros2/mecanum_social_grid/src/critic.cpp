@@ -7,11 +7,17 @@
 #include "mecanum_social_grid/msg/social_decision.hpp"
 #include "predictive.hpp"
 #include "social_v4.hpp"
+#include "risk.hpp"
+#include "escape.hpp"
+#include "courtesy.hpp"
 
 namespace mppi::critics
 {
 namespace v3 = social_grid::v3;
 namespace v4 = social_grid::v4;
+namespace risk = social_grid::risk;
+namespace escape = social_grid::escape;
+namespace courtesy = social_grid::courtesy;
 
 class SocialGridCritic : public CriticFunction
 {
@@ -23,10 +29,26 @@ class SocialGridCritic : public CriticFunction
   rclcpp::Publisher<Decision>::SharedPtr pub_;
   rclcpp::Clock::SharedPtr clock_;
   double weight_, max_age_, proximity_ = 2.;
-  bool reported_ = false, predictive_ = false, joint_ = true;
+  bool reported_ = false, predictive_ = false, joint_ = true, risk_ = false;
   v3::Config cfg_;
   v3::Memory memory_;
   v4::Memory memory4_;
+  escape::Config escape_;
+  escape::Memory stuck_;
+  courtesy::Config courtesy_;
+  courtesy::Memory aside_;
+  // MPPI scores its trajectories in several rounds per control cycle. The plan is the same in all of them.
+  struct Cycle
+  {
+    double now = -1., x = 0., y = 0., vx = 0.;
+    int64_t pose = -1;
+    std::shared_ptr<const Grid> grid;
+    v3::Reference ref;
+    v4::Plan social;
+    risk::Crowd crowd;
+    escape::Result way;
+    bool joint = false, risky = false;
+  } cycle_;
   int64_t last_report_ = 0;
 
   bool clear(const v3::Reference & ref)
@@ -44,6 +66,23 @@ class SocialGridCritic : public CriticFunction
         nav2_costmap_2d::LETHAL_OBSTACLE) {return false;}
     }
     return true;
+  }
+
+  // For ways out of a deadlock: the footprint with a margin on known, unoccupied cells, and its centre too.
+  auto spacious()
+  {
+    using Checker = nav2_costmap_2d::FootprintCollisionChecker<nav2_costmap_2d::Costmap2D *>;
+    const auto footprint = costmap_ros_->getRobotFootprint();
+    return [this, footprint, checker = Checker(costmap_)](v3::Point p, double yaw, double margin) mutable {
+             unsigned int x, y;
+             if (footprint.size() < 3 || !costmap_->worldToMap(p.x, p.y, x, y) ||
+               costmap_->getCost(x, y) >= nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE ||
+               checker.footprintCostAtPose(p.x, p.y, yaw, footprint) >= nav2_costmap_2d::LETHAL_OBSTACLE) {return false;}
+             if (margin <= 0.) {return true;}
+             auto wider = footprint;
+             nav2_costmap_2d::padFootprint(wider, margin);
+             return checker.footprintCostAtPose(p.x, p.y, yaw, wider) < nav2_costmap_2d::LETHAL_OBSTACLE;
+           };
   }
 
   // The route from beside the robot, and the robot's signed offset to the left of it.
@@ -76,7 +115,8 @@ class SocialGridCritic : public CriticFunction
 
   void report(
     const rclcpp::Time & now, const Grid * grid, double age,
-    const v3::Reference & ref, const char * action, double spread, const v4::Plan * social = nullptr)
+    const v3::Reference & ref, const char * action, double spread, const v4::Plan * social = nullptr,
+    const escape::Result * way = nullptr)
   {
     if (!pub_ || (now.nanoseconds() >= last_report_ &&
       now.nanoseconds()-last_report_ < 50000000)) {return;}
@@ -105,8 +145,44 @@ class SocialGridCritic : public CriticFunction
       d.dcpa_m = n.id ? n.distance : -1.;
       d.conflict_probability = n.id ? n.probability : -1.;
       d.person_left_probability = social->left;
+      d.risk = social->risk;
+      d.risk_after = social->after;
+      d.group = social->grouped;
+    }
+    if (way) {
+      d.stuck_s = way->stuck_s;
+      d.escape = way->state;
     }
     pub_->publish(d);
+  }
+
+  escape::Result leave_deadlock(
+    const CriticData & data, const std::vector<v3::Point> & path, double start, const std::vector<v4::Person> & people, double now)
+  {
+    if (escape_.after <= 0.) {return {};}
+    const auto & pose = data.state.pose.pose;
+    const auto & q = pose.orientation;
+    const v3::Point here{pose.position.x, pose.position.y};
+    const double yaw = std::atan2(2.*(q.w*q.z + q.x*q.y), 1.-2.*(q.y*q.y + q.z*q.z));
+    const double room = std::hypot(data.goal.position.x-here.x, data.goal.position.y-here.y);
+    return escape::step(now, here, yaw, path, start, room, people, cfg_, escape_, stuck_, spacious());
+  }
+
+  escape::Result give_way(
+    const CriticData & data, const std::vector<v3::Point> & path, double start, const v4::Plan & plan,
+    const std::vector<v4::Person> & people, double now)
+  {
+    if (courtesy_.crowd <= 0.) {return {};}
+    const auto & pose = data.state.pose.pose;
+    const auto & q = pose.orientation;
+    const double yaw = std::atan2(2.*(q.w*q.z + q.x*q.y), 1.-2.*(q.y*q.y + q.z*q.z));
+    const auto r = courtesy::step(now, {pose.position.x, pose.position.y}, yaw, path, start, plan, people, cfg_, courtesy_,
+        escape_, aside_, spacious());
+    escape::Result way;
+    way.moving = r.moving;
+    way.ref = r.ref;
+    way.state = r.state;
+    return way;
   }
 
 public:
@@ -136,12 +212,42 @@ public:
       param(proximity_, "proximity_weight", 2.0, ParameterType::Static);
       param(cfg_.far_confirm, "far_confirm", 0.0, ParameterType::Static);
       param(cfg_.far_speed, "far_speed", 0.0, ParameterType::Static);
+      param(risk_, "risk_aware", false, ParameterType::Static);  // risk.hpp instead of the probabilities of social_v4.hpp
+      param(cfg_.body, "contact_distance", 0.45, ParameterType::Static);
+      param(cfg_.comfort, "comfort_harm", 0.25, ParameterType::Static);
+      param(cfg_.calm, "calm_harm", 0.4, ParameterType::Static);
+      param(cfg_.fast, "fast_speed", 1.4, ParameterType::Static);
+      param(cfg_.still, "standing_harm", 0.4, ParameterType::Static);
+      param(cfg_.agility, "agility", 0.75, ParameterType::Static);
+      param(cfg_.follow, "follow_cost", 8.0, ParameterType::Static);
+      param(cfg_.near_tail, "near_tail", 0.25, ParameterType::Static);
+      param(cfg_.far_tail, "far_tail", 1.0, ParameterType::Static);
+      param(cfg_.fade, "far_fade", 0.3, ParameterType::Static);
+      param(cfg_.averse, "risk_aversion", 0.5, ParameterType::Static);
+      param(cfg_.near_harm, "near_harm", 0.3, ParameterType::Static);
+      param(cfg_.far_harm, "far_harm", 0.2, ParameterType::Static);
+      param(cfg_.recourse, "recourse", 0.6, ParameterType::Static);
+      param(cfg_.hit, "harm_cost", 6.0, ParameterType::Static);
+      param(cfg_.aside, "aside_cost", 0.5, ParameterType::Static);
+      param(cfg_.slow, "slow_cost", 0.5, ParameterType::Static);
+      param(cfg_.change, "change_cost", 0.4, ParameterType::Static);
+      param(cfg_.back, "back_speed", 0.10, ParameterType::Static);
+      param(cfg_.together, "group_distance", 1.5, ParameterType::Static);
+      param(escape_.after, "stuck_after", 0.0, ParameterType::Static);  // 0: no way out of a deadlock from here
+      param(escape_.patience, "stuck_patience", 5.0, ParameterType::Static);
+      param(escape_.margin, "escape_margin", 0.04, ParameterType::Static);
+      param(escape_.most_back, "escape_back", 0.40, ParameterType::Static);
+      param(escape_.tries, "escape_tries", 4, ParameterType::Static);
+      param(escape_.rest, "escape_rest", 10.0, ParameterType::Static);
+      param(courtesy_.crowd, "crowd", 0.0, ParameterType::Static);  // stand aside for so many people at once, 0: never
+      param(courtesy_.accept, "crowd_accept", 0.3, ParameterType::Static);
+      param(courtesy_.patience, "crowd_patience", 30.0, ParameterType::Static);
       param(joint_, "joint_scenarios", true, ParameterType::Static);  // false: mean and covariance only
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
       RCLCPP_INFO(logger_, "Predictive social critic (V3 geometry, V4 probabilities), 3.5 s, separation %.2f m", cfg_.radius);
     }
     if (!(weight_ >= 0 && std::isfinite(weight_) && proximity_ >= 0 && std::isfinite(proximity_) && max_age_ > 0 && max_age_ < 1.2 &&
-      cfg_.valid())) {
+      cfg_.valid() && escape_.valid() && courtesy_.valid())) {
       throw std::invalid_argument("Invalid SocialGridCritic parameters");
     }
     sub_ = node->create_subscription<Grid>(
@@ -164,6 +270,8 @@ public:
     if (age < 0 || age > max_age_) {
       memory_ = {};
       memory4_ = {};
+      stuck_ = {};  // blind: never on a way out
+      aside_ = {};
       report(now, g.get(), age, {}, "BASE", 0.);
       RCLCPP_WARN_THROTTLE(logger_, *clock_, 3000, "Social grid unavailable, using base critics only");
       return;
@@ -178,9 +286,19 @@ public:
     std::vector<v3::Person> people;
     v4::Plan social;
     std::vector<v4::Zone> zones;
+    risk::Crowd crowd;
+    escape::Result way;
     const bool probabilistic = predictive_ && v4::available(*g);
-    bool joint = false;
-    if (predictive_) {
+    bool joint = false, risky = false;
+    const auto & pose = data.state.pose;
+    const int64_t pose_stamp = rclcpp::Time(pose.header.stamp).nanoseconds();
+    const bool again = cycle_.risky && cycle_.grid == g && cycle_.pose == pose_stamp && std::abs(now.seconds()-cycle_.now) < 0.04 &&
+      cycle_.x == pose.pose.position.x && cycle_.y == pose.pose.position.y && cycle_.vx == data.state.speed.linear.x;
+    if (again) {
+      ref = cycle_.ref;
+      joint = cycle_.joint;
+      risky = cycle_.risky;
+    } else if (predictive_) {
       const auto [path, start] = route_ahead(data);
       const auto & v = data.state.speed.linear;
       const double speed = std::hypot(v.x, v.y), stamp = rclcpp::Time(g->header.stamp).seconds();
@@ -188,18 +306,41 @@ public:
       if (probabilistic) {
         const auto persons = v4::read(*g, age, joint_, cfg_);
         joint = std::any_of(persons.begin(), persons.end(), [](const auto & p) {return !p.futures.empty();});
-        social = v4::plan(path, speed, persons, cfg_, stamp, memory4_, free, start);
+        // Risk needs the scenarios of everybody: one person without them would not be seen at all.
+        risky = risk_ && std::all_of(persons.begin(), persons.end(), [](const auto & p) {return !p.futures.empty();});
+        social = risky ? risk::plan(path, v.x < 0. ? -speed : speed, persons, cfg_, stamp, memory4_, free, start) :
+          v4::plan(path, speed, persons, cfg_, stamp, memory4_, free, start);
         ref = social.ref;
-        zones = v4::zones(ref, persons, cfg_);
+        if (risky) {
+          way = give_way(data, path, start, social, persons, now.seconds());
+          if (way.moving) {stuck_ = {};} else {way = leave_deadlock(data, path, start, persons, now.seconds());}
+          if (way.moving) {ref = way.ref;}
+          crowd = risk::crowd(ref, persons, cfg_);
+        } else {
+          stuck_ = {};
+          aside_ = {};
+          zones = v4::zones(ref, persons, cfg_);
+        }
+      } else if (risk_) {  // nobody around: the way may still be blocked
+        aside_ = {};
+        way = leave_deadlock(data, path, start, {}, now.seconds());
+        if (way.moving) {ref = way.ref;}
+        risky = true;
       } else {
         people = v3::hypotheses(*g, age, cfg_.veto);
         ref = v3::plan(path, speed, people, cfg_, stamp, memory_, free, start);
       }
     }
+    if (risk_ && !again) {
+      cycle_ = {now.seconds(), pose.pose.position.x, pose.pose.position.y, data.state.speed.linear.x, pose_stamp, g,
+        ref, social, std::move(crowd), way, joint, risky};
+    }
+    const auto & around = risk_ ? cycle_.crowd : crowd;
+    const bool on_grid = !(ref.active && (ref.squeeze || joint || ref.escape));  // otherwise its cells would not count
     float low = std::numeric_limits<float>::infinity(), high = 0.f;
     for (size_t b = 0; b < traj.x.shape(0); ++b) {
       float cost = 0.f, peak = 0.f;
-      for (size_t s = 0; s < used; ++s) {
+      for (size_t s = 0; s < used && on_grid; ++s) {
         const float cell = social_grid::sample(
           *g, traj.x(b, s), traj.y(b, s), age + (s + 1) * data.model_dt);
         cost += cell;
@@ -216,15 +357,17 @@ public:
         const double duration = steps*data.model_dt;
         // It also draws one ellipse per person, which closes a gap between two ways somebody may go:
         // with joint scenarios penalty() alone judges the distance.
-        cost = (ref.squeeze || joint ? 0.f : cost + peak) + (probabilistic ?
+        cost = (on_grid ? cost + peak : 0.f) + (risky ?
+          risk::penalty(ref, around, cfg_, duration, sample, proximity_) : probabilistic ?
           v4::penalty(ref, zones, duration, sample, proximity_) : v3::penalty(ref, people, cfg_, duration, sample));
       }
       data.costs(b) += static_cast<float>(weight_) * cost;
       low = std::min(cost, low);
       high = std::max(cost, high);
     }
-    report(now, g.get(), age, ref, people.empty() && zones.empty() ? "GRID" : ref.action(),
-      weight_*(high-low), probabilistic ? &social : nullptr);
+    if (again) {return;}  // one decision per cycle
+    report(now, g.get(), age, ref, people.empty() && zones.empty() && !social.nominal.id && !ref.escape ? "GRID" : ref.action(),
+      weight_*(high-low), probabilistic ? &social : nullptr, &way);
     if (!reported_ && high > low + 1.e-5f) {
       RCLCPP_INFO(logger_, "SocialGridCritic active, weighted spread %.6f", weight_ * (high-low));
       reported_ = true;

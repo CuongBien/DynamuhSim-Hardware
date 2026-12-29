@@ -2,7 +2,7 @@
 
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -70,7 +70,9 @@ NEAR_FAR = Profile("near_far", None, 200_000_000, 1.0, None, track_ns=STEP_NS, h
 # One diffusion network from now to 4.8 s, which draws the future of the whole group at once, see NOTICE-JMID.md.
 JOINT = Profile("joint", "jmid.onnx", 400_000_000, 1.0, "52ae524832dd79f7b3c4cc075a26b9e4edbfa4ee7992efd09189ce0697d7b524", model="jmid")
 JMID = Profile("jmid", None, 200_000_000, 1.0, None, track_ns=STEP_NS, horizon_ns=4_800_000_000)
-PROFILES = {p.name: p for p in (DUAL, NEAR_FAR, JMID, FULL52, ETH, CV8, TUTR, IMM, FULL52_ROBUST, TUTR_ROBUST)}
+# The same network and forecasts. What the planner makes of the 20 scenarios differs, see docs/JMID_RISK.md.
+JMID_RISK = replace(JMID, name="jmid_risk")
+PROFILES = {p.name: p for p in (DUAL, NEAR_FAR, JMID, JMID_RISK, FULL52, ETH, CV8, TUTR, IMM, FULL52_ROBUST, TUTR_ROBUST)}
 SAMPLES = 49  # forecast of one person every 100 ms, 0..4.8 s
 
 # Fitted as in tools/calibrate_dual.py on the five ETH/UCY scenes of the authors' repository, each
@@ -306,8 +308,8 @@ class JointPredictor(DualPredictor):
     and the plan does not jump between draws.
     """
 
-    def __init__(self, folder, backend=None):
-        self.profile, self.blend = JMID, FAR_BLEND
+    def __init__(self, folder, backend=None, profile=JMID):
+        self.profile, self.blend = profile, FAR_BLEND
         self.near = self.far = JointNetwork(folder / JOINT.filename, backend)
         self.backend = self.near.backend
         self.noise, self.scenarios = {}, None

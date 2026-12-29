@@ -65,6 +65,7 @@ def test_defaults_enable_fused_v3_and_can_be_overridden(home):
         assert result.returncode == 1 and f"{weights} is missing" in result.stderr
         eth.with_name(weights).write_text("weights")
         assert social(run(home, f"social_profile:={profile}")[1]) == ("mppi", "fused", "predictive")
+    assert social(run(home, "social_profile:=jmid_risk")[1]) == ("mppi", "fused", "predictive")  # the weights of jmid
     result, _ = run(home, "social_profile:=imm")
     assert result.returncode == 1 and "imm.yaml is missing" in result.stderr
     config = eth.parents[1] / "config/imm.yaml"

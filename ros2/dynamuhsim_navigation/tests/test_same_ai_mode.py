@@ -99,6 +99,8 @@ def test_scripts_and_launch_file_have_the_same_defaults(home):
 
 def test_near_far_brings_the_lidar_walkers_only_with_the_fusion():
     assert resolved({"social_profile": "near_far"})["social_lidar_movers"] == "true"
+    assert resolved({"social_profile": "jmid_risk"})["social_lidar_movers"] == "true"
+    assert resolved({"social_profile": "jmid"})["social_lidar_movers"] == "false"
     assert resolved({"social_profile": "near_far", "social_source": "yolo_rgbd"})["social_lidar_movers"] == "false"
     assert resolved({})["social_lidar_movers"] == "false"
 
@@ -117,6 +119,17 @@ def test_nodes_come_from_the_checkout_of_the_script(home):
         result = bash(home, script, *(("room",) if script == "v4.sh" else ()), DYNAMUHSIM_WS=str(other), V4_DRY="1",
                       DYNAMUHSIM_LOG_DIR=str(home / "log"))
         assert result.returncode == 1 and "/another/checkout" in result.stdout + result.stderr, script
+
+
+def test_bridge_comes_from_the_website_of_the_same_branch(home):
+    ws = built(home, "dynamuhsim_ros2_ws", ROOT)
+    bridge = lambda **env: bash(home, "v4.sh", "bridge", "readonly", V4_DRY="1", DYNAMUHSIM_WS=str(ws), **env).stdout.split()[1]
+    end = "/pbl6-web-bridge/jetson_bridge/start.sh"
+    assert bridge() == f"{home}/DynamuhSim-Website{end}"
+    assert bridge(DYNAMUHSIM_WEBSITE="/some/site") == f"/some/site{end}"
+    same = home / f"DynamuhSim-Website{ROOT.name.removeprefix('DynamuhSim-Hardware')}"
+    same.mkdir(exist_ok=True)
+    assert bridge() == f"{same}{end}"
 
 
 def test_v4_menu_starts_both_with_the_same_mode(home):

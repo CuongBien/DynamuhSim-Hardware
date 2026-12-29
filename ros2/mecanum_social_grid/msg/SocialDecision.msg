@@ -17,3 +17,13 @@ float32 weighted_spread
 # keeps going, and that they pass on the robot's left. The robot takes the other side.
 float32 conflict_probability -1.0
 float32 person_left_probability -1.0
+# social_profile jmid_risk only, -1 or empty otherwise. Harm, 0 to 1, over the 20 joint scenarios: if the robot keeps going
+# and with the chosen way. group: people walking or standing together are kept together.
+float32 risk -1.0
+float32 risk_after -1.0
+bool group
+# Seconds without progress, 0 while driving. escape: WAIT (somebody is about to leave), HOLD (nothing safe to do, Nav2's
+# recovery takes over), or the way out being driven: GO, GO_LEFT, GO_RIGHT, SIDE_LEFT, SIDE_RIGHT, BACK.
+# ASIDE is no deadlock: many people come at once and the robot stands at the side until they are through.
+float32 stuck_s
+string escape

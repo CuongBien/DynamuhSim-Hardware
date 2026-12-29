@@ -1,6 +1,7 @@
 // ROS graph test only. Runs Jazzy MPPI in memory, without a command publisher.
 // optimizer_probe sample.cdr fixed|moving    synthetic people of check_optimizer.py, in real time
 // optimizer_probe --scenes                   scenes from stdin in simulated time, see drive_scenes() there
+// optimizer_probe --live                     one control step per request, for the world of tools/ablation/world.py
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -155,14 +156,124 @@ int run_scenes()
   return 0;
 }
 
+// The world is simulated by the caller, which sends pose, route, local costmap and people for every control step and
+// gets the command of the real controller back. Answers "FAIL" when MPPI finds no valid command, as Nav2 would see it.
+struct Request
+{
+  int64_t now;                 // ns, steps of 50 ms. 0 starts over with a fresh controller
+  double x, y, yaw, vx, vy, wz, goal_x, goal_y, origin_x, origin_y;
+  int32_t path, map, grid, seed;  // number of route points, bytes of the costmap (0: unchanged) and of the grid
+};
+
+int run_live()
+{
+  std::cout << std::setprecision(6);
+  std::shared_ptr<rclcpp_lifecycle::LifecycleNode> node;
+  std::shared_ptr<nav2_costmap_2d::Costmap2DROS> map;
+  std::unique_ptr<mppi::ParametersHandler> handler;
+  std::unique_ptr<mppi::Optimizer> optimizer;
+  std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> exec;
+  rclcpp::Publisher<Grid>::SharedPtr pub;
+  rclcpp::Subscription<Decision>::SharedPtr sub;
+  Decision last;
+  Request r;
+  while (std::cin.read(reinterpret_cast<char *>(&r), sizeof(r))) {
+    std::vector<double> route(2*r.path);
+    std::cin.read(reinterpret_cast<char *>(route.data()), route.size()*sizeof(double));
+    std::vector<char> cells(r.map);
+    std::cin.read(cells.data(), cells.size());
+    rclcpp::SerializedMessage message(r.grid);
+    auto & raw = message.get_rcl_serialized_message();
+    std::cin.read(reinterpret_cast<char *>(raw.buffer), r.grid);
+    raw.buffer_length = r.grid;
+    if (!std::cin) {return 3;}
+    if (!r.now) {
+      exec.reset(); optimizer.reset(); handler.reset(); pub.reset(); sub.reset(); map.reset(); node.reset();
+      xt::random::seed(r.seed);
+      node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("v3_probe");
+      if (rcl_enable_ros_time_override(node->get_clock()->get_clock_handle()) != RCL_RET_OK) {return 10;}
+      node->declare_parameter("controller_frequency", 20.);
+      map = local_map(3, 3);
+      if (map->configure().label() != "inactive") {return 5;}
+      handler = std::make_unique<mppi::ParametersHandler>(node);
+      optimizer = std::make_unique<mppi::Optimizer>();
+      optimizer->initialize(node, "FollowPath", map, handler.get());
+      pub = rclcpp::create_publisher<Grid>(node, node->get_parameter("FollowPath.SocialGridCritic.topic").as_string(),
+        rclcpp::QoS(1).best_effort());
+      sub = node->create_subscription<Decision>("/social/decision", 1, [&](Decision::ConstSharedPtr d) {last = *d;});
+      exec = std::make_unique<rclcpp::executors::SingleThreadedExecutor>();
+      exec->add_node(node->get_node_base_interface());
+      for (int i = 0; i < 2000 && !(pub->get_subscription_count() && sub->get_publisher_count()); ++i) {
+        exec->spin_some();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      std::cout << "READY" << std::endl;
+      continue;
+    }
+    if (rcl_set_ros_time_override(node->get_clock()->get_clock_handle(), r.now) != RCL_RET_OK) {return 10;}
+    auto & cost = *map->getCostmap();
+    if (r.map) {
+      if (cells.size() != size_t(cost.getSizeInCellsX())*cost.getSizeInCellsY()) {return 9;}
+      cost.updateOrigin(r.origin_x, r.origin_y);
+      std::copy(cells.begin(), cells.end(), reinterpret_cast<char *>(cost.getCharMap()));
+    }
+    const auto deadline = [] {return std::chrono::steady_clock::now() + std::chrono::seconds(5);};
+    if (r.grid) {
+      pub->publish(message);
+      std::this_thread::sleep_for(std::chrono::microseconds(300));
+    }
+    exec->spin_some();
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header.frame_id = "odom";
+    pose.header.stamp = rclcpp::Time(r.now);
+    pose.pose.position.x = r.x;
+    pose.pose.position.y = r.y;
+    pose.pose.orientation.z = std::sin(r.yaw/2);
+    pose.pose.orientation.w = std::cos(r.yaw/2);
+    nav_msgs::msg::Path plan;
+    plan.header = pose.header;
+    for (int i = 0; i < r.path; ++i) {
+      auto p = pose;
+      p.pose.position.x = route[2*i];
+      p.pose.position.y = route[2*i+1];
+      plan.poses.push_back(p);
+    }
+    geometry_msgs::msg::Twist speed;
+    speed.linear.x = r.vx;
+    speed.linear.y = r.vy;
+    speed.angular.z = r.wz;
+    geometry_msgs::msg::Pose goal;
+    goal.position.x = r.goal_x;
+    goal.position.y = r.goal_y;
+    goal.orientation.w = 1.;
+    const auto begin = std::chrono::steady_clock::now();
+    try {
+      speed = optimizer->evalControl(pose, speed, plan, goal, nullptr).twist;
+    } catch (const std::exception &) {
+      optimizer->reset();
+      std::cout << "FAIL" << std::endl;
+      continue;
+    }
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-begin).count();
+    for (const auto until = deadline(); rclcpp::Time(last.header.stamp).nanoseconds() != r.now;) {
+      if (std::chrono::steady_clock::now() > until) {return 7;}
+      exec->spin_some();
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    std::cout << speed.linear.x << ' ' << speed.linear.y << ' ' << speed.angular.z << ' ' << took << ' ' << last.action << ' '
+              << (last.escape.empty() ? "-" : last.escape) << ' ' << last.stuck_s << ' ' << last.risk << ' ' << last.risk_after << std::endl;
+  }
+  return 0;
+}
+
 int main(int argc, char ** argv)
 {
   if (argc < 2 || !std::getenv("ROS_DOMAIN_ID") || std::atoi(std::getenv("ROS_DOMAIN_ID")) <= 0 ||
     !std::getenv("ROS_AUTOMATIC_DISCOVERY_RANGE") ||
     std::string(std::getenv("ROS_AUTOMATIC_DISCOVERY_RANGE")) != "LOCALHOST") {return 2;}
-  if (std::string(argv[1]) == "--scenes") {
+  if (std::string(argv[1]) == "--scenes" || std::string(argv[1]) == "--live") {
     rclcpp::init(argc, argv);
-    const int result = run_scenes();
+    const int result = std::string(argv[1]) == "--live" ? run_live() : run_scenes();
     rclcpp::shutdown();
     return result;
   }

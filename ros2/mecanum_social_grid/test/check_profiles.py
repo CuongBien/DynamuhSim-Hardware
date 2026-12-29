@@ -13,7 +13,7 @@ import check_forecast  # also puts scripts/ on the path
 from ros_predictor import load_predictor
 from stgcnn_core import MAX_TRACKS, PROFILES, SIZE
 
-NAMES = ("full52", "tutr", "imm", "cv8", "full52_robust", "tutr_robust", "dual", "near_far", "jmid")
+NAMES = ("full52", "tutr", "imm", "cv8", "full52_robust", "tutr_robust", "dual", "near_far", "jmid", "jmid_risk")
 SPEED = 0.8
 
 

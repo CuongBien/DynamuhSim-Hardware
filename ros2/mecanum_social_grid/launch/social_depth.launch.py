@@ -75,7 +75,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("social_mode", default_value="shadow", choices=["shadow", "mppi"]),
         DeclareLaunchArgument("social_planning", default_value="grid", choices=["grid", "predictive"]),
-        DeclareLaunchArgument("social_profile", default_value="dual", choices=["dual", "near_far", "jmid", "full52", "eth", "cv8", "tutr", "imm",
+        DeclareLaunchArgument("social_profile", default_value="dual", choices=["dual", "near_far", "jmid", "jmid_risk", "full52", "eth", "cv8", "tutr", "imm",
                                        "full52_robust", "tutr_robust"]),
         DeclareLaunchArgument("social_source", default_value="yolo_rgbd", choices=["yolo_rgbd", "fused", "depth"]),
         # Ablation of a 100 ms model: false,* is E0 (1678a65), true,false is E1, true,true is E2. Of dual: false,* is V4

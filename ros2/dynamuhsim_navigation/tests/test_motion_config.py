@@ -100,13 +100,23 @@ def test_file_based_profiles_keep_their_critics_and_add_the_forecast_cost():
 
 
 def test_the_joint_forecast_brings_its_own_planner_settings_and_changes_no_other_profile():
-    from dynamuhsim_control.social import HORIZONS, JMID, NEAR_FAR
+    from dynamuhsim_control.social import HORIZONS, JMID, JMID_RISK, NEAR_FAR
 
-    assert HORIZONS == {"near_far": NEAR_FAR, "jmid": JMID} and set(NEAR_FAR) == set(JMID)
+    assert HORIZONS == {"near_far": NEAR_FAR, "jmid": JMID, "jmid_risk": JMID_RISK} and set(NEAR_FAR) == set(JMID)
     profiles = [ROOT / "config/nav2_mecanum.yaml", ROOT / "config/rviz_navigation.yaml"]
     extra = social_overrides(profiles, {"FollowPath.vy_max": 0.0, "FollowPath.motion_model": "DiffDrive"}, 8, "predictive", horizons=JMID)
     critic = {k.rsplit(".", 1)[1]: v for k, v in extra.items() if "SocialGridCritic." in k}
     assert critic["accept_probability"] < critic["enter_probability"] <= critic["far_enter"] < 1 and critic["proximity_weight"] == 12.0
+
+
+def test_only_jmid_risk_weighs_the_severity_and_looks_for_a_way_out():
+    from dynamuhsim_control.social import HORIZONS, JMID_RISK
+
+    new = {"risk_aware", "stuck_after", "crowd", "scenario_error", "scenario_error_growth"}
+    assert new <= set(JMID_RISK) and JMID_RISK["risk_aware"] is True and 0 < JMID_RISK["stuck_after"] < 8 and JMID_RISK["crowd"] > 1
+    assert not any(new & set(values) for name, values in HORIZONS.items() if name != "jmid_risk")
+    # ROS refuses a parameter whose type differs from the declared one
+    assert all(isinstance(value, (bool, float)) for value in JMID_RISK.values())
 
 
 def test_near_far_brings_its_own_planner_settings_and_dual_keeps_the_defaults():

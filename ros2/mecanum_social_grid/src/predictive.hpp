@@ -37,6 +37,23 @@ struct Config
   double enter = 0.20, accept = 0.15;
   // Joint scenarios: standard deviation of a person's position around one scenario, now and its growth per second.
   double error = 0.05, error_growth = 0.06;
+  // risk.hpp only. Harm of a meeting, 0 to 1: `comfort` for entering the personal zone, the rest for coming closer than
+  // `body` (centre to centre), where a contact at rest counts `calm` and one at `fast` m/s counts 1.
+  // still: share of that when the robot already stands.
+  double body = 0.45, comfort = 0.25, calm = 0.4, fast = 1.4, still = 0.4;
+  double agility = 0.75;    // share of the lateral limit that the robot reaches in a dodge
+  double follow = 8.;       // MPPI cost per metre beside the plan
+  // The worst share near_tail of the scenarios decides within near seconds, the share far_tail (1: all of them, the mean)
+  // later, where harm also fades per second. averse: weight of the worst scenarios against the mean in the MPPI cost.
+  double near_tail = 0.25, far_tail = 1.0, fade = 0.3, averse = 0.5;
+  double near_harm = 0.3, far_harm = 0.2;  // keep going below these, near and far
+  // Share of the far harm that a change of plan after near seconds may still avoid, in each scenario by its own best way.
+  // 0: the plan of now is followed to the end whatever people do.
+  double recourse = 0.6;
+  // Price of harm against stepping aside (per metre), slowing down, and changing the plan.
+  double hit = 6., aside = 0.5, slow = 0.5, change = 0.4;
+  double back = 0.10;       // speed of a step back, m/s, 0 for never
+  double together = 1.5;    // two people this close who stay close are a group, 0 for never
   int near_steps() const {return std::min(steps, static_cast<int>(std::lround(near/dt)));}
   bool valid() const
   {
@@ -45,7 +62,11 @@ struct Config
            passing >= 0.40 && passing <= 2 && near >= 0.5 && near <= 3.5 &&
            enter >= 0.05 && enter <= far_enter && far_enter < 1 && accept > 0 && accept <= enter &&
            error >= 0.01 && error <= 1 && error_growth >= 0 && error_growth <= 1 && far_confirm >= 0 && far_confirm <= 2 &&
-           far_speed >= 0 && far_speed <= 1;
+           far_speed >= 0 && far_speed <= 1 && body >= 0.2 && body <= radius && comfort >= 0 && comfort <= 1 &&
+           calm > 0 && calm <= 1 && fast > 0 && still > 0 && still <= 1 && agility > 0.2 && agility <= 1 && follow >= 0 && near_tail > 0 && near_tail <= 1 && far_tail > 0 && far_tail <= 1 &&
+           fade >= 0 && averse >= 0 && averse <= 1 && hit >= 0 && aside >= 0 && slow >= 0 && change >= 0 &&
+           near_harm > 0 && near_harm < 1 && far_harm > 0 && far_harm < 1 && recourse >= 0 && recourse <= 1 &&
+           back >= 0 && back <= 0.15 && together >= 0 && together <= 3;
   }
 };
 
@@ -193,8 +214,11 @@ struct Reference
   bool squeeze = false;  // standing people may be passed at the reduced separation
   Conflict nominal;
   bool active = false;
+  bool escape = false;  // out of a deadlock, see escape.hpp: follow it in every direction
+  const char * name = nullptr;
   const char * action() const
   {
+    if (name) {return name;}
     if (!active) {return "KEEP";}
     if (offset != 0.) {return offset > 0 ? "LEFT" : "RIGHT";}
     return speed > 0. ? "YIELD" : "STOP";

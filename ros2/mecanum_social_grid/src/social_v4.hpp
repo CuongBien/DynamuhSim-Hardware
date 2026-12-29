@@ -271,7 +271,7 @@ struct Memory
   uint64_t id = 0;
   double last_conflict = -1., last_side = -1., side = 0., offset = 0., doubt = -1.;
   uint64_t expected = 0;  // later conflict that is not acted on yet, seen since
-  double since = -1.;
+  double since = -1., last_seen = -1.;
 };
 
 struct Plan
@@ -280,6 +280,8 @@ struct Plan
   Conflict nominal;
   double left = -1.;  // chance that the person ends up on the robot's left
   bool immediate = true;  // decided on the near forecast, otherwise planning ahead
+  double risk = -1., after = -1.;  // risk.hpp: harm if the robot keeps going, and with the chosen way
+  bool grouped = false;
 };
 
 template<class Clear>
@@ -422,7 +424,7 @@ Plan plan(
   const bool moved = choice.offset != 0.;
   memory = {c.id, c.probability >= cfg.enter ? stamp : memory.last_conflict, moved ? stamp : memory.last_side,
     moved ? (choice.offset > 0. ? 1. : -1.) : memory.side, choice.offset,
-    moved && choice.offset*memory.side < 0. ? -1. : memory.doubt, 0, -1.};
+    moved && choice.offset*memory.side < 0. ? -1. : memory.doubt, 0, -1., -1.};
   choice.active = true;
   result.ref = choice;
   return result;
