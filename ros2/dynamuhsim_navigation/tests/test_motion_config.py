@@ -102,8 +102,20 @@ def test_file_based_profiles_keep_their_critics_and_add_the_forecast_cost():
 def test_the_joint_forecast_brings_its_own_planner_settings_and_changes_no_other_profile():
     from dynamuhsim_control.social import HORIZONS, JMID, NEAR_FAR
 
-    assert HORIZONS == {"near_far": NEAR_FAR, "jmid": JMID} and set(NEAR_FAR) == {"near_horizon", "far_enter", "far_confirm", "far_speed"}
+    assert HORIZONS == {"near_far": NEAR_FAR, "jmid": JMID} and set(NEAR_FAR) == set(JMID)
     profiles = [ROOT / "config/nav2_mecanum.yaml", ROOT / "config/rviz_navigation.yaml"]
     extra = social_overrides(profiles, {"FollowPath.vy_max": 0.0, "FollowPath.motion_model": "DiffDrive"}, 8, "predictive", horizons=JMID)
     critic = {k.rsplit(".", 1)[1]: v for k, v in extra.items() if "SocialGridCritic." in k}
     assert critic["accept_probability"] < critic["enter_probability"] <= critic["far_enter"] < 1 and critic["proximity_weight"] == 12.0
+
+
+def test_near_far_brings_its_own_planner_settings_and_dual_keeps_the_defaults():
+    from dynamuhsim_control.social import NEAR_FAR
+
+    profiles = [ROOT / "config/nav2_mecanum.yaml", ROOT / "config/rviz_navigation.yaml"]
+    drive = {"FollowPath.vy_max": 0.0, "FollowPath.motion_model": "DiffDrive"}
+    critic = "FollowPath.SocialGridCritic."
+    extra = social_overrides(profiles, drive, 8, "predictive", horizons=NEAR_FAR)
+    assert {k: extra[critic + k] for k in NEAR_FAR} == NEAR_FAR
+    assert NEAR_FAR["accept_probability"] < NEAR_FAR["enter_probability"] <= NEAR_FAR["far_enter"] < 1
+    assert not any(critic + k in social_overrides(profiles, drive, 8, "predictive") for k in NEAR_FAR)

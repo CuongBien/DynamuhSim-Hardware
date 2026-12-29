@@ -10,11 +10,12 @@
 | Mạng | Full52, giữ nguyên | Social-STGCNN 8 bước vào, 12 bước ra, train trên THÖR-MAGNI và ETH/UCY |
 | Dùng cho | 0 đến 1,2 s | 1,2 đến 4,8 s, nối tiếp từ điểm 1,2 s của Full52 |
 | Robot làm gì | Xung đột trong `near_horizon`: xử lý ngay, được phép dừng hẳn | Xung đột xa hơn: chỉ chỉnh kế hoạch, không dừng hẳn |
-| Điều kiện | Xác suất va chạm từ 0,20 | Xác suất từ `far_enter`, kéo dài `far_confirm` giây, tốc độ không dưới `far_speed` × tốc độ thường |
+| Điều kiện | Xác suất xung đột từ `enter_probability` | Xác suất từ `far_enter`, kéo dài `far_confirm` giây, tốc độ không dưới `far_speed` × tốc độ thường |
 
 - Người ở gần luôn được xử lý trước người ở xa, kể cả khi xung đột xa có xác suất cao hơn.
 - `/social/decision` ghi `near` hoặc `far` ở trường `hypothesis`, để biết quyết định dựa vào dự báo nào.
-- Bốn ngưỡng nằm ở `NEAR_FAR` trong [social.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/social.py).
+- Cách né chỉ được chọn khi xác suất xung đột còn dưới `accept_probability`. `proximity_weight` là mức phạt khi đi gần người.
+- Các ngưỡng nằm ở `NEAR_FAR` trong [social.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/social.py).
 
 ## Camera và LiDAR
 
@@ -43,11 +44,24 @@ Trong ngoặc là khoảng tin cậy 95 % của mức chênh so với `dual`, t�
 |---|---|---|---|
 | `dual` | 34,0 % | 17,6 % | 85,2 % |
 | `near_far`, chỉ camera quyết định ai là người | 37,3 % (−1 đến +7) | 19,8 % (0 đến +6) | 66,7 % (−27 đến −9) |
-| `near_far` và `social_lidar_movers` | 30,7 % (−9 đến +2) | 3,3 % (−23 đến −7) | 66,7 % (−28 đến −8) |
+| `near_far` và `social_lidar_movers`, ngưỡng cũ | 30,7 % (−9 đến +2) | 3,3 % (−23 đến −7) | 66,7 % (−28 đến −8) |
+| **Như trên, ngưỡng hiện tại** | **24,2 % (−15 đến −5)** | **4,4 % (−22 đến −4)** | **37,0 % (−59 đến −36)** |
 
 - Tách gần và xa giảm nhường nhầm. LiDAR ngoài vùng camera giảm số lần không kịp phản ứng. Nên bật cả hai.
-- Mức giảm va chạm chưa đủ chắc chắn.
-- Người trong dữ liệu không né robot, nên tỉ lệ va chạm cao hơn thực tế và chỉ dùng để so sánh.
+- Ngưỡng hiện tại: `enter_probability` và `far_enter` 0,4 (trước 0,2 và 0,3), `accept_probability` 0,25 (trước 0,15),
+  `proximity_weight` 12 (trước 2). So với ngưỡng cũ: va chạm giảm 6,5 điểm (3 đến 10), nhường nhầm giảm 30 điểm (23 đến 35).
+- `dual` giữ nguyên ngưỡng của nó.
+
+**"Va chạm" ở đây là gì.** Mô phỏng chấm riêng phần né người: có MPPI và dự báo, costmap để trống, không có `collision_monitor`.
+Tính là va chạm khi người (vòng tròn bán kính 0,30 m) chạm robot lúc robot còn chạy từ 0,05 m/s. Người đi theo
+đường đã ghi và không né robot. Đây không phải tỉ lệ va chạm của robot thật.
+
+Thử thêm costmap LiDAR và `collision_monitor` với thông số của robot vào mô phỏng, tỉ lệ vẫn 24,2 %:
+
+- Cả 37 ca đều là người tiến vào nhanh hơn robot, trung vị 1,4 m/s so với 0,3 m/s. Không có ca nào robot là bên lao vào người.
+- 89 đến 92 % số ca vẫn chạm dù robot đứng yên từ 1 giây trước đó. Khoảng 40 % người đến từ bên hông hoặc phía sau.
+- Với người **đứng yên**, hai lớp LiDAR hoạt động đúng: robot vòng qua hoặc dừng, không chạm.
+- `collision_monitor` chỉ nhìn trước 0,35 s và coi điểm LiDAR là đứng yên. Trong 0,35 s một người đi được khoảng 0,5 m.
 
 **Tốc độ** hai mạng và lưới trên GPU, p95: 1 người 3,1 ms, 4 người 4,8 ms, 12 người 5,6 ms. `dual` bằng như vậy.
 

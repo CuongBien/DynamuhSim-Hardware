@@ -9,7 +9,10 @@ DEFAULT_WEIGHT = 8.0
 # social_profile:=near_far, V4 planner. What happens within near_horizon seconds is acted on at once. A later conflict
 # only shapes the plan: it must be likelier (far_enter), last (far_confirm, s), and never stops the robot (far_speed,
 # part of the cruise speed). Without these every conflict in the next 3.5 s counts the same, as in dual.
-NEAR_FAR = {"near_horizon": 1.5, "far_enter": 0.30, "far_confirm": 0.3, "far_speed": 0.5}
+# enter_probability starts a reaction (0.20 in dual), below accept_probability a manoeuvre is good enough (0.15), and
+# proximity_weight is the cost of being close to people (2). Chosen on the train days, see docs/GAN_XA.md.
+NEAR_FAR = {"near_horizon": 1.5, "enter_probability": 0.4, "far_enter": 0.4, "far_confirm": 0.3, "far_speed": 0.5,
+            "accept_probability": 0.25, "proximity_weight": 12.0}
 
 # social_profile:=jmid. Its chance of a conflict counts whole futures of everybody at once, so it is higher than the
 # one of a single moment and person and needs a higher threshold. A manoeuvre is good enough below accept_probability.
