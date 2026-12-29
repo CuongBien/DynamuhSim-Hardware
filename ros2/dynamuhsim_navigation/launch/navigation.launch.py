@@ -16,6 +16,7 @@ from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+from dynamuhsim_control.cores import pin_cores
 from dynamuhsim_control.keepout import (
     INFO_TOPIC, MASK_TOPIC, add_keepout_filters, validate_mask, write_neutral_keepout_mask,
 )
@@ -456,6 +457,7 @@ def generate_launch_description():
     nav2_launch = OpaqueFunction(function=_nav2_bringup_setup)
 
     return LaunchDescription([
+        *pin_cores(),
         display_env,
         xauth_env,
         map_arg,

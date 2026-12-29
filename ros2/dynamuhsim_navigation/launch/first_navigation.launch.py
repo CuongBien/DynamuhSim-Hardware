@@ -8,6 +8,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from dynamuhsim_control.cores import pin_cores
 from dynamuhsim_control.motion_config import drive_mode_overrides
 from dynamuhsim_control.social import social_overrides
 from dynamuhsim_control.social_launch import (
@@ -92,6 +93,7 @@ def launch_nodes(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        *pin_cores(),
         DeclareLaunchArgument(
             "drive_mode", default_value="mecanum", choices=["mecanum", "diff_drive"],
             description="mecanum (default) may strafe; diff_drive locks the lateral axis.",
