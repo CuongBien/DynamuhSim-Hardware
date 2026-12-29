@@ -11,6 +11,12 @@ DEFAULT_WEIGHT = 8.0
 # part of the cruise speed). Without these every conflict in the next 3.5 s counts the same, as in dual.
 NEAR_FAR = {"near_horizon": 1.5, "far_enter": 0.30, "far_confirm": 0.3, "far_speed": 0.5}
 
+# social_profile:=jmid. Its chance of a conflict counts whole futures of everybody at once, so it is higher than the
+# one of a single moment and person and needs a higher threshold. A manoeuvre is good enough below accept_probability.
+# proximity_weight: cost of being close to people, 2 in the other profiles. Chosen on the train days, see docs/JMID.md.
+JMID = {**NEAR_FAR, "enter_probability": 0.5, "far_enter": 0.5, "accept_probability": 0.3, "proximity_weight": 12.0}
+HORIZONS = {"near_far": NEAR_FAR, "jmid": JMID}
+
 
 def add_social_critic(params, weight, planning="grid", model_veto=True, horizons=None):
     if planning not in ("grid", "predictive"):

@@ -230,7 +230,7 @@ def forecast(task):
     before = rss_mib()
     node = stgcnn_node.SocialForecast()
     walk = np.cumsum(np.full((2, 8, 2), .05), 1) + [[[0, 0]], [[0, 1]]]
-    if params["social_profile"] in ("dual", "near_far"):  # also takes the long histories, velocities and who is turning
+    if params["social_profile"] in ("dual", "near_far", "jmid"):  # also takes the long histories, velocities and who is turning
         node.predict(walk, 4 * walk, np.full((2, 2), .5), np.zeros(2, bool))
     else:
         node.predict(walk)
@@ -326,7 +326,8 @@ def output(state, grid, now, infer_ms, spread=None):
             path = np.array([row["xy"], *(row["path"] if velocity else [row["xy"]] * 12)], np.float32)
         people.append((str(row["id"]), metrics.VELOCITY if velocity else metrics.HOLD, path))
     sent = [(f.id, np.stack([f.x, f.y], 1), f.vx, f.vy, f.turning, (
-        np.stack([f.mean_x, f.mean_y], 1), np.reshape(np.stack([f.cov_xx, f.cov_xy, f.cov_xy, f.cov_yy], 1), (-1, 2, 2)), f.standing)
+        np.stack([f.mean_x, f.mean_y], 1), np.reshape(np.stack([f.cov_xx, f.cov_xy, f.cov_xy, f.cov_yy], 1), (-1, 2, 2)), f.standing,
+        *([np.reshape(np.stack([f.scenario_x, f.scenario_y], 1), (-1, 13, 2)).astype(np.float32)] if len(f.scenario_x) else []))
         if len(f.mean_x) else None) for f in grid.forecasts]
     return {"stamp": stamp, "published": now, "people": people, "sent": sent, "spread": spread,
             "infer_ms": infer_ms if state["tracks"] or dual else None,

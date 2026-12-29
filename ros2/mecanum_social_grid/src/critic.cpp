@@ -22,8 +22,8 @@ class SocialGridCritic : public CriticFunction
   rclcpp::Subscription<Grid>::SharedPtr sub_;
   rclcpp::Publisher<Decision>::SharedPtr pub_;
   rclcpp::Clock::SharedPtr clock_;
-  double weight_, max_age_;
-  bool reported_ = false, predictive_ = false;
+  double weight_, max_age_, proximity_ = 2.;
+  bool reported_ = false, predictive_ = false, joint_ = true;
   v3::Config cfg_;
   v3::Memory memory_;
   v4::Memory memory4_;
@@ -129,12 +129,18 @@ public:
       param(cfg_.veto, "model_veto", true, ParameterType::Static);
       param(cfg_.near, "near_horizon", 3.5, ParameterType::Static);
       param(cfg_.far_enter, "far_enter", 0.20, ParameterType::Static);
+      param(cfg_.enter, "enter_probability", 0.20, ParameterType::Static);
+      param(cfg_.accept, "accept_probability", 0.15, ParameterType::Static);
+      param(cfg_.error, "scenario_error", 0.05, ParameterType::Static);
+      param(cfg_.error_growth, "scenario_error_growth", 0.06, ParameterType::Static);
+      param(proximity_, "proximity_weight", 2.0, ParameterType::Static);
       param(cfg_.far_confirm, "far_confirm", 0.0, ParameterType::Static);
       param(cfg_.far_speed, "far_speed", 0.0, ParameterType::Static);
+      param(joint_, "joint_scenarios", true, ParameterType::Static);  // false: mean and covariance only
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
       RCLCPP_INFO(logger_, "Predictive social critic (V3 geometry, V4 probabilities), 3.5 s, separation %.2f m", cfg_.radius);
     }
-    if (!(weight_ >= 0 && std::isfinite(weight_) && max_age_ > 0 && max_age_ < 1.2 &&
+    if (!(weight_ >= 0 && std::isfinite(weight_) && proximity_ >= 0 && std::isfinite(proximity_) && max_age_ > 0 && max_age_ < 1.2 &&
       cfg_.valid())) {
       throw std::invalid_argument("Invalid SocialGridCritic parameters");
     }
@@ -173,13 +179,15 @@ public:
     v4::Plan social;
     std::vector<v4::Zone> zones;
     const bool probabilistic = predictive_ && v4::available(*g);
+    bool joint = false;
     if (predictive_) {
       const auto [path, start] = route_ahead(data);
       const auto & v = data.state.speed.linear;
       const double speed = std::hypot(v.x, v.y), stamp = rclcpp::Time(g->header.stamp).seconds();
       auto free = [this](const auto & r) {return clear(r);};
       if (probabilistic) {
-        const auto persons = v4::read(*g, age);
+        const auto persons = v4::read(*g, age, joint_, cfg_);
+        joint = std::any_of(persons.begin(), persons.end(), [](const auto & p) {return !p.futures.empty();});
         social = v4::plan(path, speed, persons, cfg_, stamp, memory4_, free, start);
         ref = social.ref;
         zones = v4::zones(ref, persons, cfg_);
@@ -206,8 +214,10 @@ public:
         // The grid spans 0.45 m around everyone and would veto a deliberate close pass.
         // penalty() still scores every person, at full separation unless they stand still.
         const double duration = steps*data.model_dt;
-        cost = (ref.squeeze ? 0.f : cost + peak) + (probabilistic ?
-          v4::penalty(ref, zones, duration, sample) : v3::penalty(ref, people, cfg_, duration, sample));
+        // It also draws one ellipse per person, which closes a gap between two ways somebody may go:
+        // with joint scenarios penalty() alone judges the distance.
+        cost = (ref.squeeze || joint ? 0.f : cost + peak) + (probabilistic ?
+          v4::penalty(ref, zones, duration, sample, proximity_) : v3::penalty(ref, people, cfg_, duration, sample));
       }
       data.costs(b) += static_cast<float>(weight_) * cost;
       low = std::min(cost, low);

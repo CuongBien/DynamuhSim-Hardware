@@ -67,7 +67,10 @@ DUAL = Profile("dual", None, 200_000_000, 1.0, None, track_ns=STEP_NS, horizon_n
 # Same two horizons, but the far network learned from THÖR-MAGNI and tracks like this robot's, see NOTICE-FAR.md.
 FAR = Profile("far", "stgcnn_far.onnx", 400_000_000, 1.0, "d77c7506651e77bac12f76d675d02ee2038164928b6caf54e4d5b78815681063")
 NEAR_FAR = Profile("near_far", None, 200_000_000, 1.0, None, track_ns=STEP_NS, horizon_ns=4_800_000_000)
-PROFILES = {p.name: p for p in (DUAL, NEAR_FAR, FULL52, ETH, CV8, TUTR, IMM, FULL52_ROBUST, TUTR_ROBUST)}
+# One diffusion network from now to 4.8 s, which draws the future of the whole group at once, see NOTICE-JMID.md.
+JOINT = Profile("joint", "jmid.onnx", 400_000_000, 1.0, "52ae524832dd79f7b3c4cc075a26b9e4edbfa4ee7992efd09189ce0697d7b524", model="jmid")
+JMID = Profile("jmid", None, 200_000_000, 1.0, None, track_ns=STEP_NS, horizon_ns=4_800_000_000)
+PROFILES = {p.name: p for p in (DUAL, NEAR_FAR, JMID, FULL52, ETH, CV8, TUTR, IMM, FULL52_ROBUST, TUTR_ROBUST)}
 SAMPLES = 49  # forecast of one person every 100 ms, 0..4.8 s
 
 # Fitted as in tools/calibrate_dual.py on the five ETH/UCY scenes of the authors' repository, each
@@ -80,6 +83,11 @@ WEIGHT_TURNING = np.array([.14, .18, .20, .23, .27, .30, .31, .32, .35, .38, .39
 VARIANCE_SCALE = np.array([3.0, 5.3, 6.8, 4.4, 4.5, 5.2, 5.9, 6.9, 7.8, 8.7, 9.3, 9.5])
 STILL_SIGMA = np.array([.02, .03, .06, .09, .13, .18, .24, .30, .37, .50, .58, .67])
 TRACK_SIGMA = 0.05  # tracker position noise, metres
+SCENARIOS = 20  # joint futures per forecast, as in the paper
+NOISE = 10  # random numbers per person and scenario
+BETWEEN = np.array([np.interp(np.arange(SAMPLES) / 4, np.arange(13), row) for row in np.eye(13)]).T  # 0.4 s to 0.1 s
+# Position error that remains within a scenario, the same as error and error_growth of the planner.
+SCENARIO_ERROR = (0.05 + 0.006 * np.arange(SAMPLES))[:, None, None] ** 2 * np.eye(2)
 
 
 @dataclass(frozen=True)
@@ -101,7 +109,7 @@ FAR_BLEND = Blend(np.ones(12), np.ones(12),
 
 def checked_profile(path, data):
     digest = hashlib.sha256(data).hexdigest()
-    for profile in (*PROFILES.values(), FAR):
+    for profile in (*PROFILES.values(), FAR, JOINT):
         if path.name == profile.filename and digest == profile.digest:
             return profile
     raise ValueError(f"Unknown social model or checksum mismatch: {path}")
@@ -271,6 +279,71 @@ class DualPredictor(Model):
     def close(self):
         self.near.close()
         self.far.close()
+
+
+class JointNetwork(Predictor):
+    """The diffusion network: positions of everybody at 100 and 400 ms steps and noise in, joint futures out."""
+
+    architecture = "jmid"
+
+    def __call__(self, fine, coarse, noise):
+        """N x 8 x 2 twice and SCENARIOS x N x NOISE to displacements from the last position, SCENARIOS x N x 12 x 2."""
+        centre = np.mean(fine, axis=(0, 1))
+        values = [np.ascontiguousarray(a, np.float32) for a in (fine - centre, coarse - centre, noise)]
+        if self.backend == "tensorrt":
+            out = np.array(self.net(*values))  # the engine reuses its output
+        else:
+            out = self.net.run(["paths"], dict(zip(("fine", "coarse", "noise"), values)))[0]
+        if out.shape != (SCENARIOS, len(fine), 12, 2) or not np.isfinite(out).all():
+            raise ValueError("Invalid joint forecast")
+        return out.astype(float)
+
+
+class JointPredictor(DualPredictor):
+    """social_profile jmid. Like DualPredictor, and scenarios holds the last call's SCENARIOS x N x 13 x 2 positions.
+
+    Everybody keeps the same noise while they are tracked, so scenario k means the same from one forecast to the next
+    and the plan does not jump between draws.
+    """
+
+    def __init__(self, folder, backend=None):
+        self.profile, self.blend = JMID, FAR_BLEND
+        self.near = self.far = JointNetwork(folder / JOINT.filename, backend)
+        self.backend = self.near.backend
+        self.noise, self.scenarios = {}, None
+
+    def noise_of(self, key):
+        """Stratified normal numbers: every scenario set covers all ways this person may go."""
+        if key not in self.noise:
+            if len(self.noise) >= 256:
+                self.noise.clear()
+            from statistics import NormalDist
+
+            seed = int.from_bytes(hashlib.sha256(str(key).encode()).digest()[:8], "little")
+            levels = np.array([NormalDist().inv_cdf((i + 0.5) / SCENARIOS) for i in range(SCENARIOS)])
+            self.noise[key] = np.random.default_rng(seed).permuted(np.tile(levels, (NOISE, 1)), axis=1).T
+        return self.noise[key]
+
+    def __call__(self, histories, long_histories, velocities, turning, keys=None):
+        """Return mean paths (N, 49, 2) and covariances (N, 49, 2, 2) in odom."""
+        h = np.asarray(histories, float)
+        keys = range(len(h)) if keys is None else keys
+        held = np.linalg.norm(np.ptp(h, axis=1), axis=1) < 0.08
+        ahead = self.far(h, np.asarray(long_histories, float), np.stack([self.noise_of(k) for k in keys], 1))
+        ahead[:, held] -= ahead[:, held].mean(0)
+        ahead = np.concatenate([np.zeros_like(ahead[:, :, :1]), ahead], 2)
+        self.scenarios = h[:, -1:] + ahead
+        mean = ahead.mean(0)
+        apart = (BETWEEN @ (ahead - mean).transpose(1, 0, 2, 3)).transpose(0, 2, 3, 1)  # person, sample, axis, scenario
+        cov = apart @ apart.swapaxes(2, 3) / (SCENARIOS - 1)
+        return h[:, -1:] + BETWEEN @ mean, cov + SCENARIO_ERROR, held
+
+    def close(self):
+        self.far.close()
+
+    def straight(self, key, mean, cov):
+        """Scenarios of somebody without a history: independent of the others, around a line with this covariance."""
+        return mean[::4] + np.einsum("tij,sj->sti", np.linalg.cholesky(cov[::4]), self.noise_of(key)[:, :2])
 
 
 def combine(near, near_cov, far, far_cov, velocity, turning, blend=None):

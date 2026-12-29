@@ -103,7 +103,7 @@ else
 fi
 # 7. The launched nodes on fake sensors
 if full; then
-    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles dual,near_far,full52,tutr,imm,cv8,full52_robust,tutr_robust
+    check graph 300 "$py" "$test/check_ros_graph.py" --seconds 15 --profiles dual,near_far,jmid,full52,tutr,imm,cv8,full52_robust,tutr_robust
     if [[ -d "$bag" ]]; then
         check camera-bag 300 "$py" "$test/check_rgbd_ros.py" --bag "$bag" --start "$bag_start"
     else

@@ -53,7 +53,9 @@ def serialized(stamp, paths, sent=(), covs=None):
     for key, path, v, turning, more in sent:
         person = TrackForecast(id=key, x=path[:, 0].tolist(), y=path[:, 1].tolist(), vx=float(v[0]), vy=float(v[1]), turning=turning)
         if more is not None:
-            mean, cov, person.standing = more
+            mean, cov, person.standing, *scenarios = more
+            for paths_ in scenarios:
+                person.scenario_x, person.scenario_y = paths_.reshape(-1, 2).T.tolist()
             person.mean_x, person.mean_y = mean.T.tolist()
             person.cov_xx, person.cov_xy, person.cov_yy = cov[:, 0, 0].tolist(), cov[:, 0, 1].tolist(), cov[:, 1, 1].tolist()
         grid.forecasts.append(person)
@@ -78,7 +80,7 @@ def arriving(scene, frames, delay_ns):
             continue
         used, frame = i, frames[i]
         sent = [(key, local(path), np.array([vx, vy]) @ turn(yaw), turning,
-                 more and (local(more[0]), local_cov(more[1]), more[2])) for key, path, vx, vy, turning, more in frame["sent"]]
+                 more and (local(more[0]), local_cov(more[1]), more[2], *map(local, more[3:]))) for key, path, vx, vy, turning, more in frame["sent"]]
         if frame["spread"] is None:
             out.append(serialized(frame["stamp"], [local(path) for _, _, path in frame["people"]], sent))
         else:

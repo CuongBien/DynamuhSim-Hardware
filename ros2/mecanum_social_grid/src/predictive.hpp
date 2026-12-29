@@ -32,13 +32,19 @@ struct Config
   // A later one only shapes the plan: it needs the chance far_enter for far_confirm seconds and never
   // slows the robot below far_speed of its cruise speed. The defaults treat all 3.5 s as near.
   double near = 3.5, far_enter = 0.20, far_confirm = 0., far_speed = 0.;
+  // V4 planner: start reacting at the chance enter of coming into somebody's personal zone. A manoeuvre is good
+  // enough below accept.
+  double enter = 0.20, accept = 0.15;
+  // Joint scenarios: standard deviation of a person's position around one scenario, now and its growth per second.
+  double error = 0.05, error_growth = 0.06;
   int near_steps() const {return std::min(steps, static_cast<int>(std::lround(near/dt)));}
   bool valid() const
   {
     return cruise > 0 && cruise <= 2 && lateral >= 0 && lateral <= 1 &&
            radius >= 0.2 && radius <= 2 && decel >= 0.05 && decel <= 2 &&
            passing >= 0.40 && passing <= 2 && near >= 0.5 && near <= 3.5 &&
-           far_enter >= 0.20 && far_enter < 1 && far_confirm >= 0 && far_confirm <= 2 &&
+           enter >= 0.05 && enter <= far_enter && far_enter < 1 && accept > 0 && accept <= enter &&
+           error >= 0.01 && error <= 1 && error_growth >= 0 && error_growth <= 1 && far_confirm >= 0 && far_confirm <= 2 &&
            far_speed >= 0 && far_speed <= 1;
   }
 };

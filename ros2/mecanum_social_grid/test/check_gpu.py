@@ -16,10 +16,18 @@ import numpy as np
 PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG / "scripts"))
 from ros_predictor import MODELS
-from stgcnn_core import FAR, MAX_TRACKS, PROFILES
+from stgcnn_core import FAR, JOINT, MAX_TRACKS, NOISE, PROFILES, SCENARIOS, JointNetwork
 from tutr_core import HALF_TOLERANCE
 
 COUNTS = (1, 4, 8, 12)
+
+
+class Joint(JointNetwork):
+    """All scenarios of the network of jmid, for the same noise in every call."""
+
+    def __call__(self, history):
+        noise = np.random.default_rng(7).standard_normal((SCENARIOS, len(history), NOISE))
+        return super().__call__(history, history[:, -1:] + 4 * (history - history[:, -1:]), noise)
 
 
 def benchmark(predict, history, repeats=200):
@@ -61,7 +69,7 @@ def check(profile, backends):
     report = {"social_profile": profile.name, "machine": platform.machine()}
     try:
         for backend in backends:
-            predictors[backend] = MODELS[profile.model](PKG / "model" / profile.filename, backend=backend)
+            predictors[backend] = {**MODELS, "jmid": Joint}[profile.model](PKG / "model" / profile.filename, backend=backend)
         if "tensorrt" in predictors:
             cpu, gpu = predictors["cpu"], predictors["tensorrt"]
             # Exercise dynamic shapes in both directions; never pad fake pedestrians.
@@ -84,7 +92,7 @@ def check(profile, backends):
 
 
 if __name__ == "__main__":
-    networks = {p.name: p for p in (*PROFILES.values(), FAR) if p.filename}  # far runs inside near_far only
+    networks = {p.name: p for p in (*PROFILES.values(), FAR, JOINT) if p.filename}  # far runs inside near_far, joint inside jmid
     weights = list(networks)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("profiles", nargs="*", metavar="profile", help=f"default: {' '.join(weights)}")

@@ -32,8 +32,10 @@ SPECS = {
     "stgcnn": Spec({"v": lambda n: (1, 2, 8, n), "a": lambda n: (8, n, n)}, {"params": lambda n: (1, 5, 12, n)}),
     "tutr": Spec({"ped": lambda n: (n, 8, 2), "neighbours": lambda n: (n, 8, 8, 2), "mask": lambda n: (n, 8, 8)},
                  {"paths": lambda n: (n, 50, 12, 2), "logits": lambda n: (n, 50)}, "fp16"),
+    "jmid": Spec({"fine": lambda n: (n, 8, 2), "coarse": lambda n: (n, 8, 2), "noise": lambda n: (20, n, 10)},
+                 {"paths": lambda n: (20, n, 12, 2)}),
 }
-ENGINE_OVERRIDES = {"full52": "DYNAMUHSIM_SOCIAL_ENGINE", "eth": "DYNAMUHSIM_SOCIAL_ETH_ENGINE", "far": "DYNAMUHSIM_SOCIAL_FAR_ENGINE",
+ENGINE_OVERRIDES = {"full52": "DYNAMUHSIM_SOCIAL_ENGINE", "eth": "DYNAMUHSIM_SOCIAL_ETH_ENGINE", "far": "DYNAMUHSIM_SOCIAL_FAR_ENGINE", "joint": "DYNAMUHSIM_SOCIAL_JMID_ENGINE",
                     "tutr": "DYNAMUHSIM_SOCIAL_TUTR_ENGINE", "full52_robust": "DYNAMUHSIM_SOCIAL_ROBUST_ENGINE",
                     "tutr_robust": "DYNAMUHSIM_SOCIAL_TUTR_ROBUST_ENGINE"}
 

@@ -14,3 +14,7 @@ float32[<=49] cov_xx
 float32[<=49] cov_xy
 float32[<=49] cov_yy
 bool standing
+# social_profile jmid, empty otherwise. K joint scenarios: positions every 0.4 s, 0..4.8 s, row-major [scenario][time].
+# Scenario k of everybody in one grid belongs together: mixing scenarios of different people shows gaps nobody foresaw.
+float32[<=416] scenario_x
+float32[<=416] scenario_y

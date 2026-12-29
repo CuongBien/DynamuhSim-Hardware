@@ -25,6 +25,7 @@ from ros_predictor import configured_predictor, load_predictor
 from stgcnn_core import (
     DUAL,
     ETH,
+    JointPredictor,
     STILL_SIGMA,
     TRACK_SIGMA,
     MAX_AGE_NS,
@@ -99,14 +100,19 @@ def new_tracker(profile, source, fused_ids):
 PLANES = slice(0, 25, 2)  # the grid uses every second 100 ms sample, 0..2.4 s
 
 
-def dual_message(key, velocity, turning, mean, cov):
-    """The V4 planner reads mean and covariance over 4.8 s. x and y keep the first 1.2 s for V3."""
+def dual_message(key, velocity, turning, mean, cov, scenarios=None):
+    """The V4 planner reads mean and covariance over 4.8 s, and joint scenarios if the profile has them.
+
+    x and y keep the first 1.2 s for V3.
+    """
+    joint = {} if scenarios is None else {
+        name: array("f", scenarios[..., i].astype(np.float32).tobytes()) for i, name in enumerate(("scenario_x", "scenario_y"))}
     return TrackForecast(
         id=int(key), x=mean[:13, 0].tolist(), y=mean[:13, 1].tolist(),
         vx=float(velocity[0]), vy=float(velocity[1]), turning=turning,
         mean_x=mean[:, 0].tolist(), mean_y=mean[:, 1].tolist(),
         cov_xx=cov[:, 0, 0].tolist(), cov_xy=cov[:, 0, 1].tolist(), cov_yy=cov[:, 1, 1].tolist(),
-        standing=bool(np.linalg.norm(velocity) < 0.15),
+        standing=bool(np.linalg.norm(velocity) < 0.15), **joint,
     )
 
 
@@ -140,12 +146,15 @@ def dual_forecast(predict, tracker, stamp, ready, warm, starts=None, spreads=Non
     fresh = new_people(predict, warm, starts or {}, spreads or {})
     paths = [fresh[key][0][PLANES] if key in fresh else np.tile(xy, (13, 1)) for key, xy in warm.items()]
     covs = [fresh[key][1][PLANES] if key in fresh else waiting for key in warm]
-    newcomers = [dual_message(key, starts[key], False, *fresh[key]) for key in fresh]
+    joint = isinstance(predict, JointPredictor)
+    newcomers = [dual_message(key, starts[key], False, *fresh[key], predict.straight(key, *fresh[key]) if joint else None)
+                 for key in fresh]
     if not ready:
         return paths, covs, [], newcomers
     motion = [recent_motion(h) for h in ready.values()]
     long = [tracker.long_history(key, stamp, h[-1], ETH.step_ns) for key, h in ready.items()]
-    mean, cov, held = predict(list(ready.values()), long, [m[0] for m in motion], [m[1] for m in motion])
+    mean, cov, held = predict(list(ready.values()), long, [m[0] for m in motion], [m[1] for m in motion],
+                              **({"keys": list(ready)} if joint else {}))
     rows, messages = [], []
     for i, (key, h) in enumerate(ready.items()):
         velocity, turning = motion[i]
@@ -155,7 +164,7 @@ def dual_forecast(predict, tracker, stamp, ready, warm, starts=None, spreads=Non
                      "forecast_source": "hold" if held[i] else "model", "history": h.tolist(),
                      "nn": mean[i, 2:25:2].tolist(), "far": mean[i, 24::4].tolist(),
                      "cov": cov[i, 2:25:2].tolist()})
-        messages.append(dual_message(key, velocity, turning, mean[i], cov[i]))
+        messages.append(dual_message(key, velocity, turning, mean[i], cov[i], predict.scenarios[:, i] if joint else None))
     return paths, covs, rows, messages + newcomers
 
 
@@ -628,7 +637,7 @@ def self_test_dual(predict):
                 samples.append((perf_counter() - start) * 1000)
         if len(messages) != n or len(grid.data) != 13 * SIZE * SIZE or not costs.any():
             raise RuntimeError("Invalid dual forecast")
-        print(f"{predict.backend} dual + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
+        print(f"{predict.backend} {predict.profile.name} + grid, N={n}, p95={np.percentile(samples, 95):.2f} ms")
     print("Social-STGCNN self-test OK")
     predict.close()
 

@@ -17,9 +17,7 @@ using v3::Reference;
 using v3::dt;
 using v3::steps;
 
-constexpr double enter = 0.20;   // start reacting at this chance of entering the personal zone
-constexpr double leave = 0.12;   // and stop reacting to the same person below this one
-constexpr double accept = 0.15;  // a manoeuvre is good enough below this chance
+constexpr double leave = 0.6;    // stop reacting to the same person below this part of Config::enter
 constexpr double unsure = 0.05;  // |P(left)-0.5| below this: keep right, like people in a corridor
 constexpr double change = 0.85;  // evidence needed to give up a side already taken
 constexpr double persist = 0.15;  // for this long, s: one noisy observation must not turn the robot
@@ -41,6 +39,9 @@ struct Person
   std::array<Spread, steps + 1> spread{};
   Point v;
   bool standing = false;
+  std::vector<Curve> futures;  // joint scenarios, the same index belongs together for everybody
+  Point error{0.05, 0.06};  // position error that remains within a scenario: x + y*t
+  double softness(int i) const {return error.x + error.y*i*dt;}
 };
 
 inline bool available(const Grid & g)
@@ -49,8 +50,24 @@ inline bool available(const Grid & g)
       [](const auto & f) {return !f.mean_x.empty();});
 }
 
-inline std::vector<Person> read(const Grid & g, double age)
+constexpr size_t knots = 13;  // of a scenario, 0.4 s apart
+
+// The scenarios count only when everybody who has them has the same number, otherwise mean and covariance are used.
+inline size_t scenarios(const Grid & g)
 {
+  size_t n = 0;
+  for (const auto & f : g.forecasts) {
+    const size_t size = f.scenario_x.size();
+    if (!size) {continue;}
+    if (size % knots || f.scenario_y.size() != size || (n && size != n*knots)) {return 0;}
+    n = size/knots;
+  }
+  return n;
+}
+
+inline std::vector<Person> read(const Grid & g, double age, bool joint = true, const Config & cfg = {})
+{
+  const size_t count = joint ? scenarios(g) : 0;
   std::vector<Person> people;
   if (!(age >= 0. && age <= 0.6)) {return people;}
   for (const auto & f : g.forecasts) {
@@ -59,6 +76,7 @@ inline std::vector<Person> read(const Grid & g, double age)
       f.cov_xy.size() != n || f.cov_yy.size() != n) {continue;}
     Person p;
     p.id = f.id;
+    p.error = {cfg.error, cfg.error_growth};
     p.v = {f.vx, f.vy};
     p.standing = f.standing;
     bool valid = p.v.squared() <= 9.01;
@@ -72,7 +90,23 @@ inline std::vector<Person> read(const Grid & g, double age)
       s = {mix(f.cov_xx), mix(f.cov_xy), mix(f.cov_yy)};
       valid = std::isfinite(p.xy[k].squared()) && s.xx > 0. && s.yy > 0. && s.xx*s.yy > s.xy*s.xy;
     }
-    if (valid) {people.push_back(p);}
+    if (!valid) {continue;}
+    if (count && !f.scenario_x.empty()) {
+      bool finite = true;
+      p.futures.resize(count);
+      for (size_t s = 0; s < count; ++s) {
+        for (int k = 0; k <= steps; ++k) {
+          const double u = std::min((age + k*dt)/0.4, knots - 1.);
+          const size_t i = std::min(knots - 2, static_cast<size_t>(u)), a = s*knots + i;
+          const double w = u - i;
+          p.futures[s][k] = {f.scenario_x[a]*(1.-w) + f.scenario_x[a+1]*w,
+            f.scenario_y[a]*(1.-w) + f.scenario_y[a+1]*w};
+          finite = finite && std::isfinite(p.futures[s][k].squared());
+        }
+      }
+      if (!finite) {p.futures.clear();}  // mean and covariance remain
+    }
+    people.push_back(p);
   }
   return people;
 }
@@ -98,15 +132,68 @@ struct Conflict
   int closest = 0;
 };
 
-inline Conflict conflict(const Curve & robot, const Person & p, double radius, int until = steps)
+struct Meeting
+{
+  double chance = 0.;
+  int entry = steps + 1;  // first sample inside the zone
+};
+
+// One scenario from beginning to end: does the robot enter the personal zone in it?
+inline Meeting meet(const Curve & robot, const Person & p, size_t scenario, double radius, int until)
+{
+  const Curve & future = p.futures[scenario];
+  // Most scenarios never come near. Between two samples the distance changes by less than 0.3 m.
+  double least = std::numeric_limits<double>::infinity();
+  for (int i = 0; i <= until; ++i) {least = std::min(least, (future[i]-robot[i]).squared());}
+  const double reach = radius + 5.*p.softness(until) + 0.15;
+  if (least > reach*reach) {return {};}
+  double best = -1.e9, first = 0., second = 0., nearest = std::numeric_limits<double>::infinity();
+  int closest = 0;
+  Meeting m;
+  for (int i = 0; i <= until; ++i) {
+    const Point d = future[i] - robot[i];
+    double distance = std::sqrt(d.squared());
+    if (distance < nearest) {nearest = distance; closest = i;}
+    if (i) {distance = std::min(distance, std::sqrt(((d + future[i-1] - robot[i-1])*0.5).squared()));}
+    const double z = (radius-distance)/p.softness(i);
+    if (z >= 0. && m.entry > steps) {m.entry = i;}
+    if (i == 0) {first = z;}
+    if (i == 2) {second = z;}
+    best = std::max(best, z);
+  }
+  if (closest == 0 && best <= first + 1.e-6 && second < first) {return {};}  // already moving apart
+  m.chance = normal(best);
+  return m;
+}
+
+// First time by which the share `start` of all scenarios has a conflict, -1 without one.
+inline double time_of(std::vector<int> & entries, double start)
+{
+  const size_t k = std::max<size_t>(1, std::ceil(start*entries.size())) - 1;
+  std::nth_element(entries.begin(), entries.begin() + k, entries.end());
+  return entries[k] <= steps ? entries[k]*dt : -1.;
+}
+
+// Per scenario, the chance that nobody has been met yet and the first meeting, over all people so far.
+struct Shared
+{
+  std::vector<double> clear;
+  std::vector<int> entries;
+};
+
+inline Conflict conflict(
+  const Curve & robot, const Person & p, double radius, int until = steps, double start = 0.20,
+  Shared * shared = nullptr)
 {
   Conflict c;
   c.id = p.id;
+  const bool joint = !p.futures.empty();
   double first = 0., second = 0.;
   for (int i = 0; i <= until; ++i) {
     const Point d = p.xy[i] - robot[i];
     const double distance = std::sqrt(d.squared());
     if (distance < c.distance) {c.distance = distance; c.tcpa = i*dt; c.closest = i;}
+    if (joint) {continue;}
     double chance = inside(d, p.spread[i], radius);
     if (i) {  // also halfway, two people closing at 2 m/s move 0.2 m per sample
       const Point half = (d + p.xy[i-1] - robot[i-1])*0.5;
@@ -115,10 +202,27 @@ inline Conflict conflict(const Curve & robot, const Person & p, double radius, i
     if (i == 0) {first = chance;}
     if (i == 2) {second = chance;}
     if (chance > c.probability) {c.probability = chance;}
-    if (c.ttc < 0. && chance >= enter) {c.ttc = i*dt;}
+    if (c.ttc < 0. && chance >= start) {c.ttc = i*dt;}
+  }
+  if (joint) {
+    std::vector<int> entries;
+    for (size_t s = 0; s < p.futures.size(); ++s) {
+      const auto m = meet(robot, p, s, radius, until);
+      c.probability += m.chance/p.futures.size();
+      entries.push_back(m.entry);
+      if (shared) {
+        shared->clear[s] *= 1.-m.chance;
+        shared->entries[s] = std::min(shared->entries[s], m.entry);
+      }
+    }
+    c.ttc = time_of(entries, start);
+    return c;
   }
   // Already close and moving apart: nothing left to decide, the grid keeps the distance.
   if (c.closest == 0 && c.probability <= first + 1.e-6 && second < first) {c.probability = 0.;}
+  if (shared) {  // no scenarios of their own: independent of the others
+    for (auto & clear : shared->clear) {clear *= 1.-c.probability;}
+  }
   return c;
 }
 
@@ -131,12 +235,35 @@ inline Conflict worst(
   const Curve & robot, const std::vector<Person> & people, const Config & cfg, bool squeeze = false,
   int until = steps)
 {
+  size_t count = 0;
+  for (const auto & p : people) {count = std::max(count, p.futures.size());}
+  Shared shared{std::vector<double>(count, 1.), std::vector<int>(count, steps + 1)};
   Conflict result;
   for (const auto & p : people) {
-    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze), until);
+    const auto c = conflict(robot, p, radius_for(p, cfg, squeeze), until, cfg.enter,
+        count ? &shared : nullptr);
     if (!result.id || c.probability > result.probability) {result = c;}
   }
+  if (!count) {return result;}
+  // With joint scenarios: the share in which anybody at all is met. A gap counts only if it stays open in
+  // the same scenario for everybody. result.id is the person met most often.
+  double all = 0.;
+  for (double clear : shared.clear) {all += (1.-clear)/count;}
+  result.probability = std::max(result.probability, all);
+  const double when = time_of(shared.entries, cfg.enter);
+  if (when >= 0. && (result.ttc < 0. || when < result.ttc)) {result.ttc = when;}
   return result;
+}
+
+// Chance that the person is on the left of a line at sample m, seen along `across`.
+inline double left_of(const Person & p, int m, Point line, Point across)
+{
+  if (p.futures.empty()) {
+    return normal((p.xy[m]-line).dot(across)/std::sqrt(p.spread[m].along(across)));
+  }
+  double left = 0.;
+  for (const auto & f : p.futures) {left += normal((f[m]-line).dot(across)/p.softness(m));}
+  return left/p.futures.size();
 }
 
 struct Memory
@@ -174,16 +301,17 @@ Plan plan(
   auto c = worst(keep.xy, people, cfg);
   // The near forecast decides what to do now. Whoever is close comes before a likelier conflict later on.
   const auto soon = worst(keep.xy, people, cfg, false, cfg.near_steps());
-  result.immediate = soon.probability >= (known(soon.id) ? leave : enter);
+  result.immediate = soon.probability >= (known(soon.id) ? leave*cfg.enter : cfg.enter);
   if (result.immediate && soon.id != c.id) {
     c = conflict(keep.xy, *std::find_if(people.begin(), people.end(),
-        [&](const auto & p) {return p.id == soon.id;}), cfg.radius);
+        [&](const auto & p) {return p.id == soon.id;}), cfg.radius, steps, cfg.enter);
+    c.probability = std::max(c.probability, soon.probability);
   }
   const bool recent = known(c.id);
   result.nominal = c;
   // The far forecast is less certain, so it must be clearer and last before it changes the plan.
   if (!result.immediate) {
-    if (c.probability < cfg.far_enter - (recent ? enter-leave : 0.)) {
+    if (c.probability < cfg.far_enter - (recent ? (1.-leave)*cfg.enter : 0.)) {
       if (!recent) {memory = {};}
       return result;
     }
@@ -207,12 +335,10 @@ Plan plan(
   const auto hold = v3::trial(path, speed, cfg.cruise, start, cfg, start);
   const int m = conflict(hold.xy, person, cfg.radius).closest;
   const Point across = keep.direction[m].left();
-  const double lateral = (person.xy[m]-hold.xy[m]).dot(across);
-  result.left = normal(lateral/std::sqrt(person.spread[m].along(across)));
+  result.left = left_of(person, m, hold.xy[m], across);
   // The same relative to the middle of the route: what the person intends, wherever the robot is.
   const auto middle = v3::trial(path, speed, cfg.cruise, 0., cfg, 0.);
-  const double intention = normal((person.xy[m]-middle.xy[m]).dot(across) /
-      std::sqrt(person.spread[m].along(across)));
+  const double intention = left_of(person, m, middle.xy[m], across);
   double side = result.left > 0.5 ? -1. : 1.;
   if (std::abs(result.left-0.5) < unsure) {side = -1.;}
   const bool committed = recent && memory.side != 0. && stamp-memory.last_side < 0.6;
@@ -240,7 +366,7 @@ Plan plan(
       for (int n = 19; n > 0 && !found; --n) {
         if (cfg.cruise*n/20. < lowest) {break;}
         auto candidate = v3::trial(path, speed, cfg.cruise*n/20., 0., cfg, start);
-        if (worst(candidate.xy, people, cfg).probability < accept) {
+        if (worst(candidate.xy, people, cfg).probability < cfg.accept) {
           choice = candidate;
           found = true;
         }
@@ -263,7 +389,7 @@ Plan plan(
           if (squeeze && !person.standing) {continue;}
           const double chance = std::max(worst(candidate.xy, people, cfg, squeeze).probability,
               person.standing ? conflict(line.xy, person, radius_for(person, cfg, squeeze)).probability : 0.);
-          const double score = chance < accept ? 0. : chance + (squeeze ? 0.2 : 0.);
+          const double score = chance < cfg.accept ? 0. : chance + (squeeze ? 0.2 : 0.);
           if (score < best.first - 1.e-3) {
             candidate.passing = true;
             candidate.squeeze = squeeze;
@@ -294,7 +420,7 @@ Plan plan(
   if (!found) {slow_down(0.);}
 
   const bool moved = choice.offset != 0.;
-  memory = {c.id, c.probability >= enter ? stamp : memory.last_conflict, moved ? stamp : memory.last_side,
+  memory = {c.id, c.probability >= cfg.enter ? stamp : memory.last_conflict, moved ? stamp : memory.last_side,
     moved ? (choice.offset > 0. ? 1. : -1.) : memory.side, choice.offset,
     moved && choice.offset*memory.side < 0. ? -1. : memory.doubt, 0, -1.};
   choice.active = true;
@@ -308,6 +434,10 @@ struct Zone
 {
   std::array<std::array<double, 4>, steps + 1> shape{};
   Curve xy{};
+  // Joint scenarios: exponent -wide*d^2 + high of each sample, positions [time][scenario].
+  std::array<float, steps + 1> wide{}, high{};
+  std::vector<float> x, y;
+  size_t count = 0;
 };
 
 inline std::vector<Zone> zones(
@@ -323,6 +453,13 @@ inline std::vector<Zone> zones(
       const double a = s.xx+base, b = s.xy, d = s.yy+base, det = a*d-b*b;
       z.shape[i] = {d/det, -b/det, a/det, base/std::sqrt(det)};
     }
+    z.count = p.futures.size();
+    for (int i = 0; i <= steps && z.count; ++i) {
+      const double soft = base + p.softness(i)*p.softness(i);
+      z.wide[i] = 0.5/soft;
+      z.high[i] = std::log(base/soft);
+      for (const auto & f : p.futures) {z.x.push_back(f[i].x); z.y.push_back(f[i].y);}
+    }
     result.push_back(z);
   }
   return result;
@@ -330,10 +467,16 @@ inline std::vector<Zone> zones(
 
 template<class Sample>
 double penalty(
-  const Reference & ref, const std::vector<Zone> & people, double duration, Sample sample)
+  const Reference & ref, const std::vector<Zone> & people, double duration, Sample sample,
+  double proximity = 2.)
 {
   if (!ref.active || !(duration > 0.)) {return 0.;}
   double excess = 0., lateral = 0., peak = 0.;
+  size_t scenarios = 0;
+  for (const auto & z : people) {scenarios = std::max(scenarios, z.count);}
+  std::array<float, 32> highest;  // per scenario, the exponent of the nearest approach to anybody
+  scenarios = std::min(scenarios, highest.size());
+  highest.fill(-30.f);
   int count = 0;
   Point error;
   for (int i = 1; i <= steps; ++i) {
@@ -347,12 +490,26 @@ double penalty(
     if (i % 2) {continue;}
     const Point robot = ref.xy[i] + error;
     for (const auto & z : people) {
+      if (z.count) {
+        const float px = robot.x, py = robot.y, wide = z.wide[i], high = z.high[i];
+        const float * x = z.x.data() + i*z.count, * y = z.y.data() + i*z.count;
+        for (size_t s = 0; s < scenarios; ++s) {
+          const float dx = x[s]-px, dy = y[s]-py;
+          highest[s] = std::max(highest[s], high - wide*(dx*dx + dy*dy));
+        }
+        continue;
+      }
       const Point d = robot - z.xy[i];
       if (d.squared() > 6.25) {continue;}
       const auto & s = z.shape[i];
       peak = std::max(peak, s[3]*std::exp(-0.5*(s[0]*d.x*d.x + 2.*s[1]*d.x*d.y + s[2]*d.y*d.y)));
     }
   }
-  return (6.*excess + 8.*lateral)/std::max(1, count) + 2.*peak;
+  if (scenarios) {  // expected worst moment over whole scenarios
+    double sum = 0.;
+    for (size_t s = 0; s < scenarios; ++s) {sum += std::max<double>(peak, std::exp(highest[s]));}
+    peak = sum/scenarios;
+  }
+  return (6.*excess + 8.*lateral)/std::max(1, count) + proximity*peak;
 }
 }  // namespace social_grid::v4

@@ -28,6 +28,41 @@ Grid scene(double x, double y, double vx, double vy, double grow = 0.25)
   return g;
 }
 
+// People walking at vx whose lateral position moves to y[k] in scenario k, with the matching mean and covariance.
+Grid joint(double x, double vx, const std::vector<std::vector<double>> & people)
+{
+  Grid g = scene(x, 0., vx, 0.);
+  g.forecasts.resize(people.size(), g.forecasts.front());
+  for (size_t j = 0; j < people.size(); ++j) {
+    auto & f = g.forecasts[j];
+    f.id = 7+j;
+    const double n = people[j].size();
+    double mean = 0., spread = 0.;
+    for (double y : people[j]) {mean += y/n;}
+    for (double y : people[j]) {spread += (y-mean)*(y-mean)/n;}
+    for (int i = 0; i < 49; ++i) {
+      const double share = std::min(1., i*0.1);
+      f.mean_y[i] = mean*share;
+      f.cov_xx[i] = .01;
+      f.cov_yy[i] = .01 + spread*share*share;
+    }
+    for (double y : people[j]) {
+      for (int i = 0; i < 13; ++i) {
+        f.scenario_x.push_back(x+vx*.4*i);
+        f.scenario_y.push_back(y*std::min(1., i*.4));
+      }
+    }
+  }
+  return g;
+}
+
+Reference v3_trial(const Config & cfg)
+{
+  auto r = social_grid::v3::trial({{0., 0.}, {3., 0.}}, .48, .48, 0., cfg, 0.);
+  r.active = true;
+  return r;
+}
+
 int main()
 {
   const std::vector<Point> path{{0., 0.}, {1.5, 0.}};
@@ -115,6 +150,49 @@ int main()
   Config bad_horizon = two;
   bad_horizon.near = .2;
   CHECK(!bad_horizon.valid());
+  // Joint scenarios. Somebody turns off to one side or the other: the middle is free in every scenario, though
+  // their mean walks right through it.
+  Curve straight_on, left_side;
+  for (int i = 0; i <= steps; ++i) {straight_on[i] = {.48*dt*i, 0.}; left_side[i] = {.48*dt*i, 1.3*std::min(1., dt*i)};}
+  const auto fork = joint(3., -1., {{1.4, -1.4, 1.4, -1.4}});
+  CHECK(worst(straight_on, read(fork, .1), cfg).probability < .02);
+  CHECK(worst(straight_on, read(fork, .1, false), cfg).probability > .2);
+  CHECK(worst(left_side, read(fork, .1), cfg).probability > .45 && worst(left_side, read(fork, .1), cfg).probability < .55);
+  // Two people who each block the left half of the time: always one of them, or both together.
+  const auto turns = joint(3., -1., {{1.4, -1.4, 1.4, -1.4}, {-1.4, 1.4, -1.4, 1.4}});
+  const auto group = joint(3., -1., {{1.4, -1.4, 1.4, -1.4}, {1.4, -1.4, 1.4, -1.4}});
+  CHECK(worst(left_side, read(turns, .1), cfg).probability > .95);
+  CHECK(worst(left_side, read(group, .1), cfg).probability < .55);
+  // The same in the cost of a rollout.
+  auto cost = [&](const Grid & g, const Curve & c) {
+      Reference r = v3_trial(cfg);
+      return penalty(r, zones(r, read(g, .1), cfg), 3.5, [&](double t) {return c[std::lround(t/dt)];}) -
+             penalty(r, {}, 3.5, [&](double t) {return c[std::lround(t/dt)];});
+    };
+  CHECK(cost(fork, straight_on) < .5*cost(fork, left_side) && cost(turns, left_side) > 1.5*cost(group, left_side));
+  // The route stays as it is where V4 would react to the mean, and is left for a scenario that meets the robot.
+  Memory open, blocked;
+  CHECK(!decide(fork, open, 1., free).ref.active);
+  CHECK(decide(joint(3., -1., {{0., .1, -.1, 1.4}}), blocked, 1., free).ref.active);
+  // Scenarios that are known less exactly count for more people nearby, and a higher threshold waits for more of them.
+  Config rough = cfg, late = cfg;
+  rough.error = .3;
+  late.enter = late.far_enter = .4;
+  CHECK(rough.valid() && late.valid());
+  CHECK(worst(straight_on, read(fork, .1, true, rough), rough).probability > worst(straight_on, read(fork, .1), cfg).probability + .02);
+  const auto third = joint(3., -1., {{0., 1.4, -1.4}});
+  Memory one, two_;
+  CHECK(plan(path, .4, read(third, .1), cfg, 1., one, free).ref.active && !plan(path, .4, read(third, .1), late, 1., two_, free).ref.active);
+  late.accept = .5;
+  CHECK(!late.valid());  // a manoeuvre must be better than what started it
+  // Different numbers of scenarios cannot belong together: back to mean and covariance.
+  auto uneven = turns;
+  uneven.forecasts[1].scenario_x.resize(13);
+  uneven.forecasts[1].scenario_y.resize(13);
+  CHECK(scenarios(turns) == 4 && scenarios(uneven) == 0 && read(uneven, .1)[0].futures.empty());
+  auto broken = turns;
+  broken.forecasts[0].scenario_x[5] = NAN;
+  CHECK(read(broken, .1).size() == 2 && read(broken, .1)[0].futures.empty() && !read(broken, .1)[1].futures.empty());
   std::cout << "penalty straight " << straight << " aside " << aside << "\n";
   CHECK(aside + .3 < straight);
   return 0;

@@ -635,6 +635,51 @@ class DepthTests(unittest.TestCase):
         self.assertGreater(size[48, 1], size[24, 1])
         self.assertGreater(size[12, 1], np.linalg.eigvalsh(b[1][0])[12, 1])
 
+    def test_jmid_draws_the_future_of_the_whole_group(self):
+        predict, dual = stgcnn_core.JointPredictor(PKG / "model", TEST_BACKEND), DualPredictor(PKG / "model", TEST_BACKEND)
+        for p in (predict, dual):
+            self.addCleanup(p.close)
+        t = np.arange(-28, 1)[:, None] * 0.1
+        walk = np.stack([t * [0.9, 0.2] + [2, 1], t * [-0.8, 0.0] + [4, 1.5], 0 * t + [1, -2]])  # the third stands still
+        call = walk[:, -8:], walk[:, ::4], [[0.9, 0.2], [-0.8, 0], [0, 0]], [False] * 3
+        mean, cov, held = predict(*call, keys=["3", "8", "5"])
+        s = predict.scenarios.copy()
+        self.assertEqual((mean.shape, cov.shape, s.shape, held.tolist()),
+                         ((3, 49, 2), (3, 49, 2, 2), (stgcnn_core.SCENARIOS, 3, 13, 2), [False, False, True]))
+        np.testing.assert_allclose(s[:, :, 0], np.broadcast_to(walk[:, -1], (stgcnn_core.SCENARIOS, 3, 2)), atol=1e-6)
+        np.testing.assert_allclose(s.mean(0), mean[:, ::4], atol=1e-6)  # what MPPI reads is what the grid shows
+        # Two very different networks agree on the next 1.2 s of people who walk straight on.
+        np.testing.assert_allclose(mean[:, 12], dual(*call)[0][:, 12], atol=0.25)
+        np.testing.assert_allclose(mean[2], np.tile([1, -2], (49, 1)), atol=1e-6)
+        self.assertTrue((np.linalg.eigvalsh(cov) > 0).all())
+        self.assertGreater(np.ptp(s[:, 0, -1], axis=0).max(), 0.5)  # really different futures
+        # The same people get the same scenarios next time, in any order.
+        order = [2, 0, 1]
+        predict(*[np.asarray(a)[order] for a in call], keys=["5", "3", "8"])
+        np.testing.assert_allclose(predict.scenarios, s[:, order], atol=1e-4)
+        # Somebody else in the way changes what a person may do.
+        predict(*[np.asarray(a)[:1] for a in call], keys=["3"])
+        self.assertGreater(np.abs(predict.scenarios[:, 0] - s[:, 0]).max(), 0.01)
+
+    def test_jmid_message_carries_the_scenarios_of_known_and_new_people(self):
+        node = self.dual_node()
+        node.predict = stgcnn_core.JointPredictor(PKG / "model", TEST_BACKEND)
+        self.addCleanup(node.predict.close)
+        for ms in range(0, 900, 100):
+            known = (2.01, -1 + 0.8 * ms / 1000, 0.8, 0, -1)
+            self.send_fused(node, ms, [known, (1.5, 0.3, -0.5, 0, -1)][:1 + (ms == 800)], std=0.3)
+        for person in self.sent(node)[0]:
+            s = np.reshape([person.scenario_x, person.scenario_y], (2, stgcnn_core.SCENARIOS, 13))
+            mean, var = s.mean(1), s.var(1)
+            np.testing.assert_allclose(mean, [person.mean_x[::4], person.mean_y[::4]], atol=1e-3)
+            np.testing.assert_allclose(var[0, 6:], person.cov_xx[24::4], rtol=0.25, atol=0.02)
+
+    def test_joint_checkpoint_is_checked(self):
+        path = PKG / "model" / stgcnn_core.JOINT.filename
+        self.assertIs(stgcnn_core.checked_profile(path, path.read_bytes()), stgcnn_core.JOINT)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            stgcnn_core.checked_profile(path, path.read_bytes() + b"x")
+
     def test_far_checkpoint_is_checked(self):
         path = PKG / "model" / stgcnn_core.FAR.filename
         self.assertIs(stgcnn_core.checked_profile(path, path.read_bytes()), stgcnn_core.FAR)
@@ -1023,7 +1068,7 @@ class ModelInterfaceTests(unittest.TestCase):
 
     def test_predictive_depends_on_step_and_points_not_on_the_name(self):
         self.assertEqual({n: p.predictive for n, p in stgcnn_core.PROFILES.items()},
-                         {"dual": True, "near_far": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
+                         {"dual": True, "near_far": True, "jmid": True, "full52": True, "eth": False, "cv8": True, "tutr": True, "imm": True,
                           "full52_robust": True, "tutr_robust": True})
         self.assertTrue(dataclasses.replace(FULL52, name="another").predictive)
         for change in ({"step_ns": 400_000_000}, {"predicted": 20}, {"observed": 5}):
