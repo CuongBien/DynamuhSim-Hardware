@@ -608,7 +608,12 @@ class DepthTests(unittest.TestCase):
         self.assertLess(planes[12].max(), planes[4].max())
         labels = {m.ns: m.text for m in node.paths.publish.call_args.args[0].markers}
         self.assertIn("5 channels", labels["dashboard"])
-        self.assertIn("intention", labels)
+        self.assertEqual(labels["intention_time"], "+4.8s")
+        # The website reads this one line: it must reach the end of the forecast, like RViz.
+        line, = [m for m in node.paths.publish.call_args.args[0].markers if m.ns == "forecast"]
+        np.testing.assert_allclose([line.points[-1].x, line.points[-1].y], mean[48], atol=1e-6)
+        self.assertEqual(len(line.points), len(line.colors))
+        self.assertLessEqual(len(line.points), 64)
 
     def test_lidar_only_walkers_count_outside_the_camera_view_only(self):
         from movers import Movers

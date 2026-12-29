@@ -4,7 +4,7 @@ set -eo pipefail
 # Bản trong repo dùng chính repo đó, bản chép ra ~ dùng thư mục mặc định.
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -f "$REPO/setup_social.sh" ]]; then REPO="$HOME/DynamuhSim-Hardware-social-v4"; fi
-export DYNAMUHSIM_WS="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_social_v4_ws}"
+source "$REPO/social_env.sh"  # chế độ AI và workspace, dùng chung cho web và terminal
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 MAPS="$HOME/maps"
 
@@ -26,14 +26,18 @@ bash ~/v4.sh room E2.104         Đi tới phòng đã đánh dấu
 Điều khiển từ website trên laptop:
 bash ~/v4.sh web TEN             T1: Nav2 và AI, chờ lệnh từ web
 bash ~/v4.sh bridge MODE         T2: MODE = readonly, manual hoặc control
-bash ~/v4.sh ai                  Kiểm tra AI đang chạy và xem quyết định
-Thêm tham số ở cuối nếu cần, ví dụ: bash ~/v4.sh nav e2_tang1_01 social_profile:=full52
+bash ~/v4.sh ai                  Xem AI đang chạy ở chế độ nào (web hay terminal) và quyết định của nó
+Lệnh web và nav dùng cùng một chế độ AI, đặt ở social_env.sh. Thêm tham số ở cuối để đổi riêng một lần chạy:
+  bash ~/v4.sh web e2_tang1_01 social_profile:=near_far
+  bash ~/v4.sh web e2_tang1_01 rviz:=true      web, và mở RViz trên màn hình Jetson để xem qua RustDesk
 USAGE
 }
 fail() { echo "Lỗi: $*" >&2; exit 1; }
 run() { if [[ -n "${V4_DRY:-}" ]]; then printf '%q ' "$@"; echo; else exec "$@"; fi; }
 
 load() {
+  DYNAMUHSIM_WS="$(robot_workspace "$REPO")" || exit 1
+  export DYNAMUHSIM_WS
   unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH
   source /opt/ros/jazzy/setup.bash
   local w
@@ -42,13 +46,6 @@ load() {
   done
   [[ -f "$DYNAMUHSIM_WS/install/local_setup.bash" ]] || fail "chưa build. Chạy: cd $REPO && DYNAMUHSIM_WS=$DYNAMUHSIM_WS bash setup_social.sh"
   source "$DYNAMUHSIM_WS/install/local_setup.bash"
-}
-screen() {  # Qua SSH thì mở RViz trên màn hình của Jetson
-  if [[ -z "${DISPLAY:-}" ]]; then
-    local d
-    for d in 0 1; do if [[ -S "/tmp/.X11-unix/X$d" ]]; then export DISPLAY=":$d"; break; fi; done
-    if [[ -z "${XAUTHORITY:-}" && -f "/run/user/$(id -u)/gdm/Xauthority" ]]; then export XAUTHORITY="/run/user/$(id -u)/gdm/Xauthority"; fi
-  fi
 }
 idle() {
   if pgrep -f 'ros2 launch dynamuhsim_navigation' >/dev/null; then fail "đang có phiên robot khác. Ctrl+C phiên đó, hoặc: bash ~/v4.sh stop"; fi
@@ -75,7 +72,7 @@ case "$cmd" in
   map)
     name "${1:-}"; n="$1"; shift
     [[ ! -e "$MAPS/$n.yaml" && ! -e "$MAPS/${n}_rooms.yaml" ]] || fail "bản đồ $n đã có, chọn tên khác"
-    idle; load; screen; mkdir -p "$MAPS"
+    idle; load; use_jetson_screen; mkdir -p "$MAPS"
     run ros2 launch dynamuhsim_navigation slam.launch.py odom_source:=wheel_ekf use_agent:=true use_lidar:=true \
       use_slam_scan_filter:=true external_command_owner:=false enable_motor_output:=true auto_authorize_nav:=true \
       "rooms_file:=$MAPS/${n}_rooms.yaml" rviz:=true "$@" ;;
@@ -84,9 +81,9 @@ case "$cmd" in
   save)
     name "${1:-}"; [[ ! -e "$MAPS/$1.yaml" && ! -e "$MAPS/$1.pgm" ]] || fail "$1 đã có, không ghi đè"
     load; run ros2 run nav2_map_server map_saver_cli -f "$MAPS/$1" --fmt pgm --ros-args -p save_map_timeout:=10.0 ;;
-  edit) have "${1:-}"; idle; load; screen; run ros2 launch dynamuhsim_navigation room_edit.launch.py "map:=$MAPS/$1.yaml" ;;
+  edit) have "${1:-}"; idle; load; use_jetson_screen; run ros2 launch dynamuhsim_navigation room_edit.launch.py "map:=$MAPS/$1.yaml" ;;
   demo|nav)
-    have "${1:-}"; n="$1"; shift; idle; screen
+    have "${1:-}"; n="$1"; shift; idle
     args=("map:=$MAPS/$n.yaml" drive_mode:=mecanum social_mode:=mppi)
     if [[ -f "$MAPS/${n}_rooms.yaml" ]]; then args+=("rooms_file:=$MAPS/${n}_rooms.yaml"); fi
     k="$(keepout "$n")"; if [[ -n "$k" ]]; then args+=("keepout_mask:=$k"); fi
@@ -101,7 +98,16 @@ case "$cmd" in
     mode="${1:-readonly}"; [[ "$mode" =~ ^(readonly|manual|control)$ ]] || fail "MODE là readonly, manual hoặc control"
     load; run bash "$HOME/DynamuhSim-Website/pbl6-web-bridge/jetson_bridge/start.sh" "--$mode" ;;
   ai)
-    load; timeout 8 ros2 topic hz /perception/human_detections || true; timeout 8 ros2 topic hz /social/grid || true
+    load
+    timeout 8 ros2 topic echo --once --full-length --field data /social/tracks | /usr/bin/python3 -c '
+import json, sys
+text = sys.stdin.read().strip().removesuffix("---").strip()
+if not text: sys.exit("Không có dự báo nào. AI chưa chạy.")
+s = json.loads(text)
+extra = s.get("sensors", {}).get("fused", {}).get("lidar_walkers", 0)
+print("ĐANG CHẠY: mode={} source={} profile={} planning={} dự báo +{} s | người chỉ LiDAR thấy: {}".format(
+    s.get("mode"), s.get("source"), s.get("social_profile"), s.get("social_planning"), s.get("horizon_s"), extra))' || true
+    timeout 8 ros2 topic hz /perception/human_detections || true; timeout 8 ros2 topic hz /social/grid || true
     echo "Quyết định của AI, chỉ có khi robot đang chạy tới đích. Ctrl+C để thoát."
     run ros2 topic echo /social/decision ;;
   *) usage; exit 2 ;;

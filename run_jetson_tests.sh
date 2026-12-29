@@ -6,7 +6,9 @@
 # Build first with setup_social.sh, with the same DYNAMUHSIM_WS and DYNAMUHSIM_SOCIAL_VENV.
 set -o pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-export DYNAMUHSIM_WS="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_ros2_ws}"
+source "$root/social_env.sh"
+DYNAMUHSIM_WS="$(robot_workspace "$root")" || exit 2
+export DYNAMUHSIM_WS
 export DYNAMUHSIM_SOCIAL_VENV="${DYNAMUHSIM_SOCIAL_VENV:-$HOME/.local/share/dynamuhsim/stgcnn-venv}"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-77}" ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST PYTHONDONTWRITEBYTECODE=1
 bag="${DYNAMUHSIM_TEST_BAG:-$HOME/bags/school_corridor_roundtrip}" bag_start="${DYNAMUHSIM_TEST_BAG_START:-185}"

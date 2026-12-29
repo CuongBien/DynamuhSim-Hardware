@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Standalone project demo: ROS/Nav2 + Social-STGCNN + RViz, without Website.
 set -eo pipefail
+script_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_root/social_env.sh"
 
 usage() {
   cat <<'USAGE'
@@ -22,7 +24,7 @@ Options:
                                               CV8 vận tốc đều, TUTR hoặc IMM +1,2 s
   social_profile:=near_far                      Full52 để phản ứng ngay, STGCNN xa train trên THÖR-MAGNI để lên kế hoạch, +4,8 s
   social_profile:=full52_robust|tutr_robust     Full52 hoặc TUTR train thêm với nhiễu của robot, +1,2 s
-  social_source:=yolo_rgbd|depth               YOLO + depth căn chỉnh (mặc định) hoặc hình học cũ
+  social_source:=fused|yolo_rgbd|depth         LiDAR + YOLO RGB-D (mặc định, như web), chỉ camera, hoặc hình học cũ
   social_start_yolo:=false                     Dùng node YOLO ngoài đang phát /perception/human_detections
   yolo_engine_path:=/path/model.engine          Đổi engine YOLO26n TensorRT
   social_backend:=tensorrt|cpu                  Backend STGCNN. YOLO luôn dùng TensorRT
@@ -49,7 +51,7 @@ map_yaml="$HOME/maps/corridor_ktx109.yaml"
 keepout_yaml=""
 keepout_explicit=false
 social_mode=""
-social_profile=dual
+social_profile="$SOCIAL_DEFAULT_PROFILE"
 social_planning=""
 social_source=""
 social_backend="${DYNAMUHSIM_SOCIAL_BACKEND:-tensorrt}"
@@ -112,7 +114,7 @@ else
   if [[ "$flat_floor_demo" == true && "$traversability_safety" == false ]]; then
     fail "flat_floor_demo cần use_traversability_safety:=true để giữ kiểm tra mép sàn."
   fi
-  social_source="${social_source:-yolo_rgbd}"
+  social_source="${social_source:-$SOCIAL_DEFAULT_SOURCE}"
   [[ "$social_source" == yolo_rgbd || "$social_source" == fused || "$social_source" == depth ]] || fail "social_source phải là yolo_rgbd, fused hoặc depth."
   [[ -n "$social_mode" ]] || { if [[ "$navigate" == true ]]; then social_mode=mppi; else social_mode=shadow; fi; }
   [[ "$social_mode" == off || "$social_mode" == shadow || "$social_mode" == mppi ]] || fail "social_mode phải là off, shadow hoặc mppi."
@@ -143,7 +145,7 @@ else
     command+=("keepout_mask:=$keepout_yaml")
   fi
   echo "DEMO | map: $map_yaml | drive: $drive_mode | social: $social_mode | planning: $social_planning"
-  if [[ "$social_mode" != off ]]; then echo "Nguồn dự báo: $social_source"; fi
+  social_line "$social_mode" "$social_source" "$social_profile" "$social_planning" "${extra_args[@]}"
   echo "Keepout: ${keepout_yaml:-không có mask đi kèm map}"
   if [[ "$traversability_safety" == false ]]; then
     echo "Kiểm tra mặt sàn trước motor đã tắt; Nav2 vẫn qua Collision Monitor dùng LiDAR và depth."
@@ -173,7 +175,6 @@ fi
 printf 'Lệnh:'; printf ' %q' "${command[@]}"; printf '\n'
 [[ "$dry_run" == false ]] || exit 0
 
-script_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 log_dir="${DYNAMUHSIM_LOG_DIR:-$HOME/.local/state/dynamuhsim/logs}"
 mkdir -p "$log_dir"
 demo_log="$log_dir/demo-$(date +%Y%m%d-%H%M%S)-$$.log"
@@ -191,10 +192,11 @@ for workspace in dynamuhsim_uros_agent_ws dynamuhsim_agent_ws ydlidar_ros2_ws sl
     source "$HOME/$workspace/install/local_setup.bash"
   fi
 done
-robot_ws="${DYNAMUHSIM_WS:-$HOME/dynamuhsim_ros2_ws}"
+robot_ws="$(robot_workspace "$script_root")" || exit 2
 [[ -f "$robot_ws/install/local_setup.bash" ]] || fail "Chưa build workspace $robot_ws. Chạy bash setup_social.sh."
 source "$robot_ws/install/local_setup.bash"
 export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
+if [[ "$rviz" == true ]]; then use_jetson_screen; fi
 if [[ "$synthetic" == true || "$social_mode" != off ]]; then
   social_python="${DYNAMUHSIM_SOCIAL_VENV:-$HOME/.local/share/dynamuhsim/stgcnn-venv}/bin/python"
   [[ -x "$social_python" ]] || fail "Thiếu môi trường ONNX. Chạy bash setup_social.sh."

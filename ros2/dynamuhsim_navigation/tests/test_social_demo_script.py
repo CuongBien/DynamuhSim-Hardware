@@ -39,7 +39,7 @@ def test_live_camera_uses_local_owner_with_explicit_motor_gate(tmp_path, drive, 
     assert f"social_mode:={'mppi' if navigate else 'shadow'}" in cmd
     assert "rviz:=true" in cmd
     assert "social_backend:=tensorrt" in cmd
-    assert "social_source:=yolo_rgbd" in cmd
+    assert "social_source:=fused" in cmd
     for key in ("use_depth_costmap", "use_traversability_costmap", "use_traversability_safety", "traversability_strict"):
         assert f"{key}:=true" in cmd
 
@@ -129,7 +129,7 @@ def test_only_live_mode_accepts_explicit_geometry(tmp_path):
     map_yaml.touch()
     cmd = command(invoke(f"map:={map_yaml}", "social_source:=depth"))
     assert "social_source:=depth" in cmd
-    assert "social_source:=yolo_rgbd" not in cmd
+    assert "social_source:=fused" not in cmd
     assert invoke("--synthetic", "social_source:=yolo_rgbd").returncode == 2
 
 

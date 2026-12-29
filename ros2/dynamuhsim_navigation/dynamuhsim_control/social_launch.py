@@ -52,8 +52,13 @@ def social_arguments():
             description="Fused source: forecast new people by velocity until they have 0.7 s of history (ablation E2, V4+).",
         ),
         DeclareLaunchArgument(
-            "social_lidar_movers", default_value="false", choices=["true", "false"],
-            description="Fused source: walkers outside the camera view whom only the LiDAR sees also count as people.",
+            "social_lidar_movers", choices=["true", "false"],
+            default_value=PythonExpression([
+                "'true' if '", LaunchConfiguration("social_profile"), "' == 'near_far' and '",
+                LaunchConfiguration("social_source"), "' == 'fused' else 'false'",
+            ]),
+            description="Fused source: walkers outside the camera view whom only the LiDAR sees also count as people. "
+                        "On by default with near_far, which was measured together with it.",
         ),
         DeclareLaunchArgument(
             "social_warm_start_std", default_value="0.35",

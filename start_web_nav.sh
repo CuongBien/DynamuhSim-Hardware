@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$ROOT/social_env.sh"
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   cat <<'USAGE'
 Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
@@ -14,7 +16,8 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
                            or eth 4.8 s (grid only)
   social_profile:=near_far Full52 for acting now, far STGCNN trained on THÖR-MAGNI for planning ahead
   social_source:=fused     LiDAR + YOLO RGB-D tracking (default), yolo_rgbd, or depth
-  rviz:=true              Open prediction demo view when social is enabled
+  rviz:=true               Also open RViz on the Jetson screen, the one RustDesk shows
+Defaults of the AI are in social_env.sh, shared with start_social_demo.sh and v4.sh.
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
 USAGE
   exit 0
@@ -26,22 +29,9 @@ for ws in dynamuhsim_uros_agent_ws dynamuhsim_agent_ws ydlidar_ros2_ws sllidar_r
     source "$HOME/$ws/install/local_setup.bash"
   fi
 done
-# Without DYNAMUHSIM_WS take the first workspace that has V3 built, starting with the
-# default of setup_social.sh, so an older rooms build is never picked up by accident.
-ROBOT_WS="${DYNAMUHSIM_WS:-}"
-if [[ -z "$ROBOT_WS" ]]; then
-  for ws in "$HOME/dynamuhsim_ros2_ws" "$HOME/dynamuhsim_rooms_ws"; do
-    if [[ -f "$ws/install/local_setup.bash" ]]; then
-      ROBOT_WS="${ROBOT_WS:-$ws}"
-      if [[ -f "$ws/install/mecanum_social_grid/share/mecanum_social_grid/msg/SocialDecision.msg" ]]; then
-        ROBOT_WS="$ws"
-        break
-      fi
-    fi
-  done
-fi
+ROBOT_WS="$(robot_workspace "$ROOT")" || exit 1
 if [[ ! -f "$ROBOT_WS/install/local_setup.bash" ]]; then
-  echo "No built workspace${ROBOT_WS:+ at $ROBOT_WS}. Run: bash setup_social.sh" >&2
+  echo "No built workspace at $ROBOT_WS. Run: bash setup_social.sh" >&2
   exit 1
 fi
 source "$ROBOT_WS/install/local_setup.bash"
@@ -60,8 +50,8 @@ option() {
   printf '%s' "$value"
 }
 SOCIAL_MODE="$(option social_mode mppi "$@")"
-SOCIAL_SOURCE="$(option social_source fused "$@")"
-SOCIAL_PROFILE="$(option social_profile dual "$@")"
+SOCIAL_SOURCE="$(option social_source "$SOCIAL_DEFAULT_SOURCE" "$@")"
+SOCIAL_PROFILE="$(option social_profile "$SOCIAL_DEFAULT_PROFILE" "$@")"
 SOCIAL_PLANNING=grid
 if [[ "$SOCIAL_MODE" == mppi && "$SOCIAL_PROFILE" != eth ]]; then SOCIAL_PLANNING=predictive; fi
 SOCIAL_PLANNING="$(option social_planning "$SOCIAL_PLANNING" "$@")"
@@ -122,9 +112,11 @@ fi
 
 echo "Starting Website Navigation stack:"
 echo "  workspace: $ROBOT_WS"
-echo "  social: mode=$SOCIAL_MODE source=$SOCIAL_SOURCE profile=$SOCIAL_PROFILE planning=$SOCIAL_PLANNING"
+echo "  $(social_line "$SOCIAL_MODE" "$SOCIAL_SOURCE" "$SOCIAL_PROFILE" "$SOCIAL_PLANNING" "$@")"
 echo "  map: $MAP_YAML"
 [[ ${#EXTRA_ARGS[@]} -gt 0 ]] && echo "  ${EXTRA_ARGS[*]}"
+
+if [[ "$(option rviz false "$@")" == true ]]; then use_jetson_screen; fi
 
 exec ros2 launch dynamuhsim_navigation navigation.launch.py \
   "map:=$MAP_YAML" \
