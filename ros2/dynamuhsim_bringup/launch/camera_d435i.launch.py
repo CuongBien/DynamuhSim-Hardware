@@ -47,6 +47,8 @@ def generate_launch_description():
                 "align_depth.enable": LaunchConfiguration("align_depth"),
             },
         ],
+        # Room for whole images in shared memory, see the file.
+        additional_env={"FASTRTPS_DEFAULT_PROFILES_FILE": os.path.join(bringup_share, "config", "camera_fastdds.xml")},
         output="screen",
         emulate_tty=True,
     )
