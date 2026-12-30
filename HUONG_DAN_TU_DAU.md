@@ -3,6 +3,9 @@
 Đi từ máy chưa có mã tới robot tự chạy, tránh người bằng AI và điều khiển từ website.
 Làm lần lượt mục 1 đến 3 một lần duy nhất. Những lần sau bắt đầu từ mục 4.
 
+> **Chạy bản demo `jmid`, `near_far` hoặc `jmid_risk`:** xem [docs/CHAY_DEMO.md](docs/CHAY_DEMO.md). `cd` vào thư mục của bản đó và gõ
+> `bash v4.sh`, không dùng `~/v4.sh` như các lệnh dưới đây, vì tệp ở `~` có thể chạy mã của thư mục khác.
+
 | Máy | Việc |
 |---|---|
 | Jetson Orin Nano | ROS 2 Jazzy, LiDAR, camera, Nav2, AI, bridge cho web |
@@ -139,11 +142,11 @@ bash ~/v4.sh nav e2_tang1_01   # T1: BẬT MOTOR
    token thì dùng `--recreate`.
 4. **Laptop:** mở http://localhost:8080, đăng nhập, kiểm tra LIVE và cảm biến đang cập nhật.
 5. **Jetson T2:** Ctrl+C, rồi `bash ~/v4.sh bridge control` để **cho phép điều khiển**. Dùng `manual` nếu chỉ lái tay.
-6. **Lái tay:** vào **Manual Control**, giảm **Speed** xuống 25 %, bấm **Acquire live manual control**, dùng W A S D Q E.
-7. **Tự chạy:** nhả quyền lái tay, vào **Mapping & Navigation → Auto → Initial Pose → Acquire autonomous control →
-   Goal → Send verified goal**.
+6. **Lái tay:** vào **Điều khiển tay**, giữ **Giới hạn tốc độ** ở 25 %, bấm **Nhận quyền lái**, dùng W A S D Q E. Phím cách để dừng.
+7. **Tự chạy:** bấm **Trả quyền lái**, vào **Bản đồ & Điều hướng → Đặt vị trí bắt đầu → Đặt mục tiêu → Đi tới**.
 
-Chế độ web không bật lớp kiểm tra mặt sàn bằng camera. Tránh cầu thang và mép sàn.
+Chế độ web dùng ảnh độ sâu để thấy vật thấp và mép sàn phía trước, từ 0,42 m trở ra, nhưng không bật bộ giám sát mặt sàn chặt như `nav`.
+Vẫn tránh cầu thang và mép sàn.
 
 ## 8. Xem AI tránh người
 
@@ -151,7 +154,7 @@ Chế độ web không bật lớp kiểm tra mặt sàn bằng camera. Tránh c
 bash ~/v4.sh ai
 ```
 
-Hai tần số phải khoảng 8 đến 11 Hz. `action` chỉ có khi robot đang chạy tới đích.
+Hai tần số phải đều, `/perception/human_detections` gần 15 Hz. `action` chỉ có khi robot đang chạy tới đích.
 
 | action | Nghĩa |
 |---|---|
@@ -180,7 +183,7 @@ Robot chạy sai thì bấm dừng khẩn cấp ngay, không đợi phần mềm
 | `chưa build` | Chạy lại `setup_social.sh` ở mục 1 |
 | Thiếu `/dev/dynamuhsim_base` hoặc `/dev/rplidar` | Rút cắm lại USB, xem nguồn ESP32 và LiDAR |
 | Mất cả IMU, encoder và lệnh lái | Firmware sai baud, làm lại mục 2 |
-| Laser lệch tường | Đặt lại 2D Pose Estimate hoặc Initial Pose |
+| Laser lệch tường | Đặt lại **2D Pose Estimate** (RViz) hoặc **Đặt vị trí bắt đầu** (web) |
 | Robot đứng yên | Kiểm tra đã đặt vị trí ban đầu chưa, chỉ một nguồn lệnh: `ros2 topic info /dynamuhsim/cmd_vel` |
 | Web báo OFFLINE | So `PBL6_JETSON_BRIDGE_URL` với địa chỉ T2 in ra, sửa `.env` rồi `bash run.sh --recreate` |
 | Web không đăng nhập được | Kiểm tra Internet và hai dòng `PBL6_DATABASE_URL` |
