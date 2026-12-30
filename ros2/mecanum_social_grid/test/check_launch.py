@@ -75,7 +75,8 @@ class LaunchTests(unittest.TestCase):
             old = key(base).pop("SocialGridCritic")
             self.assertTrue(extra["predictive"])
             self.assertEqual(extra["cruise_speed"], key(v3)["vx_max"])
-            self.assertEqual(extra["lateral_speed"], 0.25 if strafe == "true" else 0.0)
+            self.assertEqual(extra["lateral_speed"], yaml.safe_load(YAML.read_text())["controller_server"][
+                "ros__parameters"]["FollowPath"]["vy_max"] if strafe == "true" else 0.0)
             self.assertEqual(old, {k: extra[k] for k in old})
             self.assertEqual(v3, base)
 

@@ -167,10 +167,10 @@ File chính: `ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml`.
 |---|---|
 | Tốc độ controller | 20 Hz, `model_dt 0.05`, `time_steps 35`, `batch_size 400`, `iteration_count 3` |
 | MPPI | `motion_model Omni`, `open_loop true`, `temperature 0.14`, `gamma 0.015`, `regenerate_noises false` |
-| Vận tốc | `vx_max 0.48`, `vx_min -0.12`, `vy_max 0.25`, `wz_max 1.45` |
-| Nhiễu lấy mẫu | `vx_std 0.24`, `vy_std 0.08`, `wz_std 0.40` |
+| Vận tốc | `vx_max 0.30`, `vx_min -0.12`, `vy_max 0.18`, `wz_max 1.00` |
+| Nhiễu lấy mẫu | `vx_std 0.15`, `vy_std 0.06`, `wz_std 0.30` |
 | Gia tốc MPPI | x ±1.8, y ±1.2, `az_max 2.2` |
-| Smoother | max `[0.48, 0.25, 1.45]`, min `[-0.15, -0.25, -1.45]`, tăng `[1.5, 1.2, 2.4]`, giảm `[-1.5, -1.2, -2.4]` |
+| Smoother | max `[0.30, 0.18, 1.00]`, min `[-0.15, -0.18, -1.00]`, tăng `[1.5, 1.2, 2.4]`, giảm `[-1.5, -1.2, -2.4]` |
 | Trọng số critic | PathAngle 18, PathFollow 12, Goal 8, PreferForward 8, PathAlign 6, Twirling 5, Cost 4, Constraint 4, GoalAngle 2.5 |
 | Chạy đầu hướng theo đường | PathAngle `threshold_to_consider 0.8`, `max_angle_to_furthest 0.15` |
 | Đích | sai số 0.20 m và 0.50 rad |
@@ -180,7 +180,7 @@ File chính: `ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml`.
 | Collision Monitor | dừng trước va chạm 0.35 giây, tối thiểu 8 điểm |
 | Critic AI | `max_age 0.60`, `separation 0.65`, `passing_separation 0.45`, `deceleration 0.30` |
 
-- `vy_std 0.08` cố ý nhỏ để robot chỉ đi ngang khi cần.
+- `vy_std 0.06` cố ý nhỏ để robot chỉ đi ngang khi cần.
 - TwirlingCritic dùng `cost_power` và `cost_weight`. Nav2 bỏ qua tên cũ `twirling_cost_*`.
 - `first_navigation.yaml`, `first_navigation_pwm45.yaml` và `rviz_navigation.yaml` là profile chạy chậm riêng. Không chép số từ đó sang file chính.
 
