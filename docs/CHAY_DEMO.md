@@ -60,7 +60,8 @@ Camera và LiDAR thật, robot đứng yên, đủ Nav2 và AI, không nối ESP
 Số ảnh YOLO còn thiếu bằng đúng số ảnh độ sâu thiếu từ camera. Số thứ tự do camera ghi cho thấy ảnh mất trước khi tới phần mềm,
 kể cả khi chỉ chạy camera. Cáp hoặc cổng USB là chỗ nên thử thay. Mỗi lần như vậy robot chờ thêm 67 ms.
 
-Rút camera thì robot dừng và chạy lại lúc 3,1 s, LiDAR 5,4 s (giả lập bằng cách tắt đột ngột chương trình, giới hạn cũ 1,0 s).
+Tắt đột ngột chương trình camera khi Nav2 đang ra lệnh đi: robot nhận lệnh dừng sau 0,35 đến 0,37 s (giới hạn cũ: 0,85 s), và nhận lại
+lệnh đi sau khi camera tự bật lại, 4 đến 6 s kể từ lúc mất. LiDAR, đo với giới hạn cũ: dừng sau 0,83 s, đi lại lúc 5,4 s.
 
 Lái mô phỏng, cảm biến giả, phần mềm thật của chế độ web, đích cách 4 m, hộp cao 10 cm:
 
