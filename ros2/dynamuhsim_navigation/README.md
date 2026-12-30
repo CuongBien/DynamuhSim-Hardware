@@ -9,7 +9,7 @@ Chi tiết về [điểm phòng](README_ROOMS.md).
 MPPI `Omni` và `velocity_smoother` phải cùng cho phép trục ngang.
 Mecanum chạy kiểu hỗn hợp: khi còn xa đích (> 0.8 m) `PathAngleCritic` giữ đầu xe
 theo đường đi như diff-drive; trong 0.8 m cuối hoặc khi phải né vật cản, xe được đi
-ngang (`vy_max=0.25 m/s`) và lùi ngắn (`vx_min=-0.12 m/s`). Tăng `vy_std` thì xe đi
+ngang (`vy_max=0.18 m/s`) và lùi ngắn (`vx_min=-0.12 m/s`). Tăng `vy_std` thì xe đi
 ngang nhiều hơn, giảm thì ít hơn. Khi không tiến triển trong 8 giây, `config/navigate_with_backoff.xml`
 cho xe lùi 0.30 m ngay rồi thử lại. Nếu vẫn kẹt, các lần sau lần lượt là xóa costmap, chờ 3 giây, xoay 90°.
 Smoother phải cho `vx` âm thì lệnh lùi mới tới motor. Kiểm tra thứ tự này, không cần robot, bằng

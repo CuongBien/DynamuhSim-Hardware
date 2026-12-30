@@ -91,6 +91,20 @@ grep -q "$U" "$E" || sed -i "s/^PBL6_BRIDGE_WIFI_UUIDS=.*/&,$U/" "$E"
 
 Sửa đúng tệp này: `.env` ở các thư mục web khác chỉ là liên kết tới nó.
 
+### 5. Chỉnh tốc độ tự hành
+
+Hiện tối đa tiến 0,30 m/s, đi ngang 0,18 m/s, xoay 1,0 rad/s (trước 30/12/2026: 0,48, 0,25 và 1,45). Sửa trong
+`ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml`:
+
+- `FollowPath`: `vx_max`, `vy_max`, `wz_max`. Để `vx_std` khoảng một nửa `vx_max`.
+- `velocity_smoother`: `max_velocity: [tiến, ngang, xoay]` bằng đúng ba số trên, `min_velocity` lấy số âm của ngang và xoay.
+
+Ctrl+C T1 rồi chạy lại là có hiệu lực, không cần build, không cần nạp ESP32: bánh xe tự bám m/s bằng encoder. AI tránh người lấy theo
+`vx_max`. Lái tay trên web chỉnh bằng **Giới hạn tốc độ**, không theo tệp này. Mới thử `vx_max` 0,30 và 0,48 trong mô phỏng.
+
+Ở 0,30 m/s, cùng phép thử hộp cao 10 cm như dưới đây, mỗi cảnh một lượt: `jmid` cách hộp 12 cm, `near_far` 10 cm, `jmid` trong hành lang 13 cm,
+đều tới đích sau 13 s. Lối chắn kín: không đâm, gần nhất 6 cm. Các số về tránh người trong tài liệu đo ở 0,48 m/s, chưa đo lại.
+
 ## Gộp sửa lỗi giữa các nhánh
 
 Sửa lỗi chung ở `feat/jmid-risk-mppi`, rồi trong từng thư mục demo chạy `git merge feat/jmid-risk-mppi`. Tệp `social_profile.txt` giữ nguyên của từng nhánh.
