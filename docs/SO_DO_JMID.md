@@ -1,6 +1,7 @@
 # Sơ đồ và công thức của JMID xét rủi ro
 
 Tài liệu cho thuyết trình. Mỗi hình có bản PNG và SVG trong [so_do_jmid/](so_do_jmid/), khổ 16:9.
+Sơ đồ của hai bản kia: [`dual` và Near-Far](SO_DO_DUAL_NEAR_FAR.md).
 Mọi con số lấy từ mã và tệp mạng đang chạy ở nhánh này. **Kết quả chỉ từ mô phỏng và dữ liệu ghi sẵn, chưa có người thật.**
 
 ## 1. Pipeline
