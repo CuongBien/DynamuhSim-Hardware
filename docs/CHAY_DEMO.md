@@ -9,20 +9,91 @@ Mỗi phương pháp có thư mục, nhánh và workspace riêng. Các nhánh ch
 | `near_far`, dự phòng | `~/DynamuhSim-Hardware-demo-near-far` | `~/DynamuhSim-Website-demo-near-far` | `feat/demo-near-far` | `~/dynamuhsim_demo_near_far_ws` |
 | `jmid_risk`, hơn ở góc khuất | `~/DynamuhSim-Hardware-jmid-risk` | `~/DynamuhSim-Website-jmid-risk` | `feat/jmid-risk-mppi` | `~/dynamuhsim_jmid_risk_ws` |
 
-## Lệnh
+## Chạy từ đầu trên robot thật
 
-Chạy trong thư mục robot của phương pháp đã chọn. Mỗi lúc chỉ chạy một phương pháp.
+Lần đầu kê bánh khỏi mặt đất, có người giữ nút dừng khẩn cấp và để trống phía sau robot. Không cần nạp lại ESP32.
+
+> Luôn `cd` vào thư mục của phương pháp rồi gõ `bash v4.sh`. **Đừng dùng `~/v4.sh`**: tệp đó chạy mã trong `~/DynamuhSim-Hardware`,
+> không phải bản demo. Các lệnh `~/run_web_*.sh` cũng vậy.
+
+Mỗi terminal mới trên Jetson, chạy trước `cd ~/DynamuhSim-Hardware-demo-jmid`. Mỗi lúc chỉ chạy một trong `map`, `demo`, `nav`, `web`.
+
+### 1. Quét và lưu bản đồ mới (BẬT MOTOR)
+
+Đặt robot ở chỗ dễ nhớ, đánh dấu vị trí và hướng đầu: điểm này thành gốc bản đồ. `phong_moi` là tên tự đặt, không dấu, không khoảng trắng.
+
+| Terminal | Lệnh | Việc |
+|---|---|---|
+| T1 | `bash v4.sh map phong_moi` | Mở SLAM và RViz |
+| T2 | `bash v4.sh drive` | `i` tiến, `,` lùi, `j` `l` xoay, `k` dừng |
+| T3 | `bash v4.sh mark` | Tới cửa phòng, dừng, gõ `E2.104` rồi Enter. Xong gõ `q` |
+| T3 | `bash v4.sh save phong_moi` | Lưu khi T1 **vẫn đang chạy** |
+
+- Đi chậm, quét hết lối rẽ rồi quay về gần điểm đầu. Chờ `Map saved successfully` rồi mới Ctrl+C T2 và T1.
+- Lúc quét, camera **không** canh vật thấp hay mép sàn. Tránh cầu thang.
+- Chỉnh vị trí phòng: `bash v4.sh edit phong_moi`.
+
+**Bản đồ lưu một lần, dùng chung.** Cả ba phương pháp đều đọc từ `~/maps`, đổi phương pháp không phải quét hay chép lại:
+
+| Tệp trong `~/maps` | Nội dung |
+|---|---|
+| `TEN.yaml`, `TEN.pgm` | Bản đồ, bắt buộc |
+| `TEN_rooms.yaml` | Vị trí phòng, có nếu đã đánh dấu. Tự nạp |
+| `TEN_keepout.yaml` và `.pgm` | Vùng cấm. Tự nạp nếu có. Bản đồ mới quét **chưa có** |
+
+### 2. Chạy trên bản đồ đã lưu
 
 ```bash
-cd ~/DynamuhSim-Hardware-demo-jmid
-bash v4.sh check                 # cổng, camera, model
-bash v4.sh demo e2_tang1_01      # motor TẮT, xem dự đoán trên RViz. Chạy cái này trước
-bash v4.sh web e2_tang1_01       # cửa sổ 1: Nav2 và AI, chờ web. BẬT MOTOR khi web giành quyền lái
-bash v4.sh bridge control        # cửa sổ 2: tự lấy đúng thư mục web cùng tên
-bash v4.sh ai                    # xem đang chạy bản nào. Dòng đầu phải ghi profile=jmid
+bash v4.sh check               # cổng, camera, model
+bash v4.sh maps                # danh sách bản đồ
+bash v4.sh demo phong_moi      # motor TẮT, xem trên RViz. Chạy cái này trước, xong Ctrl+C
+bash v4.sh web phong_moi       # T1: Nav2 và AI, chờ web. BẬT MOTOR khi web giành quyền lái
+bash v4.sh bridge control      # T2: tự lấy đúng thư mục web cùng tên. Chỉ xem thì dùng readonly
+bash v4.sh ai                  # T3: dòng đầu phải ghi profile=jmid (hoặc tên phương pháp của thư mục)
 ```
 
-Gộp sửa lỗi chung sang nhánh khác: `git merge feat/jmid-risk-mppi`. Tệp `social_profile.txt` giữ nguyên của từng nhánh.
+Trên laptop, mở http://localhost:8080 và đăng nhập:
+
+1. Trang **Bản đồ & Điều hướng**: bấm **Đặt vị trí bắt đầu**, bấm vào chỗ robot đứng, kéo theo hướng đầu robot.
+   Tia LiDAR phải khớp tường và mục **Đã định vị trên bản đồ** ghi **Có**.
+2. Bấm **Đặt mục tiêu**, chọn điểm gần và trống, rồi bấm **Đi tới**.
+3. Dừng bằng **Hủy hành trình** hoặc **STOP**. Đợi robot đứng yên, Ctrl+C T2 rồi T1.
+
+Thử lần đầu: đường trống, sau đó hộp cao khoảng 10 cm cách robot ít nhất 1 m, cuối cùng mới cho người đi ngang.
+
+### 3. Laptop
+
+Dùng nhánh web cùng tên với nhánh robot. Làm một lần:
+
+```bash
+cd ~/DynamuhSim-Website
+git fetch && git switch feat/demo-jmid && git pull
+bash run.sh --build
+```
+
+Ba nhánh web hiện giống nhau, nên đổi phương pháp trên robot thì laptop chưa cần build lại. Lần sau dùng `bash run.sh --quick`.
+
+### 4. Khi đổi IP hoặc Wi-Fi
+
+| Máy | Cần làm |
+|---|---|
+| Jetson, chỉ đổi IP | Chạy lại `bash v4.sh bridge control`, nó tự lấy IP mới và in ra |
+| Jetson, Wi-Fi chưa từng cho phép | Bridge báo `Wi-Fi profile is not in PBL6_BRIDGE_WIFI_UUIDS`. Thêm mạng đó một lần, lệnh ở dưới |
+| Laptop | Sửa `PBL6_JETSON_BRIDGE_URL=http://IP_JETSON:8765` trong `.env`, rồi `bash run.sh --recreate`. Không cần build lại |
+
+Chỉ thêm Wi-Fi tin cậy. Đang nối vào mạng đó, chạy trên Jetson:
+
+```bash
+E=~/DynamuhSim-Website/pbl6-web-bridge/jetson_bridge/.env
+U=$(nmcli -g GENERAL.CON-UUID device show wlP1p1s0)
+grep -q "$U" "$E" || sed -i "s/^PBL6_BRIDGE_WIFI_UUIDS=.*/&,$U/" "$E"
+```
+
+Sửa đúng tệp này: `.env` ở các thư mục web khác chỉ là liên kết tới nó.
+
+## Gộp sửa lỗi giữa các nhánh
+
+Sửa lỗi chung ở `feat/jmid-risk-mppi`, rồi trong từng thư mục demo chạy `git merge feat/jmid-risk-mppi`. Tệp `social_profile.txt` giữ nguyên của từng nhánh.
 
 ## Robot thấy gì
 
@@ -58,7 +129,9 @@ Camera và LiDAR thật, robot đứng yên, đủ Nav2 và AI, không nối ESP
 | Muốn đi mà bị dừng oan | | 0 / 1140 lệnh | 0 / 857 | 0 / 774 |
 
 Số ảnh YOLO còn thiếu bằng đúng số ảnh độ sâu thiếu từ camera. Số thứ tự do camera ghi cho thấy ảnh mất trước khi tới phần mềm,
-kể cả khi chỉ chạy camera. Cáp hoặc cổng USB là chỗ nên thử thay. Mỗi lần như vậy robot chờ thêm 67 ms.
+kể cả khi chỉ chạy camera. Chưa rõ nguyên nhân: camera chạy USB 3 ở 5 Gbps và nhật ký hệ thống không báo ngắt kết nối.
+Mất một ảnh không làm robot khựng: lệnh lái vẫn phát đều, ảnh sau tới sau 133 ms thay vì 67 ms. Robot chỉ dừng khi mất dữ liệu quá 0,5 s,
+tức khoảng 7 ảnh liên tiếp.
 
 Tắt đột ngột chương trình camera khi Nav2 đang ra lệnh đi: robot nhận lệnh dừng sau 0,35 đến 0,37 s (giới hạn cũ: 0,85 s), và nhận lại
 lệnh đi sau khi camera tự bật lại, 4 đến 6 s kể từ lúc mất. LiDAR, đo với giới hạn cũ: dừng sau 0,83 s, đi lại lúc 5,4 s.
