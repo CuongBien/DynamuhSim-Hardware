@@ -147,7 +147,7 @@ Số thô: [original-zeroshot.json](do_tren_eth/original-zeroshot.json).
 **Chưa có kết quả.** Đây mới là phép so kiến trúc công bằng: hai mạng học cùng bốn cảnh, dự báo 4,8 giây.
 Cấu hình là của tác giả (500 epoch, Adam, 1e-4, lô 64). Khác một chỗ: tính bằng nửa độ chính xác cho nhanh; sai số học sau 40 bước như nhau (0,339 và 0,338).
 
-[Mở notebook trên Colab](https://colab.research.google.com/github/CuongBien/DynamuhSim-Hardware/blob/feat/jmid-risk-mppi/docs/so_sanh_jmid_goc.ipynb), chọn GPU rồi *Run all*. Hết giờ thì lần sau chạy lại, nó học tiếp từ Google Drive.
+[Mở notebook trên Colab](https://colab.research.google.com/github/CuongBien/DynamuhSim-Hardware/blob/df275318d5941e5a3d7cf09cfe81574f7ccf621e/docs/so_sanh_jmid_goc.ipynb), chọn GPU rồi *Run all*. Hết giờ thì lần sau chạy lại, nó học tiếp từ Google Drive.
 
 **Đã đối chiếu với mã của tác giả:** cùng trọng số và cùng nhiễu, đường dự báo lệch nhau tối đa 3·10⁻⁶; bước huấn luyện cho cùng sai số (0,997637).
 
