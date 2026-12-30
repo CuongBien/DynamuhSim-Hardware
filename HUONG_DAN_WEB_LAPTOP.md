@@ -1,5 +1,8 @@
 # Điều khiển robot từ laptop qua web
 
+> **Bản demo `jmid`, `near_far`, `jmid_risk`:** lệnh T1, T2, nhánh cho laptop và cách đổi IP hoặc Wi-Fi nằm ở [docs/CHAY_DEMO.md](docs/CHAY_DEMO.md).
+> Các lệnh `~/run_web_*.sh` dưới đây chạy mã trong `~/DynamuhSim-Hardware`, không phải bản demo.
+
 Trên laptop Ubuntu, mở **3 terminal**. T1 và T2 SSH vào Jetson. T3 chạy Docker ngay trên laptop. Giữ T1 và T2 mở suốt phiên. Dùng Wi-Fi riêng, tin cậy, cho phép các máy kết nối với nhau.
 
 | Terminal | Chạy ở đâu | Chức năng |
@@ -158,21 +161,21 @@ bash ~/run_web_bridge.sh --control
 
 Dùng `bash ~/run_web_bridge.sh --manual` nếu chỉ lái tay. T3 kiểm tra lại `/api/health` như bước 4, chờ `physical_control_enabled=true` và trạng thái cảm biến ổn định.
 
-4. **Laptop** mở [Manual Control](http://localhost:8080/manual-control) → **Manual** → giảm **Speed** từ 100% xuống **25%** → **Acquire live manual control**. Chờ **Manual control acquired**.
-5. Giữ từng phím ngắn rồi thả. **W/S** tiến/lùi, **A/D** trượt trái/phải, **Q/E** quay trái/phải. Xác nhận bánh thực sự dừng khi thả phím và khi bấm **STOP**. Nếu bánh không dừng, ngắt nguồn motor ngay. Chọn **Release control** nếu còn giữ quyền.
+4. **Laptop** mở [Điều khiển tay](http://localhost:8080/manual-control), giữ **Giới hạn tốc độ** ở **25%** → **Nhận quyền lái**. Chờ dòng **Bạn đang có quyền lái**.
+5. Giữ từng phím ngắn rồi thả. **W/S** tiến/lùi, **A/D** trượt trái/phải, **Q/E** quay trái/phải. Xác nhận bánh thực sự dừng khi thả phím và khi bấm **STOP**. Nếu bánh không dừng, ngắt nguồn motor ngay. Bấm **Trả quyền lái** khi xong.
 
 ## 6. Đi tới điểm trên bản đồ
 
 Chỉ thử trên mặt sàn trống, đúng bản đồ, sau khi đã kiểm tra dừng và nhả quyền Manual. Cần bridge `--control` và laptop bật `PBL6_ENABLE_NAVIGATION=true`.
 
-1. Mở [Mapping & Navigation](http://localhost:8080/mapping-navigation) → **Auto**.
-2. Chọn **Click: Initial Pose** rồi nhấn và kéo tại vị trí thật theo hướng đầu robot. Thao tác này gửi pose ngay. Chờ **AMCL covariance accepted** và kiểm tra vị trí, hướng robot trên bản đồ.
-3. Chọn **Acquire autonomous control** → **Click: Goal** → chọn điểm gần, trống → kiểm tra hướng → **Send verified goal**.
-4. Dùng **Cancel Goal** để hủy. Nếu robot đi sai hướng, dùng **STOP** và kiểm tra robot thực tế.
+1. Mở [Bản đồ & Điều hướng](http://localhost:8080/mapping-navigation).
+2. Bấm **Đặt vị trí bắt đầu** rồi nhấn và kéo tại vị trí thật theo hướng đầu robot. Thao tác này gửi vị trí ngay. Chờ **Đã định vị trên bản đồ** ghi **Có** và kiểm tra vị trí, hướng robot trên bản đồ.
+3. Bấm **Đặt mục tiêu** → chọn điểm gần, trống → kiểm tra hướng → **Đi tới**. Robot chạy ngay.
+4. Dùng **Hủy hành trình** để hủy. Nếu robot đi sai hướng, dùng **STOP** và kiểm tra robot thực tế.
 
 ### Kiểm tra AI trước và trong khi chạy
 
-AI bật mặc định, nhưng nếu camera hoặc node AI dừng thì Nav2 vẫn chạy và chỉ né vật cản thường. Vì vậy phải kiểm tra trước mỗi lần gửi goal, trong terminal SSH thứ hai trên Jetson.
+AI bật mặc định. Mất camera hoặc LiDAR quá 0,5 s thì robot dừng, có lại thì đi tiếp. Nhưng nếu chỉ node AI dừng, Nav2 có thể vẫn chạy và chỉ né vật cản thường. Vì vậy phải kiểm tra trước mỗi lần gửi goal, trong terminal SSH thứ hai trên Jetson.
 
 ```bash
 source ~/dynamuhsim_rooms_ws/install/setup.bash
@@ -182,11 +185,11 @@ timeout 8 ros2 topic hz /social/grid
 ros2 topic echo /social/decision --field action
 ```
 
-Hai lệnh đầu phải báo tần số (khoảng 8–11 Hz). Lệnh cuối chỉ có dữ liệu khi đang chạy goal. `KEEP`, `YIELD`, `STOP`, `LEFT`, `RIGHT`, `GRID` nghĩa là AI đang hoạt động, `BASE` nghĩa là mất dự báo và phải dừng xe. Khi không tiến được khoảng 8 giây, xe tự lùi 0,30 m, nên phải để trống phía sau xe.
+Hai lệnh đầu phải báo tần số đều, `/perception/human_detections` gần 15 Hz. Lệnh cuối chỉ có dữ liệu khi đang chạy goal. `KEEP`, `YIELD`, `STOP`, `LEFT`, `RIGHT`, `GRID` nghĩa là AI đang hoạt động, `BASE` nghĩa là mất dự báo và phải dừng xe. Khi không tiến được khoảng 8 giây, xe tự lùi 0,30 m, nên phải để trống phía sau xe.
 
 ## 7. Dừng và chạy lại
 
-- Dừng theo thứ tự **Cancel Goal** nếu có → **STOP** → xác nhận bánh dừng → nhả quyền → **Ctrl+C** ở T2 rồi T1 → T3 chạy `bash run.sh --stop`.
+- Dừng theo thứ tự **Hủy hành trình** nếu có → **STOP** → xác nhận bánh dừng → nhả quyền → **Ctrl+C** ở T2 rồi T1 → T3 chạy `bash run.sh --stop`.
 - Lần sau giữ nguyên cấu hình, bắt đầu từ bước 4. T3 dùng `bash run.sh --quick` khi image đã có, `bash run.sh --recreate` khi chỉ đổi IP hoặc token, `bash run.sh --build` khi đổi mã web hoặc biến `VITE_*`.
 
 | Hiện tượng | Kiểm tra |
