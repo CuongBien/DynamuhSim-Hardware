@@ -239,7 +239,9 @@ class Original:
         self.agent.model.eval()
         self.calls = 0
 
-    def past(self, h):
+    def past(self, h, exact):
+        if exact is not None:
+            return exact
         if self.dt == bench.DT:
             return h[:, -self.history:]
         step = h.shape[1] - 1 + np.arange(1 - self.history, 1) * self.dt / bench.DT
@@ -247,13 +249,13 @@ class Original:
         u = (step - low)[None, :, None]
         return h[:, low] * (1 - u) + h[:, low + 1] * u
 
-    def batch(self, h):
+    def batch(self, h, exact):
         """Their own preprocessing. The people of each scene, and what the encoder needs of them."""
         import pandas as pd
         from dataset.preprocessing import collate, get_node_timestep_data, get_scenes_in_att_rad
         from environment import Node, Scene, derivative_of
 
-        x, t = self.past(h), self.history - 1
+        x, t = self.past(h, exact), self.history - 1
         scene = Scene(timesteps=t + 1, dt=self.dt, name="eth")
         columns = pd.MultiIndex.from_product([["position", "velocity", "acceleration"], ["x", "y"]])
         for i, p in enumerate(x):
@@ -275,7 +277,7 @@ class Original:
                       for node in s.nodes]
         return collate(items), groups
 
-    def __call__(self, h, ids, rng):
+    def __call__(self, h, ids, rng, exact=None):
         from models.encoders.model_utils import ModeKeys
 
         self.calls += 1
@@ -283,7 +285,7 @@ class Original:
             key = (id(self.env), self.history, h.tobytes())
             if Original.last[0] != key:
                 with once_per_step():
-                    Original.last = key, self.batch(h)
+                    Original.last = key, self.batch(h, exact)
             batch, groups = Original.last[1]
             context = self.agent.model.encode(ModeKeys.PREDICT, batch, PED)
             order = np.concatenate(groups)
@@ -326,22 +328,23 @@ def nearby(scenes, truth):
     return {"SADE20": np.array(ade), "SFDE20": np.array(fde), "meets_somebody_near": np.array(meet)}
 
 
-def compare(folder, table, others, originals, ahead, limit=None):
-    """Every model on every window. The groups within 3 m come from the authors' code and are the same for all."""
-    found = bench.windows(table)[:limit]
+def compare(found, others, originals, ahead):
+    """Every model on every window of bench.windows(). The groups within 3 m come from the authors' code and are the same for all.
+    A window may go on with the last 0.7 s at 10 Hz for our networks and the last 1.25 s every 0.25 s for the originals."""
     out = {n: [] for n in [*others, *originals]}
     facts = {"block": [], "people": [], "person": []}
     rngs = {n: np.random.default_rng(0) for n in out}
     begin = said = time.time()
-    work = np.cumsum([len(ids)**2 for _, ids, _ in found])  # a crowd takes far longer than a couple
-    for k, (start, ids, x) in enumerate(found):
+    work = np.cumsum([len(w[1])**2 for w in found])  # a crowd takes far longer than a couple
+    for k, (start, ids, x, *more) in enumerate(found):
+        near, quarter = more or (None, None)
         h, truth = x[:, :bench.SEEN], x[:, bench.SEEN:][:, :ahead]
         facts["block"] += [int(start // bench.BLOCK_S)] * len(ids)
         facts["people"] += [len(ids)] * len(ids)
         facts["person"] += ids
         groups = None
         for name, model in {**originals, **others}.items():
-            mean, few, many, cov = model(h, ids, rngs[name])
+            mean, few, many, cov = model(h, ids, rngs[name], quarter if name in originals else near)
             if name in originals:
                 if model.dt != bench.DT:
                     mean, few, many = (steps_of_0_4_s(p, h[:, -1], model.dt, ahead) for p in (mean, few, many))
@@ -370,7 +373,7 @@ def summary(data, facts, use=None):
 
 
 def networks(models):
-    return {"constant velocity": bench.Straight(), "near_far": bench.TwoNetworks(models, "near_far"), "jmid": bench.Joint(models)}
+    return {n: m for n, m in bench.networks(models).items() if n in ("constant velocity", "near_far", "jmid")}
 
 
 def show(title, result, measures=("ADE", "FDE", "minADE20", "minFDE20", "SADE20", "SFDE20", "miss_2m", "meets_somebody_near", "NLL", "inside_80")):
@@ -379,10 +382,13 @@ def show(title, result, measures=("ADE", "FDE", "minADE20", "minFDE20", "SADE20"
         print(f"{name:34}" + "".join(f"{row[m][0]:14.3f}" for m in measures))
 
 
+def published(folder, names=tuple(WEIGHTS)):
+    return {n: Original(folder, mid(folder).resolve() / "checkpoints" / WEIGHTS[n][0], WEIGHTS[n][2], 6, 8, 0.25) for n in names}
+
+
 def zeroshot(folder, models, limit=None):
     """Nobody here learned from the scene ETH. True speed, 2 s ahead because the published weights see no further."""
-    checkpoints = {n: Original(folder, mid(folder).resolve() / "checkpoints" / f, joint, 6, 8, 0.25) for n, (f, _, joint) in WEIGHTS.items()}
-    data, facts = compare(folder, bench.rows(folder, "real"), networks(models), checkpoints, 5, limit)
+    data, facts = compare(bench.windows(bench.rows(folder, "real"))[:limit], networks(models), published(folder), 5)
     result = summary(data, facts)
     show("true speed, 2 s ahead", result)
     (folder / "original-zeroshot.json").write_text(json.dumps(result, indent=1))
@@ -395,7 +401,7 @@ def eth(folder, models, weights, limit=None):
     result = {"weights": note, "published": PUBLISHED}
     name = "original JMID, trained here"
     for copy in ("paper", "real"):
-        data, facts = compare(folder, bench.rows(folder, copy), networks(models), {name: Original(folder, weights)}, 12, limit)
+        data, facts = compare(bench.windows(bench.rows(folder, copy))[:limit], networks(models), {name: Original(folder, weights)}, 12)
         result[copy] = summary(data, facts)
         show(f"{copy} copy, 4.8 s ahead", result[copy])
     print("\npublished for the paper copy:")

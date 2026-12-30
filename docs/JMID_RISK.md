@@ -7,7 +7,7 @@
 
 - **Tốt hơn:** độ bất định của dự báo sát thực tế hơn hẳn. Gặp đoàn 12 người cắt ngang, robot dừng ngoài luồng người thay vì chen vào.
 - **Không tốt hơn:** né từng người. Trên ngày validation, va chạm ngang `jmid` và `near_far`, còn nhường nhầm nhiều hơn và đi chậm hơn.
-- **Kém hơn `jmid` ở nơi thoáng:** trên cảnh công khai ETH, chạm người 38 so với 30 trên 98 chuyến ([DO_TREN_ETH.md](DO_TREN_ETH.md)). Ở góc khuất thì tốt hơn: 13 so với 23 trên 40.
+- **Kém hơn `jmid` ở nơi thoáng:** trên cảnh công khai ETH, chạm người 38 so với 30 trên 98 chuyến ([DO_TREN_ETH.md](DO_TREN_ETH.md)). Trong phòng của THÖR-MAGNI thì chưa phân biệt được, 73 so với 69 trên 134, nhưng chậm hơn 1,8 giây ([DO_TREN_THOR_MAGNI.md](DO_TREN_THOR_MAGNI.md)). Ở góc khuất thì tốt hơn: 13 so với 23 trên 40.
 - **An toàn nhưng chưa thấy lợi:** thoát mắc kẹt.
 - **Đủ nhanh:** chu kỳ MPPI lâu nhất 27 ms với 12 người, giới hạn là 50 ms.
 

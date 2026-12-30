@@ -9,7 +9,7 @@ chỉ để so các bản với nhau, không phải tỉ lệ va chạm của ro
 - **Dự báo một đường: JMID không hơn `dual`**, đều 0,60 m.
 - **Phần xã hội của JMID có tác dụng.** Giấu mọi người khác đi thì sai số một đường tăng từ 0,60 lên 0,77 m, sai số chung cuối tăng từ 0,88 lên 1,27 m.
 - **Lái: mọi bản có AI đều chạm người ít hơn bản không AI.** Trên 98 chuyến: không AI 54, `dual` 41, `jmid_risk` 38, Near-Far 33, **`jmid` 30**.
-- **Ở nơi thoáng này `jmid_risk` không hơn `jmid`,** SPL thấp hơn 0,08. Ở góc khuất thì ngược lại: 13 so với 23 lần chạm trên 40 ([báo cáo trước](BAO_CAO_MAT_DAU.md)). Vậy nên chọn theo nơi chạy, chưa có bản nào nhất ở mọi nơi.
+- **Ở nơi thoáng này `jmid_risk` không hơn `jmid`,** SPL thấp hơn 0,08. Ở góc khuất thì ngược lại: 13 so với 23 lần chạm trên 40 ([báo cáo trước](BAO_CAO_MAT_DAU.md)). Vậy nên chọn theo nơi chạy, chưa có bản nào nhất ở mọi nơi. Đo thêm trong một phòng có bàn và tường: [DO_TREN_THOR_MAGNI.md](DO_TREN_THOR_MAGNI.md).
 - **So với JMID gốc:** trọng số mà tác giả công bố (học từ JRDB) sai nhiều hơn JMID của robot, 0,31 so với 0,24 m cho một đường và 0,23 so với 0,16 m cho cả nhóm, dự báo 2 giây. **Chưa kết luận được kiến trúc nào hơn,** vì mạng của robot học từ dữ liệu gần giống tập test hơn.
 
 ## Tập test

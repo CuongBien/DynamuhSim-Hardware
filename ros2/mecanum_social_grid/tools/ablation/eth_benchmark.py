@@ -89,12 +89,12 @@ def fine(h):
     return h[:, low] * (1 - u) + h[:, low + 1] * u
 
 
-# Forecasts: h (N x 8 x 2) to the single path N x 12 x 2, 20 samples 20 x N x 12 x 2, many samples, covariance N x 12 x 2 x 2
+# Forecasts: h (N x 8 x 2) and, where it was recorded, the last 0.7 s at 10 Hz (near) to the single path N x 12 x 2, 20 samples 20 x N x 12 x 2, many samples, covariance N x 12 x 2 x 2
 
 class Straight:
     """Constant velocity of the last step. Samples turn it by 25 degrees, OUR-S of Schoeller et al. 2020."""
 
-    def __call__(self, h, ids, rng):
+    def __call__(self, h, ids, rng, near=None):
         v = h[:, -1] - h[:, -2]
         steps = np.arange(1, AHEAD + 1)[:, None]
 
@@ -115,7 +115,7 @@ class Stgcnn:
 
         self.net = Predictor(models / ETH.filename, "cpu")
 
-    def __call__(self, h, ids, rng):
+    def __call__(self, h, ids, rng, near=None):
         _, p = self.net.params(h)
         mean = p[:2].transpose(2, 1, 0).astype(float)
         sx, sy, rho = np.exp(p[2]).T, np.exp(p[3]).T, np.tanh(p[4]).T
@@ -136,10 +136,10 @@ class TwoNetworks:
 
         self.predict = DualPredictor(models, "cpu", PROFILES[name])
 
-    def __call__(self, h, ids, rng):
+    def __call__(self, h, ids, rng, near=None):
         from tracking import recent_motion
 
-        near = fine(h)
+        near = fine(h) if near is None else near
         motion = [recent_motion(x) for x in near]
         mean, cov, _ = self.predict(near, h, [m[0] for m in motion], [m[1] for m in motion])
         mean, cov = mean[:, 4::4], cov[:, 4::4]
@@ -156,11 +156,11 @@ class Joint:
 
         self.predict, self.alone = JointPredictor(models, "cpu"), alone
 
-    def __call__(self, h, ids, rng):
+    def __call__(self, h, ids, rng, near=None):
         if self.alone and len(h) > 1:
-            parts = [self(h[i:i + 1], ids[i:i + 1], rng) for i in range(len(h))]
+            parts = [self(h[i:i + 1], ids[i:i + 1], rng, None if near is None else near[i:i + 1]) for i in range(len(h))]
             return tuple(np.concatenate([p[j] for p in parts], axis) for j, axis in enumerate((0, 1, 1, 0)))
-        near = fine(h)
+        near = fine(h) if near is None else near
         mean, cov, held = self.predict(near, h, None, None, ids)
         few = self.predict.scenarios[:, :, 1:]
         many = []
@@ -211,9 +211,13 @@ def score(forecast, truth):
             **{f"FDE_{(k + 1) * DT:.1f}s": one[:, k] for k in (2, 5, 8) if k < one.shape[1] - 1}}
 
 
-def forecast(folder, models, copies):
-    names = {"constant velocity": Straight(), "Social-STGCNN": Stgcnn(models), "dual": TwoNetworks(models, "dual"),
+def networks(models):
+    return {"constant velocity": Straight(), "Social-STGCNN": Stgcnn(models), "dual": TwoNetworks(models, "dual"),
              "near_far": TwoNetworks(models, "near_far"), "jmid": Joint(models), "jmid without the others": Joint(models, True)}
+
+
+def forecast(folder, models, copies):
+    names = networks(models)
     for copy in copies:
         found, out = windows(rows(folder, copy)), {n: [] for n in names}
         facts = {"block": [], "people": [], "person": [], "really_meet": []}
@@ -264,7 +268,7 @@ class Recorded:
     bothered = 0.0
 
     def __init__(self, t, xy):
-        self.t, self.path, self.xy, self.v = t, xy + SHIFT, np.array([-50.0, -50.0]), np.zeros(2)
+        self.t, self.path, self.xy, self.v = t, xy, np.array([-50.0, -50.0]), np.zeros(2)
 
     def step(self, t, robot, others, place):
         if not self.t[0] <= t <= self.t[-1]:
@@ -276,15 +280,16 @@ class Recorded:
 
 
 def scenes(folder):
-    """Every 30 s of the recording on each of the four routes, 7.5 s apart. None is left out."""
+    """Every 30 s of the recording on each of the four routes, 7.5 s apart. None is left out. Yields what is known of a scene, and the scene."""
+    place = Place(folder)
     table = rows(folder, "real")
     t = (table[:, 0] - table[0, 0]) / FPS
-    tracks = [(t[m], table[m, 2:]) for p in np.unique(table[:, 1]) if (m := table[:, 1] == p).sum() > 1]
+    tracks = [(t[m], table[m, 2:] + SHIFT) for p in np.unique(table[:, 1]) if (m := table[:, 1] == p).sum() > 1]
     for i, (name, yaw) in enumerate(ROUTES.items()):
         way = HALF_ROUTE * np.array([np.cos(yaw), np.sin(yaw)])
         for begin in np.arange(7.5 * i, t[-1] - LIMIT, 30.0):
             people = [Recorded(a - begin, xy) for a, xy in tracks if a[0] <= begin + LIMIT and a[-1] >= begin]
-            yield name, begin, people, (*(CENTRE - way + SHIFT), yaw), CENTRE + way + SHIFT
+            yield {"begin": begin}, (name, place, people, (*(CENTRE - way + SHIFT), yaw), CENTRE + way + SHIFT)
 
 
 def settings():
@@ -294,10 +299,11 @@ def settings():
             "jmid": ("jmid", 2.5, social.JMID), "jmid_risk": ("jmid", 2.5, social.JMID_RISK)}
 
 
-def drives(folder, models, program, shard, domain):
+def drives(folder, scenes, models, program, shard, domain):
+    """Every configuration in every scene of this shard. scenes() yields them anew."""
     k, n = map(int, shard.split("/"))
     os.environ.update(ROS_DOMAIN_ID=str(domain + k), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST")
-    place, out, forecasters = Place(folder), [], {}
+    out, forecasters = [], {}
     with tempfile.TemporaryDirectory() as temporary, open(folder / f"drive-{k}.log", "wb") as log:
         for i, (label, (profile, memory_s, extra)) in enumerate(settings().items()):
             forecaster = None
@@ -305,10 +311,10 @@ def drives(folder, models, program, shard, domain):
                 forecaster = forecasters.get(profile) or forecasters.setdefault(profile, world.Forecaster(models, profile))
                 forecaster.memory_s = memory_s
             controller = world.Controller(program, temporary, i, extra, log)
-            for j, (name, begin, people, start, goal) in enumerate(scenes(folder)):
+            for j, (facts, scene) in enumerate(scenes()):
                 if j % n == k:
-                    row = world.drive(controller, forecaster, (name, place, people, start, goal), j, LIMIT)
-                    out.append({"configuration": label, "begin": begin, "goal": np.array(goal), **row})
+                    row = world.drive(controller, forecaster, scene, j, LIMIT)
+                    out.append({"configuration": label, **facts, "straight": float(np.linalg.norm(scene[4] - np.array(scene[3][:2]))), **row})
             controller.close()
             print(label, len(out), flush=True)
     with open(folder / f"drive-{k}.pkl", "wb") as handle:
@@ -332,7 +338,7 @@ def judge(row):
     with np.errstate(all="ignore"):
         ttc = np.where(here & (c > 0) & (b < 0) & (under > 0), (-b - np.sqrt(np.maximum(under, 0))) / a, np.inf)
     ttc = np.where(here & (c <= 0), 0.0, ttc)
-    length, straight = float(np.linalg.norm(np.diff(pose, axis=0), axis=1).sum()), 2 * HALF_ROUTE - 0.2
+    length, straight = float(np.linalg.norm(np.diff(pose, axis=0), axis=1).sum()), row.get("straight", 2 * HALF_ROUTE) - 0.2
     touched, arrived = bool(row["hits_person"] > 0), row["arrived"] is not None
     success = arrived and not touched and not row["hits_wall"]
     return {"success": success, "touches_person": touched, "person_reaches_robot": bool((g["gap_person"] < 0).any()), "touches_wall": bool(row["hits_wall"] > 0),
@@ -356,35 +362,47 @@ def interval(values, block, base=None, repeats=4000):
     return [float(x.mean()), *np.percentile(draws, [2.5, 97.5]).tolist()]
 
 
+def forecast_table(data, use, base="jmid"):
+    """data: arrays of forecast(). use: which of the people."""
+    names = list(dict.fromkeys(k.split("|")[0] for k in data if not k.startswith("facts")))
+    measures = [k.split("|")[1] for k in data if k.startswith(names[0] + "|")]
+    block = data["facts|block"][use]
+    return {"n": int(use.sum()), "blocks": len(set(block)), "persons": len(set(data["facts|person"][use])),
+            "really_meet": float(data["facts|really_meet"][use].mean()),
+            "rows": {n: {m: interval(data[f"{n}|{m}"][use], block) for m in measures} for n in names},
+            f"{base}_minus": {n: {m: interval(data[f"{base}|{m}"][use], block, data[f"{n}|{m}"][use]) for m in measures} for n in names if n != base}}
+
+
+def drive_table(folder, facts, block_of, groups=("scene",)):
+    """All drives of drive-?.pkl. facts: what tells the scenes apart. groups: means on their own for each of these."""
+    rows_ = [r for f in sorted(folder.glob("drive-?.pkl")) for r in pickle.load(open(f, "rb"))]
+    names = list(dict.fromkeys(r["configuration"] for r in rows_))
+    judged = {n: {tuple(r[f] for f in facts): judge(r) for r in rows_ if r["configuration"] == n} for n in names}
+    keys = sorted(judged[names[0]])
+    block = [block_of(dict(zip(facts, k))) for k in keys]
+    column = {n: {m: [judged[n][k][m] for k in keys] for m in judged[n][keys[0]]} for n in names}
+
+    def against(base):
+        return {n: {m: interval(v, block, column[base][m]) for m, v in column[n].items()} for n in names if n != base}
+    with open(folder / "drives.csv", "w", newline="") as handle:
+        out = csv.writer(handle)
+        out.writerow(["configuration", *("route" if f == "scene" else "begin_s" if f == "begin" else f for f in facts), *column[names[0]]])
+        out.writerows([n, *k, *judged[n][k].values()] for n in names for k in keys)
+    return {"n": len(keys), "rows": {n: {m: interval(v, block) for m, v in column[n].items()} for n in names},
+            "minus_no_AI": against("no AI"), "minus_jmid": against("jmid"), "minus_near_far": against("near_far"),
+            **{"by_" + g.replace("scene", "route"): {q: {n: {m: float(np.mean([judged[n][k][m] for k in keys if k[facts.index(g)] == q])) for m in column[n]}
+                                                         for n in names} for q in dict.fromkeys(k[facts.index(g)] for k in keys)} for g in groups}}
+
+
 def report(folder):
     tables = {}
     for copy in ("paper", "real"):
-        data = np.load(folder / f"forecast-{copy}.npz")
-        names = list(dict.fromkeys(k.split("|")[0] for k in data.files if not k.startswith("facts")))
-        measures = [k.split("|")[1] for k in data.files if k.startswith(names[0] + "|")]
+        data = dict(np.load(folder / f"forecast-{copy}.npz"))
         for group, use in (("two or more people", data["facts|people"] > 1), ("everybody", data["facts|people"] > 0)):
-            block = data["facts|block"][use]
-            tables[f"{copy}, {group}"] = {
-                "n": int(use.sum()), "blocks": len(set(block)), "persons": len(set(data["facts|person"][use])),
-                "really_meet": float(data["facts|really_meet"][use].mean()),
-                "rows": {n: {m: interval(data[f"{n}|{m}"][use], block) for m in measures} for n in names},
-                "jmid_minus": {n: {m: interval(data[f"jmid|{m}"][use], block, data[f"{n}|{m}"][use]) for m in measures} for n in names if n != "jmid"}}
+            tables[f"{copy}, {group}"] = forecast_table(data, use)
     result = {"forecast": tables}
-    if files := sorted(folder.glob("drive-?.pkl")):
-        drives_ = [r for f in files for r in pickle.load(open(f, "rb"))]
-        names = list(dict.fromkeys(r["configuration"] for r in drives_))
-        judged = {n: {(r["scene"], r["begin"]): judge(r) for r in drives_ if r["configuration"] == n} for n in names}
-        keys = sorted(judged[names[0]])
-        block = [int(b // 30) for _, b in keys]
-        column = {n: {m: [judged[n][k][m] for k in keys] for m in judged[n][keys[0]]} for n in names}
-        result["drive"] = {"n": len(keys), "rows": {n: {m: interval(v, block) for m, v in column[n].items()} for n in names},
-                           "minus_no_AI": {n: {m: interval(v, block, column["no AI"][m]) for m, v in column[n].items()} for n in names[1:]},
-                           "by_route": {q: {n: {m: float(np.mean([judged[n][k][m] for k in keys if k[0] == q])) for m in column[n]} for n in names}
-                                        for q in ROUTES}}
-        with open(folder / "drives.csv", "w", newline="") as handle:
-            out = csv.writer(handle)
-            out.writerow(["configuration", "route", "begin_s", *column[names[0]]])
-            out.writerows([n, *k, *judged[n][k].values()] for n in names for k in keys)
+    if any(folder.glob("drive-?.pkl")):
+        result["drive"] = drive_table(folder, ("scene", "begin"), lambda f: int(f["begin"] // 30))
     (folder / "results.json").write_text(json.dumps(result, indent=1))
     print("results.json", list(result))
 
@@ -406,6 +424,6 @@ if __name__ == "__main__":
     elif args.command == "drive":
         if args.program is None:
             parser.error("needs --program")
-        drives(args.folder, args.models, args.program, args.shard, args.domain)
+        drives(args.folder, lambda: scenes(args.folder), args.models, args.program, args.shard, args.domain)
     else:
         report(args.folder)
