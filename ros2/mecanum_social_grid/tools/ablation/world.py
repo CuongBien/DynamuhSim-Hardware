@@ -9,7 +9,7 @@ boxes, and people stop in front of it, wait for it, or stand in a doorway. Simul
     velocity_smoother, collision_monitor (FootprintApproach) and the recovery tree of navigate_with_backoff.xml;
     people known when the LiDAR has a line of sight and the camera sees them (1.15 rad) or they walk, 0.12 s late, 3 cm noise.
 Not simulated: wheel slip, wrong detections, localisation errors. A result here is not a result of the real robot.
-SETTINGS.json as for explore.py: {"name": {"profile": "jmid", "near_far" or "none"
+SETTINGS.json as for explore.py: {"name": {"profile": "jmid", "near_far", "dual" or "none"
 (no AI: only LiDAR, costmaps, collision_monitor and recovery), "memory": seconds, ...parameters of SocialGridCritic}}.
 """
 
@@ -207,10 +207,10 @@ class Forecaster:
     """
 
     def __init__(self, models, profile, memory_s=0.0):
-        from stgcnn_core import NEAR_FAR, DualPredictor, JointPredictor
+        from stgcnn_core import PROFILES, DualPredictor, JointPredictor
 
         backend = os.environ.get("SOCIAL_BACKEND", "tensorrt")
-        self.predict = JointPredictor(models, backend) if profile == "jmid" else DualPredictor(models, backend, NEAR_FAR)
+        self.predict = JointPredictor(models, backend) if profile == "jmid" else DualPredictor(models, backend, PROFILES[profile])
         self.memory_s = memory_s
         self.reset()
 
@@ -367,7 +367,7 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
         forecaster.reset()
     rng = np.random.default_rng(seed)
     goal = np.array(goal, float)
-    pose, sent = np.array([*start, 0.0], float), np.zeros(3)  # commanded by MPPI and sent after smoother and monitor
+    pose, sent = np.array([*start, 0.0][:3], float), np.zeros(3)  # commanded by MPPI and sent after smoother and monitor
     smooth = np.zeros(3)
     marked = np.zeros(world.shape, bool)
     points, late, path, cells, origin, pending = np.zeros((0, 2)), None, None, b"", np.zeros(2), []

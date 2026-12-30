@@ -33,6 +33,7 @@ và LiDAR để thấy người ngoài vùng camera.
 [JMID](docs/JMID.md): `social_profile:=jmid`, thử nghiệm, dự báo chung 20 kịch bản cho cả nhóm.
 [JMID xét rủi ro](docs/JMID_RISK.md): `social_profile:=jmid_risk`, thử nghiệm, cùng mạng JMID, thêm thoát mắc kẹt, nép chờ đám đông, khoá xung và chia nhân CPU.
 [Người bị che khuất](docs/BAO_CAO_MAT_DAU.md): `social_memory:=2.5`, bật sẵn với ba bản trên. Báo cáo so robot không có AI, Near-Far và JMID.
+[Đo trên tập công khai ETH](docs/DO_TREN_ETH.md): ADE, FDE, va chạm, gần người, SPL, và so với JMID gốc qua notebook Colab.
 [Sơ đồ và công thức của JMID](docs/SO_DO_JMID.md): pipeline, mạng neural, trọng số, rủi ro và MPPI, có hình cho thuyết trình.
 V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`
 sau khi đổi nhánh vì bản tin lưới đã thay đổi.
