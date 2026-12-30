@@ -102,13 +102,15 @@ controller_server:
       ay_max: 1.2
       ay_min: -1.2
       az_max: 2.2
-      vx_std: 0.24
-      vy_std: 0.08  # narrow sampling makes strafing costly, so it is used only when needed
-      wz_std: 0.40
-      vx_max: 0.48
+      # Demo speed. Keep vx_max, vy_max and wz_max equal to max_velocity of the velocity_smoother below, and the
+      # *_std near half of vx_max and a third of the others. No firmware change: the wheels follow m/s with encoders.
+      vx_std: 0.15
+      vy_std: 0.06  # narrow sampling makes strafing costly, so it is used only when needed
+      wz_std: 0.30
+      vx_max: 0.30
       vx_min: -0.12  # short reverse corrections; PathAngle/PreferForward keep driving forward
-      vy_max: 0.25
-      wz_max: 1.45
+      vy_max: 0.18
+      wz_max: 1.00
       iteration_count: 3
       prune_distance: 1.5
       transform_tolerance: 0.2
@@ -337,8 +339,8 @@ velocity_smoother:
     feedback: "OPEN_LOOP"
     # Match MPPI's Omni lateral envelope; zero here discards strafe commands.
     # A zero reverse limit would also discard the BackUp recovery.
-    max_velocity: [0.48, 0.25, 1.45]
-    min_velocity: [-0.15, -0.25, -1.45]
+    max_velocity: [0.30, 0.18, 1.00]
+    min_velocity: [-0.15, -0.18, -1.00]
     max_accel: [1.5, 1.2, 2.4]
     max_decel: [-1.5, -1.2, -2.4]
     odom_topic: "odom"
