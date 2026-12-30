@@ -38,7 +38,8 @@ def home(tmp_path):
 def run(home, *args, **env):
     clean = {k: v for k, v in os.environ.items() if not k.startswith("DYNAMUHSIM_")}
     result = subprocess.run(["bash", str(SCRIPT), str(home / "map.yaml"), *args], text=True,
-                            capture_output=True, timeout=20, env={**clean, "HOME": str(home), **env})
+                            capture_output=True, timeout=20,
+                            env={**clean, "HOME": str(home), "DYNAMUHSIM_SOCIAL_PROFILE": "dual", **env})
     # ros2 launch keeps the last occurrence of an argument.
     sent = dict(s[4:].split(":=", 1) for s in result.stdout.splitlines() if s.startswith("ARG ") and ":=" in s)
     return result, sent
@@ -77,6 +78,17 @@ def test_defaults_enable_fused_v3_and_can_be_overridden(home):
         result, _ = run(home, f"social_profile:={profile}")
         assert (result.returncode == 1 and "ETH is missing" in result.stderr) == fails
     assert not any(key.startswith("camera_") for key in run(home)[1])
+
+
+def test_depth_camera_guards_the_floor_unless_switched_off(home):
+    workspace(home, "dynamuhsim_ros2_ws")
+    layers = ("use_depth_costmap", "use_traversability_costmap")
+    for args in ((), ("social_mode:=off",)):
+        sent = run(home, *args)[1]
+        assert [sent[key] for key in layers] == ["true", "true"]
+        # The floor supervisor sits in the local command owner, the website bridge is another one.
+        assert (sent["external_command_owner"], sent["use_traversability_safety"]) == ("true", "false")
+    assert [run(home, *(f"{key}:=false" for key in layers))[1][key] for key in layers] == ["false", "false"]
 
 
 def test_workspace_with_v3_wins_over_an_older_build(home):

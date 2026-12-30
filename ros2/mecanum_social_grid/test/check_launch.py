@@ -42,7 +42,7 @@ class LaunchTests(unittest.TestCase):
             explicit = self.drive_context(social_backend="cpu")
         self.assertEqual(default["social_backend"], "tensorrt")
         self.assertEqual(explicit["social_backend"], "cpu")
-        self.assertEqual(default["social_profile"], "dual")
+        self.assertEqual(default["social_profile"], (NAV / "config/social_profile.txt").read_text().strip())
         self.assertEqual(self.drive_context(social_profile="eth")["social_profile"], "eth")
         for mode in ("shadow", "mppi"):
             for profile in ("eth", "full52"):
@@ -83,14 +83,14 @@ class LaunchTests(unittest.TestCase):
         from dynamuhsim_control.social_launch import forecaster_actions
 
         names = ("social_fused_ids", "social_warm_start", "social_warm_start_std", "social_memory")
-        self.assertEqual([self.drive_context()[k] for k in names], ["true", "true", "0.35", "0.0"])
+        self.assertEqual([self.drive_context(social_profile="dual")[k] for k in names], ["true", "true", "0.35", "0.0"])
         share = Path(get_package_share_directory("mecanum_social_grid"))
         describe = runpy.run_path(str(share / "launch/social_depth.launch.py"))["generate_launch_description"]
         for values, typed in ((("true", "true", "0.35", "0.0"), (True, True, 0.35, 0.0)),
                               (("false", "true", "0.35", "0.0"), (False, True, 0.35, 0.0)),
                               (("true", "false", "0.5", "2.5"), (True, False, 0.5, 2.5))):
             context = LaunchContext()
-            context.launch_configurations.update(self.drive_context(**dict(zip(names, values))))
+            context.launch_configurations.update(self.drive_context(social_profile="dual", **dict(zip(names, values))))
             group, = forecaster_actions(context)
             include = next(a for a in group.get_sub_entities() if hasattr(a, "launch_arguments"))
             passed = {k: v if isinstance(v, str) else v.perform(context) for k, v in include.launch_arguments}

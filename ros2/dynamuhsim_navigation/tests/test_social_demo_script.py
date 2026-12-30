@@ -1,5 +1,6 @@
 """Check the standalone demo's launch contract without ROS or motor publishers."""
 
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -12,7 +13,8 @@ SCRIPT = Path(__file__).resolve().parents[3] / "start_social_demo.sh"
 
 def invoke(*args):
     return subprocess.run(["bash", str(SCRIPT), *args, "--dry-run"],
-                          text=True, capture_output=True, timeout=5)
+                          text=True, capture_output=True, timeout=5,
+                          env={**os.environ, "DYNAMUHSIM_SOCIAL_PROFILE": "dual"})
 
 
 def command(result):

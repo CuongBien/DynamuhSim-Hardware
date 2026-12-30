@@ -19,7 +19,7 @@ def built(home, name, checkout=None, second=0):
     for folder in (share / "msg", share / "model", ws / "install/bin", ws / "build/mecanum_social_grid"):
         folder.mkdir(parents=True)
     (share / "msg/SocialDecision.msg").touch()
-    for model in ("stgcnn_eth.onnx", "stgcnn_far.onnx"):
+    for model in ("stgcnn_eth.onnx", "stgcnn_far.onnx", "jmid.onnx"):
         (share / "model" / model).write_text("model")
     stub = ws / "install/bin/ros2"
     stub.write_text(f'#!/bin/bash\nif [[ "$1" == launch ]]; then printf "ARG %s\\n" "$@"; else echo "{share}"; fi\n')
@@ -78,7 +78,7 @@ def resolved(sent):
 
 
 @pytest.mark.parametrize("args, env", [
-    ((), {}), (("social_profile:=near_far",), {}), ((), {"DYNAMUHSIM_SOCIAL_PROFILE": "near_far"}),
+    ((), {}), (("social_profile:=near_far",), {}), (("social_profile:=jmid",), {}), ((), {"DYNAMUHSIM_SOCIAL_PROFILE": "near_far"}),
     (("social_profile:=full52",), {}), (("social_mode:=off",), {}), (("social_source:=yolo_rgbd",), {}),
     (("drive_mode:=diff_drive", "social_lidar_movers:=false", "social_profile:=near_far"), {}),
 ])
@@ -97,12 +97,19 @@ def test_scripts_and_launch_file_have_the_same_defaults(home):
     assert resolved(web(home)[1]) == resolved({})
 
 
+def test_the_method_of_this_checkout_is_one_word_in_one_file(home):
+    word = (ROOT / "ros2/dynamuhsim_navigation/config/social_profile.txt").read_text().strip()
+    built(home, "dynamuhsim_ros2_ws", ROOT)
+    assert word == resolved({})["social_profile"] == web(home)[1]["social_profile"] == terminal(home)[1]["social_profile"]
+
+
 def test_near_far_brings_the_lidar_walkers_only_with_the_fusion():
     assert resolved({"social_profile": "near_far"})["social_lidar_movers"] == "true"
     assert resolved({"social_profile": "jmid_risk"})["social_lidar_movers"] == "true"
-    assert resolved({"social_profile": "jmid"})["social_lidar_movers"] == "false"
+    assert resolved({"social_profile": "jmid"})["social_lidar_movers"] == "true"
+    assert resolved({"social_profile": "jmid", "social_lidar_movers": "false"})["social_lidar_movers"] == "false"
     assert resolved({"social_profile": "near_far", "social_source": "yolo_rgbd"})["social_lidar_movers"] == "false"
-    assert resolved({})["social_lidar_movers"] == "false"
+    assert resolved({"social_profile": "dual"})["social_lidar_movers"] == "false"
 
 
 def test_people_out_of_sight_are_remembered_where_the_forecast_reaches_far_enough():

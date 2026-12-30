@@ -28,7 +28,7 @@ def detector(context):
             )
         nodes.append(Node(
             package="dynamuhsim_perception", executable="human_detector_node",
-            name="human_detector_node", output="screen",
+            name="human_detector_node", output="screen", respawn=True, respawn_delay=2.0,
             parameters=[
                 params_file,
                 {
@@ -42,7 +42,7 @@ def detector(context):
         # E09.1/E09.4: 360-deg LiDAR static/dynamic tracker + semantic/geometric EKF fusion.
         nodes.append(Node(
             package="dynamuhsim_perception", executable="dynamic_perception_node",
-            name="dynamic_perception_node", output="screen",
+            name="dynamic_perception_node", output="screen", respawn=True, respawn_delay=2.0,
             parameters=[
                 params_file,
                 {
@@ -55,7 +55,7 @@ def detector(context):
         ))
         nodes.append(Node(
             package="dynamuhsim_perception", executable="sensor_fusion_node",
-            name="sensor_fusion_node", output="screen",
+            name="sensor_fusion_node", output="screen", respawn=True, respawn_delay=2.0,
             parameters=[
                 params_file,
                 {
@@ -96,7 +96,7 @@ def generate_launch_description():
         ),
         OpaqueFunction(function=detector),
         Node(
-            package="mecanum_social_grid", executable="social_stgcnn", output="screen",
+            package="mecanum_social_grid", executable="social_stgcnn", output="screen", respawn=True, respawn_delay=2.0,
             additional_env={"DYNAMUHSIM_SOCIAL_BACKEND": LaunchConfiguration("social_backend")},
             parameters=[{
                 "social_mode": LaunchConfiguration("social_mode"),

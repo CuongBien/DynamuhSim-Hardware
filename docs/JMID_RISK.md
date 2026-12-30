@@ -1,6 +1,6 @@
 # JMID xét rủi ro · 20 kịch bản đi sâu vào MPPI
 
-`social_profile:=jmid_risk`. Vẫn mạng [JMID](JMID.md) 420.106 tham số, không train lại. Mặc định của robot vẫn là `dual`.
+`social_profile:=jmid_risk`. Vẫn mạng [JMID](JMID.md) 420.106 tham số, không train lại. Mặc định của từng nhánh: [CHAY_DEMO.md](CHAY_DEMO.md).
 **Thử nghiệm. Mới chạy trong mô phỏng, chưa lái robot thật với người thật.**
 
 **Kết luận**

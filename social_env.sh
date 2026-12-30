@@ -1,7 +1,8 @@
 # Sourced by start_web_nav.sh (website), start_social_demo.sh (terminal), v4.sh, setup_social.sh and run_jetson_tests.sh.
-# Website and terminal take the AI mode from here, so both drive with the same one. Change it here for both, or for one
-# terminal with: export DYNAMUHSIM_SOCIAL_PROFILE=near_far
-SOCIAL_DEFAULT_PROFILE="${DYNAMUHSIM_SOCIAL_PROFILE:-dual}"
+# Website and terminal take the AI mode from here, so both drive with the same one. The forecast is the one word in
+# social_profile.txt, the only file in which the checkouts of the methods differ. For one terminal:
+# export DYNAMUHSIM_SOCIAL_PROFILE=near_far
+SOCIAL_DEFAULT_PROFILE="${DYNAMUHSIM_SOCIAL_PROFILE:-$(<"$(dirname -- "${BASH_SOURCE[0]}")/ros2/dynamuhsim_navigation/config/social_profile.txt")}"
 SOCIAL_DEFAULT_SOURCE=fused
 
 # The checkout a workspace was built from. Empty if unknown.
@@ -49,7 +50,7 @@ robot_workspace() {
 # The same line for website and terminal, to compare them at a glance.
 social_line() {
   local movers=false arg
-  if [[ "$3" =~ ^(near_far|jmid_risk)$ && "$2" == fused ]]; then movers=true; fi
+  if [[ "$3" =~ ^(near_far|jmid|jmid_risk)$ && "$2" == fused ]]; then movers=true; fi
   for arg in "${@:5}"; do if [[ "$arg" == social_lidar_movers:=* ]]; then movers="${arg#*:=}"; fi; done
   if [[ "$1" == off ]]; then echo "AI: mode=off"; return; fi
   echo "AI: mode=$1 source=$2 profile=$3 planning=$4 lidar_outside_camera=$movers"

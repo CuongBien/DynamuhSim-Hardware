@@ -132,7 +132,7 @@ Trong ngoặc là khoảng tin cậy 95 % của mức chênh so với trước k
 | `near_far` | Nơi trống, cần đi nhanh và ít nhường nhầm |
 | Không AI | Chỉ để đối chứng |
 
-Mặc định của robot vẫn là `dual`, chưa đổi.
+Mặc định của từng nhánh: [CHAY_DEMO.md](CHAY_DEMO.md).
 
 ## Giới hạn
 

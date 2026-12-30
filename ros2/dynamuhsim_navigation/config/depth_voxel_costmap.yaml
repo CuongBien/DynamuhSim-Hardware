@@ -79,7 +79,7 @@ global_costmap:
 
 collision_monitor:
   ros__parameters:
-    source_timeout: 1.0
+    source_timeout: 0.5  # stop after 0.24 m at full speed; the longest gap between camera or LiDAR messages is 0.2 s
     observation_sources: ["scan", "depth_points"]
     depth_points:
       type: "pointcloud"

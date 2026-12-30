@@ -1,6 +1,6 @@
 # Dự báo gần để hành động, dự báo xa để lập kế hoạch
 
-`social_profile:=near_far`, tự bật kèm `social_lidar_movers` khi nguồn là `fused`. Mặc định của robot vẫn là `dual`.
+`social_profile:=near_far`, tự bật kèm `social_lidar_movers` khi nguồn là `fused`. Mặc định của từng nhánh: [CHAY_DEMO.md](CHAY_DEMO.md).
 **Mới chạy trong mô phỏng, chưa lái robot thật với người thật.**
 
 ## Cách hoạt động

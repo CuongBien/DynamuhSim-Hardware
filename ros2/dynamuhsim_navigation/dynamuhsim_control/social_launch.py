@@ -14,6 +14,11 @@ PROFILES = {"dual": True, "near_far": True, "jmid": True, "jmid_risk": True, "fu
             "full52_robust": True, "tutr_robust": True}
 
 
+def default_profile():
+    """The method of this checkout, the same one as in social_env.sh."""
+    return (Path(get_package_share_directory("dynamuhsim_navigation")) / "config/social_profile.txt").read_text().strip()
+
+
 def social_arguments():
     return [
         DeclareLaunchArgument(
@@ -21,8 +26,8 @@ def social_arguments():
             description="Pedestrian forecast. mppi (default) lets forecasts steer the robot, shadow only shows them.",
         ),
         DeclareLaunchArgument(
-            "social_profile", default_value="dual", choices=list(PROFILES),
-            description="dual (default): Full52 for 1.2 s, then the authors' ETH checkpoint to 4.8 s, with "
+            "social_profile", default_value=default_profile(), choices=list(PROFILES),
+            description="Default: config/social_profile.txt. dual: Full52 for 1.2 s, then the authors' ETH checkpoint to 4.8 s, with "
                         "calibrated uncertainty. near_far: Full52 for what to do now and a far network trained on "
                         "THÖR-MAGNI for planning ahead. jmid: one diffusion network that draws 20 "
                         "futures of the whole group, and MPPI judges each one whole. jmid_risk: the same network, "
@@ -56,11 +61,11 @@ def social_arguments():
         DeclareLaunchArgument(
             "social_lidar_movers", choices=["true", "false"],
             default_value=PythonExpression([
-                "'true' if '", LaunchConfiguration("social_profile"), "' in ('near_far', 'jmid_risk') and '",
+                "'true' if '", LaunchConfiguration("social_profile"), "' in ('near_far', 'jmid', 'jmid_risk') and '",
                 LaunchConfiguration("social_source"), "' == 'fused' else 'false'",
             ]),
             description="Fused source: walkers outside the camera view whom only the LiDAR sees also count as people. "
-                        "On by default with near_far and jmid_risk.",
+                        "On by default with near_far, jmid and jmid_risk.",
         ),
         DeclareLaunchArgument(
             "social_memory",

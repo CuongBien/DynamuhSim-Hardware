@@ -11,13 +11,17 @@ Usage: bash start_web_nav.sh [MAP.yaml [KEEPOUT.yaml]] [name:=value ...]
   social_mode:=shadow      Show AI predictions without feeding MPPI
   social_mode:=mppi        Feed AI predictions into MPPI for either drive mode (default)
   social_planning:=predictive early yielding and passing (default with mppi, except eth), or grid
-  social_profile:=dual     Full52 + ETH, 4.8 s with uncertainty (default), full52, cv8 constant velocity,
+  social_profile:=dual     Full52 + ETH, 4.8 s with uncertainty, full52, cv8 constant velocity,
                            tutr, imm, full52_robust or tutr_robust 1.2 s with the V3 planner,
                            or eth 4.8 s (grid only)
   social_profile:=jmid_risk the network of jmid, MPPI also weighs how bad each scenario is, safe way out when stuck
   social_profile:=jmid diffusion network that forecasts the whole group at once, 20 joint scenarios
   social_profile:=near_far Full52 for acting now, far STGCNN trained on THÖR-MAGNI for planning ahead
   social_source:=fused     LiDAR + YOLO RGB-D tracking (default), yolo_rgbd, or depth
+                           The default is the word in ros2/dynamuhsim_navigation/config/social_profile.txt
+  use_depth_costmap:=false use_traversability_costmap:=false
+                           LiDAR only. By default the depth camera adds low objects and floor edges that the LiDAR
+                           passes over, and the robot stops when the camera is lost.
   rviz:=true               Also open RViz on the Jetson screen, the one RustDesk shows
 Defaults of the AI are in social_env.sh, shared with start_social_demo.sh and v4.sh.
 Stop with Ctrl+C before switching modes. See docs/E09_DEPTH_STGCNN.md.
@@ -127,8 +131,8 @@ exec ros2 launch dynamuhsim_navigation navigation.launch.py \
   use_agent:=true \
   use_lidar:=true \
   use_camera:=true \
-  use_depth_costmap:=false \
-  use_traversability_costmap:=false \
+  use_depth_costmap:=true \
+  use_traversability_costmap:=true \
   use_traversability_safety:=false \
   traversability_strict:=false \
   use_visual_odom:=false \

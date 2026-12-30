@@ -40,6 +40,9 @@ def generate_launch_description():
         executable="realsense2_camera_node",
         namespace="camera",
         name="camera",
+        respawn=True, respawn_delay=2.0,  # the robot stands still meanwhile
+        # Images larger than the default shared memory of Fast DDS were lost, see the file.
+        additional_env={"FASTRTPS_DEFAULT_PROFILES_FILE": os.path.join(bringup_share, "config", "camera_dds.xml")},
         parameters=[
             d435i_params,
             {

@@ -380,6 +380,7 @@ def generate_launch_description():
         package="dynamuhsim_navigation",
         executable="rgbd_obstacle_cloud_node",
         name="rgbd_obstacle_cloud_node",
+        respawn=True, respawn_delay=2.0,  # the robot stands still meanwhile
         condition=IfCondition(need_depth),
         parameters=[
             os.path.join(nav_share, "config", "rgbd_obstacle_cloud.yaml"),

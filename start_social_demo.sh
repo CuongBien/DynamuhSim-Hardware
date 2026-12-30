@@ -20,7 +20,7 @@ Options:
   social_mode:=shadow|mppi|off                  Mặc định shadow; --navigate mặc định mppi
   social_planning:=grid|predictive             Mặc định predictive khi dùng mppi, trừ eth. dual dùng bộ né V4,
                                               các profile còn lại dùng bộ né V3
-  social_profile:=dual|full52|eth|cv8|tutr|imm  Full52 + ETH +4,8 s (mặc định), Full52 +1,2 s, ETH +4,8 s,
+  social_profile:=dual|full52|eth|cv8|tutr|imm  Full52 + ETH +4,8 s, Full52 +1,2 s, ETH +4,8 s,
                                               CV8 vận tốc đều, TUTR hoặc IMM +1,2 s
   social_profile:=jmid_risk                     như jmid, MPPI xét thêm mức nguy hiểm của từng kịch bản, tự thoát mắc kẹt
   social_profile:=jmid                          mạng khuếch tán dự đoán cả nhóm người cùng lúc, 20 kịch bản, +4,8 s

@@ -35,6 +35,7 @@ và LiDAR để thấy người ngoài vùng camera.
 [Người bị che khuất](docs/BAO_CAO_MAT_DAU.md): `social_memory:=2.5`, bật sẵn với ba bản trên. Báo cáo so robot không có AI, Near-Far và JMID.
 [Đo trên tập công khai ETH](docs/DO_TREN_ETH.md): ADE, FDE, va chạm, gần người, SPL, và so với JMID gốc qua notebook Colab.
 [Đo trên THÖR-MAGNI](docs/DO_TREN_THOR_MAGNI.md): cùng bộ chỉ số, trong phòng có bàn và tường.
+[Chạy demo](docs/CHAY_DEMO.md): thư mục, lệnh và số đo của `jmid`, `near_far`, `jmid_risk`.
 [Bảng so sánh các bản](docs/SO_DO_DUAL_NEAR_FAR.md#7-bản-nào-tốt-nhất-theo-số-liệu): không AI, `dual`, Near-Far, `jmid`, `jmid_risk` trên cả hai tập.
 [Sơ đồ và công thức của JMID](docs/SO_DO_JMID.md): pipeline, mạng neural, trọng số, rủi ro và MPPI, có hình cho thuyết trình. Cùng kiểu cho [`dual` và Near-Far](docs/SO_DO_DUAL_NEAR_FAR.md).
 V4 là mặc định ở mọi launch điều hướng và demo `--navigate`, `social_planning:=grid` giữ cách chấm cũ. Chạy lại `bash setup_social.sh`

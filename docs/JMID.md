@@ -1,6 +1,6 @@
 # JMID · Dự báo chung cho cả nhóm, giữ nguyên từng kịch bản
 
-`social_profile:=jmid social_lidar_movers:=true`. Mặc định của robot vẫn là `dual`.
+`social_profile:=jmid`, tự bật kèm `social_lidar_movers` khi nguồn là `fused`. Mặc định của từng nhánh: [CHAY_DEMO.md](CHAY_DEMO.md).
 **Thử nghiệm. Mới chạy trong mô phỏng, chưa lái robot thật với người thật.**
 
 **Kết luận:** dự báo chính xác hơn rõ và đủ nhẹ cho Orin Nano, nhưng robot **không** né người tốt hơn `near_far`
@@ -88,7 +88,7 @@ Trong ngoặc là khoảng tin cậy 95 % của mức chênh so với `dual`, t�
 ```bash
 bash setup_social.sh        # build, gồm engine của jmid
 bash start_social_demo.sh --synthetic social_profile:=jmid
-bash start_web_nav.sh social_profile:=jmid social_lidar_movers:=true
+bash start_web_nav.sh social_profile:=jmid
 ```
 
 Train lại, khoảng 26 phút trên GPU của Orin Nano: [train_jmid.py](../ros2/mecanum_social_grid/tools/train_jmid.py).

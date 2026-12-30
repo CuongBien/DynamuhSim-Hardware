@@ -65,6 +65,7 @@ def _launch_setup(context, *args, **kwargs):
         package="sllidar_ros2",
         executable="sllidar_node",
         name="sllidar_node",
+        respawn=True, respawn_delay=2.0,  # the robot stands still meanwhile
         output="screen",
         emulate_tty=True,
         parameters=parameters,
