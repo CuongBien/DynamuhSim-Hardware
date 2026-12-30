@@ -1,54 +1,69 @@
 <!--
-  Nav2's replanning + recovery tree with a stuck robot backing off first. Backing off works in a
-  corridor or facing a person, where a 90 deg spin does not fit. Each later attempt escalates:
-  clear the costmaps, wait, then spin. FAILED_TO_MAKE_PROGRESS (105) goes straight to recovery, since
-  retrying the same path only doubles the time spent stuck. Other controller errors retry once.
+  Nav2's replanning + recovery tree for a robot that meets people.
+
+  1. FirstPath: a goal without any way to it fails after about 10 s.
+  2. Once under way, somebody in the way is no reason to give up. While no new path exists the robot keeps following the
+     last one for up to 20 s: MPPI, the social critic and collision_monitor still stop it in front of people.
+     The delays are timers of the tree, because the Wait behavior would send a zero velocity to the moving robot.
+  3. A stuck robot backs off, then clears the costmaps, then waits. It does not spin: it is omnidirectional, and turning
+     points the camera away from the people. FAILED_TO_MAKE_PROGRESS (105) goes straight to recovery, since retrying the same
+     path only doubles the time spent stuck. Other controller errors retry once.
+  4. Only a wrong configuration (101, 201) or a goal outside the map (204) fails at once. Nav2's own conditions WouldA...Help also
+     give up after a gap in the localisation (102, 202), a late answer of a busy computer, or somebody who stands on the goal
+     or right at the robot (205, 206), and a drive that went well was reported as failed.
+  The count of 20 recoveries is for the whole drive, Nav2 never resets it on progress. With 6, a drive past several people
+  ended as failed.
   BackUp checks the local costmap, and collision_monitor still filters the command.
 -->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
-      <PipelineSequence name="NavigateWithReplanning">
-        <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
-        <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
-        <RateController hz="1.0">
-          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+    <Sequence name="PlanThenDrive">
+      <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+      <RecoveryNode number_of_retries="5" name="FirstPath">
+        <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+        <Sequence>
+          <Inverter><AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="201;204"/></Inverter>
+          <ClearEntireCostmap name="ClearGlobalCostmap-First" service_name="global_costmap/clear_entirely_global_costmap"/>
+          <Delay delay_msec="1000"><AlwaysSuccess/></Delay>
+        </Sequence>
+      </RecoveryNode>
+      <RecoveryNode number_of_retries="20" name="NavigateRecovery">
+        <PipelineSequence name="NavigateWithReplanning">
+          <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+          <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+          <RateController hz="1.0">
+            <RecoveryNode number_of_retries="10" name="ComputePathToPose">
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+              <Sequence>
+                <Inverter><AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="201;204"/></Inverter>
+                <Delay delay_msec="2000"><AlwaysSuccess/></Delay>
+              </Sequence>
+            </RecoveryNode>
+          </RateController>
+          <RecoveryNode number_of_retries="1" name="FollowPath">
+            <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
             <Sequence>
-              <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
-              <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+              <Inverter><AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="101;105"/></Inverter>
+              <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
             </Sequence>
           </RecoveryNode>
-        </RateController>
-        <RecoveryNode number_of_retries="1" name="FollowPath">
-          <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
-          <Sequence>
-            <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
-            <Inverter>
-              <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="105"/>
-            </Inverter>
-            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
-          </Sequence>
-        </RecoveryNode>
-      </PipelineSequence>
-      <Sequence>
-        <Fallback>
-          <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
-          <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
-        </Fallback>
-        <ReactiveFallback name="RecoveryFallback">
-          <GoalUpdated/>
-          <RoundRobin name="RecoveryActions">
-            <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_code_id}"/>
-            <Sequence name="ClearingActions">
-              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
-              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-            </Sequence>
-            <Wait wait_duration="3.0"/>
-            <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
-          </RoundRobin>
-        </ReactiveFallback>
-      </Sequence>
-    </RecoveryNode>
+        </PipelineSequence>
+        <Sequence>
+          <Inverter><AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="101"/></Inverter>
+          <Inverter><AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="201;204"/></Inverter>
+          <ReactiveFallback name="RecoveryFallback">
+            <GoalUpdated/>
+            <RoundRobin name="RecoveryActions">
+              <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_code_id}"/>
+              <Sequence name="ClearingActions">
+                <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+                <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+              </Sequence>
+              <Wait wait_duration="2.0"/>
+            </RoundRobin>
+          </ReactiveFallback>
+        </Sequence>
+      </RecoveryNode>
+    </Sequence>
   </BehaviorTree>
 </root>

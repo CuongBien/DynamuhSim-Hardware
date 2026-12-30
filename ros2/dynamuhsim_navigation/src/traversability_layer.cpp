@@ -9,7 +9,9 @@
 #include <string>
 #include <vector>
 
+#include "geometry_msgs/msg/point.hpp"
 #include "nav2_costmap_2d/cost_values.hpp"
+#include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_costmap_2d/layer.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "pluginlib/class_list_macros.hpp"
@@ -24,7 +26,7 @@ public:
   void reset() override {current_ = true;}
 
   void updateBounds(
-    double, double, double, double * min_x, double * min_y,
+    double robot_x, double robot_y, double robot_yaw, double * min_x, double * min_y,
     double * max_x, double * max_y) override
   {
     // Nav2 recomposes this area from the other layers, including when our
@@ -32,8 +34,16 @@ public:
     previous_bounds_.includeIn(min_x, min_y, max_x, max_y);
     previous_bounds_ = {};
     projected_.clear();
+    footprint_.clear();
     if (!enabled_) {
       return;
+    }
+    if (clear_footprint_) {
+      nav2_costmap_2d::transformFootprint(robot_x, robot_y, robot_yaw, getFootprint(), footprint_);
+      for (const auto & corner : footprint_) {
+        previous_bounds_.add(corner.x, corner.y, layered_costmap_->getCostmap()->getResolution());
+      }
+      previous_bounds_.includeIn(min_x, min_y, max_x, max_y);
     }
 
     std::shared_ptr<const Sample> sample;
@@ -89,6 +99,13 @@ public:
   void updateCosts(
     nav2_costmap_2d::Costmap2D & master, int min_i, int min_j, int max_i, int max_j) override
   {
+    // The floor under the robot is free, whatever the saved map says. The obstacle and voxel layers already
+    // clear their own cells there, but the static layer cannot: one speck left by mapping, or a wall shifted
+    // by a few centimetres of localisation error, made every trajectory and every recovery a collision.
+    // Keepout zones are drawn after this layer and stay.
+    if (footprint_.size() >= 3) {
+      master.setConvexPolygonCost(footprint_, nav2_costmap_2d::FREE_SPACE);
+    }
     const double half_master = 0.5 * master.getResolution();
     const double projected_master = half_master * (std::abs(cos_yaw_) + std::abs(sin_yaw_));
     // Ignore contacts with zero overlap area, including rounding at shared edges.
@@ -132,6 +149,7 @@ protected:
     declareParameter("edge_topic", rclcpp::ParameterValue("/traversability/edge_evidence"));
     declareParameter("max_age", rclcpp::ParameterValue(0.6));
     declareParameter("suspected_edge_cost", rclcpp::ParameterValue(220));
+    declareParameter("clear_footprint", rclcpp::ParameterValue(true));
     std::string grid_topic, edge_topic;
     int edge_cost;
     node->get_parameter(getFullName("enabled"), enabled_);
@@ -139,6 +157,7 @@ protected:
     node->get_parameter(getFullName("edge_topic"), edge_topic);
     node->get_parameter(getFullName("max_age"), max_age_);
     node->get_parameter(getFullName("suspected_edge_cost"), edge_cost);
+    node->get_parameter(getFullName("clear_footprint"), clear_footprint_);
     if (!std::isfinite(max_age_) || max_age_ <= 0.0 || edge_cost < 1 ||
       edge_cost > nav2_costmap_2d::LETHAL_OBSTACLE ||
       edge_cost == nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE || grid_topic == edge_topic)
@@ -292,6 +311,8 @@ private:
   std::deque<Grid::ConstSharedPtr> pending_grids_, pending_edges_;
   rclcpp::Subscription<Grid>::SharedPtr grid_sub_, edge_sub_;
 
+  bool clear_footprint_ = true;
+  std::vector<geometry_msgs::msg::Point> footprint_;
   Bounds previous_bounds_;
   std::vector<Hazard> projected_;
   double cos_yaw_ = 1.0, sin_yaw_ = 0.0, half_cell_ = 0.0, extent_ = 0.0;

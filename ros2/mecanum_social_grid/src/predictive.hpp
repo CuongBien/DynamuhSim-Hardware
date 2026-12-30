@@ -215,6 +215,7 @@ struct Reference
   Conflict nominal;
   bool active = false;
   bool escape = false;  // out of a deadlock, see escape.hpp: follow it in every direction
+  double face = 0.;  // cost per radian of not looking along direction, see lane.hpp
   const char * name = nullptr;
   const char * action() const
   {

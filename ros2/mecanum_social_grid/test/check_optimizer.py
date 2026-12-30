@@ -133,6 +133,8 @@ if __name__ == "__main__":
     predictor = (MODELS[profile.model](PKG / "model" / profile.filename, backend="cpu") if profile.filename
                  else Imm(Config.load(yaml.safe_load((PKG / "config/imm.yaml").read_text()))) if profile.name == "imm"
                  else ConstantVelocity())
+    nav2 = yaml.safe_load((PKG.parent / "dynamuhsim_navigation/config/nav2_mecanum.yaml").read_text())
+    top = nav2["controller_server"]["ros__parameters"]["FollowPath"]["vx_max"]
     with tempfile.TemporaryDirectory() as tmp:
         for omni in (False, True):
             base, _ = probe(Path(tmp), predictor, omni, "grid", -1.5, .5)
@@ -144,7 +146,8 @@ if __name__ == "__main__":
             assert crossing + .08 < min(base, away, early)
             old = probe(Path(tmp), predictor, omni, "grid", -1.5, .5, moving=True)
             new = probe(Path(tmp), predictor, omni, "predictive", -1.5, .5, moving=True)
-            assert 0 <= new[0] < 1.0 and new[1] > old[1] and new[3] > .30
+            # Afterwards it drives on: above 0.30 m/s when vx_max was 0.48, and in proportion since the demo speed of 0.30.
+            assert 0 <= new[0] < 1.0 and new[1] > old[1] and new[3] > .30/.48*top
             # E3 leaves a real crossing alone. MPPI samples randomly: repeated runs differ by up to 0.05 m.
             plain = probe(Path(tmp), predictor, omni, "predictive", -1.5, .5, moving=True, veto=False)
             assert abs(new[0] - plain[0]) <= .10 and new[1] > plain[1] - .10

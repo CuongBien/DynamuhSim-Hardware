@@ -15,5 +15,7 @@ local_costmap:
         grid_topic: /traversability/local_grid
         edge_topic: /traversability/edge_evidence
         max_age: 0.6
+        # The robot stands there, so cells of the saved map under it are free. Without this one stray cell stops it for good.
+        clear_footprint: true
         # Cost 1–252 for a soft penalty, or 254 for a lethal mark.
         suspected_edge_cost: 220

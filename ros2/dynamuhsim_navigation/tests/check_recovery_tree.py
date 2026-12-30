@@ -17,7 +17,7 @@ from lifecycle_msgs.srv import ChangeState
 from nav2_msgs.action import BackUp, ComputePathToPose, FollowPath, NavigateToPose, Spin, Wait
 from nav2_msgs.srv import ClearEntireCostmap
 from nav_msgs.msg import Odometry
-from rclpy.action import ActionClient, ActionServer
+from rclpy.action import ActionClient, ActionServer, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from tf2_ros import TransformBroadcaster
@@ -26,16 +26,19 @@ ROOT = Path(__file__).resolve().parents[1]
 STUCK_S = 0.5  # stands in for movement_time_allowance
 
 
-def scenario(code, failures):
-    """Return actions requested after the controller fails `failures` times with `code`."""
-    node, events = rclpy.create_node("recovery_check"), []
+def scenario(code, failures, blocked=(), succeeds=True, drive_s=STUCK_S, late=(), blocked_code=ComputePathToPose.Result.NO_VALID_PATH):
+    """Return actions requested after the controller fails `failures` times with `code`.
+
+    blocked: numbers of the planner requests without a path, which end with blocked_code. drive_s: how long the controller drives.
+    late: numbers of the planner requests that a busy computer only accepts after 0.7 s."""
+    node, events, plans, asked = rclpy.create_node("recovery_check"), [], [], []
     group = ReentrantCallbackGroup()
 
     def follow(handle):
         count = sum(name == "follow" for name, _ in events)
         events.append(("follow", time.monotonic()))
         result = FollowPath.Result()
-        time.sleep(STUCK_S)
+        time.sleep(drive_s)
         if count < failures:
             result.error_code = code
             handle.abort()
@@ -45,10 +48,21 @@ def scenario(code, failures):
 
     def path(handle):
         result = ComputePathToPose.Result()
+        plans.append(time.monotonic())
+        if len(plans) in blocked:
+            result.error_code = blocked_code
+            handle.abort()
+            return result
         result.path.header.frame_id = "map"
         result.path.poses = [PoseStamped(), handle.request.goal]
         handle.succeed()
         return result
+
+    def accept(_):
+        asked.append(time.monotonic())
+        if len(asked) in late:
+            time.sleep(0.7)
+        return GoalResponse.ACCEPT
 
     def action(kind, name):
         def execute(handle):
@@ -65,7 +79,7 @@ def scenario(code, failures):
                                    callback_group=group)
 
     keep = [ActionServer(node, FollowPath, "follow_path", follow, callback_group=group),
-            ActionServer(node, ComputePathToPose, "compute_path_to_pose", path, callback_group=group),
+            ActionServer(node, ComputePathToPose, "compute_path_to_pose", path, goal_callback=accept, callback_group=group),
             action(BackUp, "backup"), action(Wait, "wait"), action(Spin, "spin"), clear("local"), clear("global")]
     tf, odom = TransformBroadcaster(node), node.create_publisher(Odometry, "/odom", 10)
 
@@ -117,7 +131,7 @@ def scenario(code, failures):
     executor.shutdown()
     node.destroy_node()
     del keep
-    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome
+    assert (outcome.status == GoalStatus.STATUS_SUCCEEDED) is succeeds, outcome
     start = events[0][1]
     print(code, [(name, round(at - start, 1)) for name, at in events], flush=True)
     return [name for name, _ in events]
@@ -130,9 +144,27 @@ if __name__ == "__main__":
     rclpy.init()
     stuck = scenario(FollowPath.Result.FAILED_TO_MAKE_PROGRESS, 4)
     assert stuck == ["follow", "backup", "follow", "clear_local", "clear_global", "follow", "wait",
-                     "follow", "spin", "follow"], stuck
+                     "follow", "backup", "follow"], stuck
     blocked = scenario(FollowPath.Result.NO_VALID_CONTROL, 2)
     assert blocked == ["follow", "clear_local", "follow", "backup", "follow"], blocked
+    many = scenario(FollowPath.Result.FAILED_TO_MAKE_PROGRESS, 9)  # 6 used to end the drive as failed
+    assert many.count("follow") == 10, many
+    # Somebody closes the way while the robot drives: it goes on along the last path and nothing interrupts it.
+    closed = scenario(0, 0, blocked=(4, 5), drive_s=9.0)
+    assert closed == ["follow"], closed
+    # A busy computer answers late, the localisation has a gap, or somebody stands on the goal or right at the robot: none of
+    # these is a reason to report a drive as failed that goes well.
+    late = scenario(0, 0, late=(3, 5), drive_s=8.0)
+    assert late == ["follow"], late
+    for code in (ComputePathToPose.Result.TF_ERROR, ComputePathToPose.Result.START_OCCUPIED, ComputePathToPose.Result.GOAL_OCCUPIED):
+        gap = scenario(0, 0, blocked=(3, 4), drive_s=8.0, blocked_code=code)
+        assert gap == ["follow"], (code, gap)
+    for code in (FollowPath.Result.TF_ERROR, FollowPath.Result.INVALID_PATH, FollowPath.Result.CONTROLLER_TIMED_OUT):
+        again = scenario(code, 1)
+        assert again == ["follow", "clear_local", "follow"], (code, again)
+    # No way from the start: say so soon.
+    nowhere = scenario(0, 0, blocked=range(1, 99), succeeds=False)
+    assert "follow" not in nowhere and nowhere.count("clear_global") == 5, nowhere
     rclpy.shutdown()
     print("Recovery order OK")
     sys.exit(0)

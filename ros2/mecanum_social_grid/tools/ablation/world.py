@@ -10,7 +10,7 @@ boxes, and people stop in front of it, wait for it, or stand in a doorway. Simul
     people known when the LiDAR has a line of sight and the camera sees them (1.15 rad) or they walk, 0.12 s late, 3 cm noise.
 Not simulated: wheel slip, wrong detections, localisation errors. A result here is not a result of the real robot.
 SETTINGS.json as for explore.py: {"name": {"profile": "jmid", "near_far", "dual" or "none"
-(no AI: only LiDAR, costmaps, collision_monitor and recovery), "memory": seconds, ...parameters of SocialGridCritic}}.
+(no AI: only LiDAR, costmaps, collision_monitor and recovery), "memory": seconds, "nav": one of NAV, ...parameters of SocialGridCritic}}.
 """
 
 import argparse
@@ -26,6 +26,7 @@ import tempfile
 import time
 
 import numpy as np
+import yaml
 from scipy.ndimage import distance_transform_edt
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
@@ -37,8 +38,17 @@ RES, DT, NS = 0.03, 0.05, 10**9
 HALF = np.array([0.1475, 0.13])  # footprint with its padding
 BODY = np.array([0.1275, 0.110])
 LEGS, PERSON = 0.18, 0.25  # what the LiDAR sees of a person, and their body, radius in metres
-CRUISE = 0.48
+# Speed limits of the robot, forward, sideways and turning: the velocity smoother of nav2_mecanum.yaml.
+_SMOOTHER = yaml.safe_load((PKG.parent / "dynamuhsim_navigation/config/nav2_mecanum.yaml").read_text())["velocity_smoother"]["ros__parameters"]
+FASTEST, SLOWEST = np.array(_SMOOTHER["max_velocity"]), np.array(_SMOOTHER["min_velocity"])
 T0 = 1_800_000_000 * NS
+# What Nav2 does around MPPI. december is the state of 30 December 2026: cells of the saved map under the robot stay lethal, the
+# controller gives up after 0.5 s without a free trajectory, and the drive ends as failed after 6 recoveries.
+NAV = {"robot": {"clear": True, "tolerance": 2.0, "limit": 20, "steps": ("backup", "clear", "wait"), "wait": 2.0},
+       "december": {"clear": False, "tolerance": 0.5, "limit": 6, "steps": ("backup", "clear", "wait", "spin"), "wait": 3.0}}
+DRIFT = 0.05  # metres, deviation of the localisation. Cells of the saved map move in the local costmap by it
+SWAY = 0.0  # metres, see --sway
+NEAR = 0.6  # metres, see --near
 
 
 def rotation(yaw):
@@ -50,13 +60,16 @@ class Person:
     """Walks along way points at speed. manner: 'blind' never reacts, 'polite' keeps away from the robot,
     'waits' stops face to face with it until the robot has cleared the way, 'stands' until `leaves` seconds.
     'flow' walks in a crowd: keeps its lane and only steps around a robot right in front of it. bothered counts the
-    seconds in which it had to."""
+    seconds in which it had to.
+    'meets' walks along x towards the robot, as people do in a narrow corridor. lane: the y it moves to from 3.5 m away, None to
+    walk on. gap: it stops for good this close to the robot. opens: (seconds, y), so long after stopping it steps aside to y."""
 
-    def __init__(self, way, speed=1.0, manner="polite", begins=0.0, leaves=np.inf):
+    def __init__(self, way, speed=1.0, manner="polite", begins=0.0, leaves=np.inf, lane=None, gap=0.0, opens=None):
         self.way = [np.asarray(p, float) for p in way]
         self.xy, self.v = self.way.pop(0).copy(), np.zeros(2)
         self.speed, self.manner, self.begins, self.leaves = speed, manner, begins, leaves
         self.bothered = 0.0
+        self.lane, self.gap, self.opens, self.stopped = lane, gap, opens, None
 
     def step(self, t, robot, others, world):
         wanted = np.zeros(2)
@@ -82,6 +95,14 @@ class Person:
                     left = np.array([-ahead[1], ahead[0]])
                     away = -np.sign(to @ left) or 1.0
                     wanted = ahead * self.speed * (0.25 if front < 0.6 else 0.6) + left * away * 0.7
+                elif self.manner == "meets" and (front > 0 or self.stopped is not None):
+                    if self.stopped is None and front < self.gap:
+                        self.stopped = t
+                    if self.stopped is not None:
+                        opened = self.opens and t - self.stopped > self.opens[0]
+                        wanted = np.array([0.0, np.clip(1.5 * (self.opens[1] - self.xy[1]), -0.5, 0.5)]) if opened else np.zeros(2)
+                    elif self.lane is not None and front < 3.5:
+                        wanted = wanted * 0.8 + [0.0, np.clip(1.5 * (self.lane - self.xy[1]), -0.5, 0.5)]
         if self.manner != "blind" or self.way:
             for o in others:
                 gap = self.xy - o.xy
@@ -103,9 +124,11 @@ class Person:
 
 
 class World:
-    """Static map of size (x, y) metres from (0, 0). walls are in the map, boxes only the LiDAR sees. Both: x0, y0, x1, y1."""
+    """Static map of size (x, y) metres from (0, 0). walls are in the map, boxes only the LiDAR sees. Both: x0, y0, x1, y1.
 
-    def __init__(self, size, walls=(), boxes=()):
+    ghosts: single cells (x, y) that mapping left in the map where nothing stands, such as the legs of a passer-by."""
+
+    def __init__(self, size, walls=(), boxes=(), ghosts=()):
         self.shape = np.round(np.array(size)[::-1] / RES).astype(int)
         self.map, self.real = np.zeros(self.shape, bool), np.zeros(self.shape, bool)
         for grid, items in ((self.map, walls), (self.real, [*walls, *boxes])):
@@ -113,6 +136,8 @@ class World:
                 a = np.round(np.array([y0, x0, y1, x1]) / RES).astype(int)
                 grid[max(a[0], 0):max(a[2], a[0] + 1), max(a[1], 0):max(a[3], a[1] + 1)] = True
             grid[[0, -1]] = grid[:, [0, -1]] = True
+        for x, y in ghosts:
+            self.map[int(y / RES), int(x / RES)] = True
         self.away = distance_transform_edt(~self.real) * RES
 
     def cell(self, xy):
@@ -355,12 +380,42 @@ def suite(seed):
                "hidden_turn": [at(0), at((begin + end) / 2), at(0)]}[name]
         yield name, World((11, 16), [tuple(v + 5 * (i % 2) for i, v in enumerate(p)) for p in panel]), [
             Person([q + [0, 5] for q in way], speed, "blind")], (1, 8), (9, 8)
+    # Two people in the corridor of the demo, 2.3 m wide.
+    hall, a, b = corridor(2.3), u(.30, .50), u(.30, .50)
+    yield "two_stagger", World((9, 4), hall), [Person([(3.8, 2 + side * a)], manner="stands"), Person([(5.0, 2 - side * b)], manner="stands")], (1, 2), (8, 2)
+    yield "two_beside", World((9, 4), hall), [Person([(4.2, 2 + side * u(-.05, .15))], manner="stands"), Person([(4.2, 2 + side * u(.55, .75))], manner="stands")], (1, 2), (8, 2)
+    yield "stand_walk", World((9, 4), hall), [Person([(4.0, 2 + side * u(.0, .2))], manner="stands"),
+                                              Person([(8.0, 2 - side * u(.3, .6)), (0.4, 2 - side * u(.3, .6))], u(.8, 1.1))], (1, 2), (8, 2)
+    yield "two_walk", World((9, 4), hall), [Person([(7.5 + d, 2 + s * u(.25, .45)), (0.4, 2 + s * u(.25, .45))], u(.8, 1.0)) for s, d in ((1, 0), (-1, .4))], (1, 2), (8, 2)
+    # Specks of the saved map around somebody who stands there, as on 30 December: the robot goes round them and meets a speck.
+    specks = [(u(2.5, 6.5), u(1.0, 3.0)) for _ in range(14)]
+    yield "ghosts", World((9, 4), hall, ghosts=specks), [Person([(4.0, 2 + side * u(.0, .2))], manner="stands")], (1, 2), (8, 2)
     pillars = [(x - .2, y - .2, x + .2, y + .2) for x, y in ((3.2, 3 + side * 1.1), (4.8, 3 - side * 1.1), (6.2, 3 + side * 1.0))]
     yield "pillars", World((9, 6), pillars), [Person([(u(3, 7), 0.4 if i % 2 else 5.6), (u(3, 7), 5.6 if i % 2 else 0.4)],
                                                      u(.7, 1.2), "blind", begins=u(0, 5)) for i in range(5)], (1, 3), (8, 3)
+    yield from meetings(seed)
 
 
-def drive(controller, forecaster, scene, seed, limit=45.0):
+def meetings(seed):
+    """One or two people face to face with the robot in the corridor of the demo, 1.77 m wide (median of map e2_tang2)."""
+    rng = np.random.default_rng(1000 + seed)
+    u, side = lambda a, b: float(rng.uniform(a, b)), rng.choice([-1, 1])  # noqa: E731
+    hall, start, goal = World((11, 4), [(0, 0, 11, 2 - .885), (0, 2 + .885, 11, 4)]), (1, 2), (7.5, 2)
+
+    def meets(x, y, **more):
+        return Person([(x, 2 + y), (0.4, 2 + y)], u(.7, 1.1), "meets", **more)
+    yield "one_stands", hall, [Person([(4.0, 2 + u(-.15, .15))], manner="stands")], start, goal
+    yield "one_stops", hall, [meets(9, u(-.2, .2), gap=u(1.0, 2.2))], start, goal
+    yield "one_yields", hall, [meets(9, u(-.15, .15), lane=2 + side * u(.40, .55))], start, goal
+    yield "one_yields_stops", hall, [meets(9, u(-.15, .15), lane=2 + side * u(.35, .55), gap=u(1.0, 1.8))], start, goal
+    yield "two_stop", hall, [meets(9, side * u(.2, .4), gap=u(1.0, 1.8)), meets(10.3, -side * u(.2, .4), gap=u(2.6, 3.4))], start, goal
+    yield "two_stop_file", hall, [meets(9, side * u(.2, .5), gap=u(1.0, 1.8)), meets(9.9, side * u(.2, .5), gap=u(2.0, 2.6))], start, goal
+    yield "two_yield", hall, [meets(9, side * .35, lane=2 + side * u(.45, .58)), meets(9.2, -side * .3, lane=2 + side * u(.45, .58))], start, goal
+    # Shoulder to shoulder there is no way through. The robot has to stay calm until they let it pass.
+    yield "two_block", hall, [meets(9, side * u(.30, .36), gap=1.5), meets(9.05, -side * u(.30, .36), gap=1.55, opens=(u(8, 14), 2 + side * .55))], start, goal
+
+
+def drive(controller, forecaster, scene, seed, nav=NAV["robot"], limit=45.0):
     name, world, people, start, goal = scene
     controller.restart(seed)
     if forecaster:
@@ -371,6 +426,8 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
     smooth = np.zeros(3)
     marked = np.zeros(world.shape, bool)
     points, late, path, cells, origin, pending = np.zeros((0, 2)), None, None, b"", np.zeros(2), []
+    shift, gave_up = np.zeros(2), False
+    drift = np.zeros((len(people), 2))  # of the measured positions: people sway, and the camera box moves on them
     recovery, recoveries, anchor, failing, wait_plan = None, 0, (0.0, pose.copy()), 0, 0.0
     log = {k: [] for k in ("pose", "speed", "people", "action", "escape", "stuck", "ms", "gap_wall", "gap_person")}
     hits_wall = hits_person = 0
@@ -404,7 +461,16 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
             y0, x0 = max(c[1], 0), max(c[0], 0)
             y1, x1 = min(c[1] + 100, world.shape[0]), min(c[0] + 100, world.shape[1])
             window[:] = False
-            window[y0 - c[1]:y1 - c[1], x0 - c[0]:x1 - c[0]] = marked[y0:y1, x0:x1]
+            # Static and obstacle layer. AMCL corrects its pose while the robot moves.
+            if np.linalg.norm(sent[:2]) > 0.05:
+                shift += -0.05 * shift + rng.normal(0, 0.31 * DRIFT, 2)
+            saved = np.roll(world.map, np.round(shift[::-1] / RES).astype(int), (0, 1))
+            window[y0 - c[1]:y1 - c[1], x0 - c[0]:x1 - c[0]] = saved[y0:y1, x0:x1]
+            if nav["clear"]:  # traversability_layer.cpp
+                j, i = np.mgrid[0:100, 0:100]
+                inside = np.abs((np.stack([i + .5, j + .5], -1) * RES + origin - pose[:2]) @ turn) <= HALF + RES / 2
+                window[inside.all(-1)] = False
+            window[y0 - c[1]:y1 - c[1], x0 - c[0]:x1 - c[0]] |= marked[y0:y1, x0:x1]
             cost = inflated(window)
             cells = cost.tobytes()
         if k % 20 == 0 and recovery is None:  # route 1 Hz
@@ -413,10 +479,11 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
                 recovery = "next"
         if k % 2 == 0:
             measured = {}
+            drift += -0.2 * drift + rng.normal(0, 0.6 * SWAY, drift.shape)  # correlated over 0.5 s, deviation SWAY
             for i, p in enumerate(people):
                 to = (p.xy - pose[:2]) @ turn
-                if (abs(np.arctan2(to[1], to[0])) < 0.575 and to[0] > 0.6 or np.linalg.norm(p.v) > 0.3) and world.seen(pose[:2], p.xy):
-                    measured[i + 1] = p.xy + rng.normal(0, 0.03, 2)
+                if (abs(np.arctan2(to[1], to[0])) < 0.575 and to[0] > NEAR or np.linalg.norm(p.v) > 0.3) and world.seen(pose[:2], p.xy):
+                    measured[i + 1] = p.xy + drift[i] + rng.normal(0, 0.03, 2)
             if forecaster:
                 pending.append((now + 120_000_000, forecaster(now, measured, pose[:2], ways, reach)))
         grid = b""
@@ -433,7 +500,7 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
             if answer[0] == "FAIL":
                 failing += 1
                 action = "FAIL"
-                if failing * DT > 0.5:
+                if failing * DT > nav["tolerance"]:
                     recovery = "next"
             else:
                 failing = 0
@@ -446,7 +513,10 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
                 recovery = "next"
         if recovery is not None:
             if recovery == "next":
-                kind = ("backup", "clear", "wait", "spin")[recoveries % 4]
+                if recoveries >= nav["limit"]:
+                    gave_up = True
+                    break
+                kind = nav["steps"][recoveries % len(nav["steps"])]
                 recoveries += 1
                 recovery = [kind, t, pose.copy()]
             kind, begun, there = recovery
@@ -461,7 +531,7 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
                 marked[:] = False
                 done = t - begun > 0.2
             elif kind == "wait":
-                done = t - begun > 3
+                done = t - begun > nav["wait"]
             else:
                 turned = abs((pose[2] - there[2] + np.pi) % (2 * np.pi) - np.pi)
                 ahead = [pose + [0, 0, a] for a in (0.2, 0.4, 0.6)]
@@ -472,7 +542,7 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
                 path = route(inflated(world.map | marked), pose[:2], goal)
                 if path is None:
                     recovery = "next"
-        command = np.clip(command, [-0.15, -0.25, -1.45], [0.48, 0.25, 1.45])
+        command = np.clip(command, SLOWEST, FASTEST)
         smooth = smooth + np.clip(command - smooth, -DT * np.array([1.5, 1.2, 2.4]), DT * np.array([1.5, 1.2, 2.4]))
         scale, q = 1.0, pose.copy()
         for i in range(4):  # collision_monitor
@@ -511,11 +581,13 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
         while np.linalg.norm(xy[i] - xy[first]) > 0.10:
             first += 1
         longest = max(longest, i - first)
-    return {"scene": name, "seed": seed, "arrived": arrived, "limit": limit, "recoveries": recoveries, "hits_wall": hits_wall,
+    return {"scene": name, "seed": seed, "arrived": arrived, "limit": limit, "recoveries": recoveries, "gave_up": gave_up, "hits_wall": hits_wall,
             "hits_person": hits_person, "bothered_s": sum(p.bothered for p in people), "still_s": longest * DT, "log": log}
 
 
 def run(args):
+    global SWAY, NEAR
+    SWAY, NEAR = args.sway, args.near
     settings = json.loads(args.settings.read_text())
     k, n = map(int, args.shard.split("/"))
     os.environ.update(ROS_DOMAIN_ID=str(args.domain + k), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST")
@@ -525,14 +597,14 @@ def run(args):
     with tempfile.TemporaryDirectory() as folder, open(f"{args.out}-{k}.log", "wb") as log:
         for i, (label, extra) in enumerate(settings.items()):
             extra = dict(extra)
-            profile, memory_s = extra.pop("profile", "jmid"), extra.pop("memory", 0.0)
+            profile, memory_s, nav = extra.pop("profile", "jmid"), extra.pop("memory", 0.0), NAV[extra.pop("nav", "robot")]
             if profile != "none":
                 forecaster = forecasters.get(profile) or forecasters.setdefault(profile, Forecaster(args.models, profile))
                 forecaster.memory_s = memory_s
             controller = Controller(args.program, folder, i, extra, log)
             for name, seed in wanted:
                 scene = next(s for s in suite(seed) if s[0] == name)
-                rows.append({"configuration": label, **drive(controller, forecaster if profile != "none" else None, scene, seed)})
+                rows.append({"configuration": label, **drive(controller, forecaster if profile != "none" else None, scene, seed, nav)})
             controller.close()
     with open(f"{args.out}-{k}.pkl", "wb") as handle:
         pickle.dump(rows, handle)
@@ -571,6 +643,8 @@ if __name__ == "__main__":
     parser.add_argument("--only", default="")
     parser.add_argument("--shard", default="0/1")
     parser.add_argument("--domain", type=int, default=71, help="ROS domain of the first shard; runs at the same time need others")
+    parser.add_argument("--sway", type=float, default=0.0, help="deviation in m of measured positions that lasts 0.5 s, 0.04 as on the robot")
+    parser.add_argument("--near", type=float, default=0.6, help="the camera recognises nobody closer than this, m. It sees only legs there")
     parser.add_argument("--detail", action="store_true")
     args = parser.parse_args()
     if args.command == "show":

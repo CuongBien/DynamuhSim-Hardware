@@ -11,9 +11,11 @@ Mecanum chạy kiểu hỗn hợp: khi còn xa đích (> 0.8 m) `PathAngleCritic
 theo đường đi như diff-drive; trong 0.8 m cuối hoặc khi phải né vật cản, xe được đi
 ngang (`vy_max=0.18 m/s`) và lùi ngắn (`vx_min=-0.12 m/s`). Tăng `vy_std` thì xe đi
 ngang nhiều hơn, giảm thì ít hơn. Khi không tiến triển trong 8 giây, `config/navigate_with_backoff.xml`
-cho xe lùi 0.30 m ngay rồi thử lại. Nếu vẫn kẹt, các lần sau lần lượt là xóa costmap, chờ 3 giây, xoay 90°.
+cho xe lùi 0.30 m ngay rồi thử lại. Nếu vẫn kẹt, các lần sau lần lượt là xóa costmap rồi chờ 2 giây, tối đa 20 lần cho cả chuyến. Bị người chắn hết lối thì xe giữ đường cũ và chờ tới 20 giây.
 Smoother phải cho `vx` âm thì lệnh lùi mới tới motor. Kiểm tra thứ tự này, không cần robot, bằng
 `ROS_DOMAIN_ID=<miền trống> python3 tests/check_recovery_tree.py`.
+Chấm đen của bản đồ nằm dưới thân xe không còn khóa xe: `traversability_layer` coi ô dưới thân là trống
+(`clear_footprint`, cần `use_traversability_costmap:=true`, bản web bật sẵn). Kiểm tra bằng `tests/check_map_specks.py`, chạy cùng cách.
 
 Dự báo người bằng AI (`social_mode:=mppi`, V3) bật mặc định ở `navigation`, `rviz_navigation` và
 `first_navigation`. `social_weight` (mặc định 8.0) là trọng số chi phí dự báo trong MPPI.

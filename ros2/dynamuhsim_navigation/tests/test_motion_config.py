@@ -78,7 +78,12 @@ def test_hybrid_faces_the_path_then_strafes_near_the_goal_and_can_back_off(overl
     assert (controller["vy_max"] > 0.0) is allow_strafe
     tree = ET.parse(ROOT / "config/navigate_with_backoff.xml")
     actions = [node.tag for node in tree.find(".//RoundRobin")]
-    assert actions == ["BackUp", "Sequence", "Wait", "Spin"]
+    assert actions == ["BackUp", "Sequence", "Wait"]
+    # Nav2 counts recoveries over the whole drive. 6 ended drives past several people as failed.
+    assert int(tree.find(".//RecoveryNode[@name='NavigateRecovery']").get("number_of_retries")) >= 20
+    # A Wait inside the pipeline would send a zero velocity to the moving robot.
+    assert not tree.findall(".//PipelineSequence//Wait")
+    assert config["controller_server"]["ros__parameters"]["failure_tolerance"] >= 1.5
     # The smoother filters recovery commands too: a zero limit would discard BackUp.
     speed = float(tree.find(".//BackUp").get("backup_speed"))
     assert config["velocity_smoother"]["ros__parameters"]["min_velocity"][0] <= -speed
@@ -102,11 +107,33 @@ def test_file_based_profiles_keep_their_critics_and_add_the_forecast_cost():
 def test_the_joint_forecast_brings_its_own_planner_settings_and_changes_no_other_profile():
     from dynamuhsim_control.social import HORIZONS, JMID, JMID_RISK, NEAR_FAR
 
-    assert HORIZONS == {"near_far": NEAR_FAR, "jmid": JMID, "jmid_risk": JMID_RISK} and set(NEAR_FAR) == set(JMID)
+    assert HORIZONS == {"near_far": NEAR_FAR, "jmid": JMID, "jmid_risk": JMID_RISK} and set(JMID) - set(NEAR_FAR) == {"corridor_ahead"}
     profiles = [ROOT / "config/nav2_mecanum.yaml", ROOT / "config/rviz_navigation.yaml"]
     extra = social_overrides(profiles, {"FollowPath.vy_max": 0.0, "FollowPath.motion_model": "DiffDrive"}, 8, "predictive", horizons=JMID)
     critic = {k.rsplit(".", 1)[1]: v for k, v in extra.items() if "SocialGridCritic." in k}
     assert critic["accept_probability"] < critic["enter_probability"] <= critic["far_enter"] < 1 and critic["proximity_weight"] == 12.0
+
+
+def test_both_joint_forecasts_pass_people_in_a_corridor_and_no_other_profile_does():
+    from dynamuhsim_control.social import HORIZONS
+
+    profiles = [ROOT / "config/nav2_mecanum.yaml"]
+    for name, horizons in {**HORIZONS, "dual": None}.items():
+        extra = social_overrides(profiles, {}, 8, "predictive", horizons=horizons)
+        ahead = extra.get("FollowPath.SocialGridCritic.corridor_ahead")
+        assert (isinstance(ahead, float) and 4 <= ahead <= 8) if name.startswith("jmid") else ahead is None
+
+
+def test_a_late_answer_of_a_busy_computer_does_not_end_a_drive():
+    import xml.etree.ElementTree as ElementTree
+
+    navigator = yaml.safe_load((ROOT / "config/nav2_mecanum.yaml").read_text())["bt_navigator"]["ros__parameters"]
+    assert navigator["default_server_timeout"] >= 1000
+    tree = ElementTree.parse(ROOT / "config/navigate_with_backoff.xml").getroot()
+    # Nav2's own conditions give up after a short gap in the localisation, or when somebody stands on the goal
+    assert not [e.tag for e in tree.iter() if e.tag.startswith("WouldA")]
+    checks = [e.get("error_codes_to_check").split(";") for e in tree.iter("AreErrorCodesPresent")]
+    assert checks and not {"0", "102", "202", "205", "206", "208"} & {code for codes in checks for code in codes}
 
 
 def test_only_jmid_risk_weighs_the_severity_and_looks_for_a_way_out():

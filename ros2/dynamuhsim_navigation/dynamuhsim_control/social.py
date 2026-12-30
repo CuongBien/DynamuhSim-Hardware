@@ -14,10 +14,14 @@ DEFAULT_WEIGHT = 8.0
 NEAR_FAR = {"near_horizon": 1.5, "enter_probability": 0.4, "far_enter": 0.4, "far_confirm": 0.3, "far_speed": 0.5,
             "accept_probability": 0.25, "proximity_weight": 12.0}
 
+# jmid and jmid_risk, face to face with one to three people in a corridor: choose the side with more room when they are this
+# far away, m, and be there before they come. 0 switches it off, see mecanum_social_grid/src/lane.hpp.
+CORRIDOR = {"corridor_ahead": 6.0}
+
 # social_profile:=jmid. Its chance of a conflict counts whole futures of everybody at once, so it is higher than the
 # one of a single moment and person and needs a higher threshold. A manoeuvre is good enough below accept_probability.
 # proximity_weight: cost of being close to people, 2 in the other profiles. Chosen on the train days, see docs/JMID.md.
-JMID = {**NEAR_FAR, "enter_probability": 0.5, "far_enter": 0.5, "accept_probability": 0.3, "proximity_weight": 12.0}
+JMID = {**NEAR_FAR, "enter_probability": 0.5, "far_enter": 0.5, "accept_probability": 0.3, "proximity_weight": 12.0, **CORRIDOR}
 
 # social_profile:=jmid_risk, same network. risk_aware judges how bad each of the 20 scenarios is, not only how many meet
 # the robot, and whether waiting for a better look still leaves a way out. scenario_error is the measured error of the
@@ -25,7 +29,8 @@ JMID = {**NEAR_FAR, "enter_probability": 0.5, "far_enter": 0.5, "accept_probabil
 # looks for a free way out, before Nav2's own recovery at 8 s. crowd: from so many people met on average on, the robot
 # stands out of their way until they are through. Chosen on the train days, see docs/JMID_RISK.md.
 JMID_RISK = {"risk_aware": True, "near_horizon": 1.5, "far_confirm": 0.6, "far_speed": 0.5, "proximity_weight": 12.0,
-             "comfort_harm": 0.1, "slow_cost": 1.0, "scenario_error": 0.066, "scenario_error_growth": 0.143, "stuck_after": 6.0, "crowd": 2.0}
+             "comfort_harm": 0.1, "slow_cost": 1.0, "scenario_error": 0.066, "scenario_error_growth": 0.143, "stuck_after": 6.0, "crowd": 2.0,
+             **CORRIDOR}
 HORIZONS = {"near_far": NEAR_FAR, "jmid": JMID, "jmid_risk": JMID_RISK}
 
 

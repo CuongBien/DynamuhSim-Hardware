@@ -61,6 +61,26 @@ Trên laptop, mở http://localhost:8080 và đăng nhập:
 
 Thử lần đầu: đường trống, sau đó hộp cao khoảng 10 cm cách robot ít nhất 1 m, cuối cùng mới cho người đi ngang.
 
+#### Thử thẳng trên Jetson trước khi qua web
+
+`nav` dùng cùng cấu hình Nav2 và AI như `web`, chỉ khác là đặt đích trong RViz. Cần màn hình Jetson hoặc RustDesk. Ví dụ với `e2_tang2`:
+
+```bash
+cd ~/DynamuhSim-Hardware-demo-jmid
+bash v4.sh stop                # dừng mọi phiên robot và bridge cũ
+bash v4.sh check               # phải thấy /dev/dynamuhsim_base, /dev/rplidar và RealSense
+bash v4.sh demo e2_tang2       # motor TẮT: đứng trước camera, xem RViz có thấy người không. Xong Ctrl+C
+bash v4.sh nav e2_tang2        # T1: BẬT MOTOR
+bash v4.sh ai                  # T2, tùy chọn: xem robot đang chọn LEFT, RIGHT, KEEP hay STOP
+```
+
+1. Trong RViz bấm **2D Pose Estimate**, bấm vào chỗ robot đứng và kéo theo hướng đầu robot. Tia LiDAR phải khớp tường.
+2. Bấm **Nav2 Goal**, chọn điểm trống. Robot chạy ngay.
+3. Dừng: nút dừng khẩn cấp, hoặc Ctrl+C ở T1.
+
+Thử `jmid_risk`: thêm vào cuối, `bash v4.sh nav e2_tang2 social_profile:=jmid_risk`. Thử theo thứ tự: đường trống, một người đứng yên, một người đi tới rồi
+dừng, hai người. Log: `~/.local/state/dynamuhsim/logs/demo-*.log`. Tắt bằng Ctrl+C rồi mới chạy `web`.
+
 ### 3. Laptop
 
 Dùng nhánh web cùng tên với nhánh robot. Làm một lần:
@@ -129,6 +149,13 @@ Camera thấy sàn từ 0,42 m phía trước, chỉ ở phía trước. Vật t
 - **Mất cảm biến thì robot chạy tiếp gần 1 s.** Giới hạn giờ là 0,5 s thay cho 1,0 s.
 - **Camera, LiDAR hoặc YOLO chết thì không tự bật lại.** Giờ tự bật sau 2 s, robot dừng trong lúc đó.
 - **`jmid` không tự bật người do LiDAR thấy.**
+
+## Lỗi đã sửa (31/12/2026)
+
+- **Báo "không tới được mục tiêu" khi robot vẫn đang đi tốt.** `bt_navigator` chỉ chờ planner nhận lệnh trong 200 ms
+  (`default_server_timeout`). Jetson bận trả lời trễ một lần là cả chuyến bị hủy. Nay là 2000 ms. Mất tọa độ một nhịp, có người
+  đứng ở đích hoặc sát robot cũng không còn làm hỏng chuyến. Kiểm tra: `tests/check_recovery_tree.py`.
+- **Đứng khựng trước mặt người, né muộn (`jmid`, `jmid_risk`).** Xem [Gặp người trong hành lang](JMID.md#gặp-người-trong-hành-lang).
 
 ## Đã đo
 

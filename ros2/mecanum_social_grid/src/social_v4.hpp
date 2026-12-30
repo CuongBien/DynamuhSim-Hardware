@@ -486,7 +486,7 @@ double penalty(
       error = sample(i*dt) - ref.xy[i];
       const double ahead = error.dot(ref.direction[i]);
       excess += ref.passing ? std::abs(ahead) : std::max(0., ahead);
-      if (ref.offset != 0.) {lateral += std::abs(error.dot(ref.direction[i].left()));}
+      if (ref.offset != 0. || ref.escape) {lateral += std::abs(error.dot(ref.direction[i].left()));}
       ++count;
     }
     if (i % 2) {continue;}

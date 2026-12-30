@@ -34,6 +34,8 @@ Sơ đồ, công thức và trọng số: [SO_DO_JMID.md](SO_DO_JMID.md).
 Mã viết riêng cho robot này: [risk.hpp](../ros2/mecanum_social_grid/src/risk.hpp),
 [escape.hpp](../ros2/mecanum_social_grid/src/escape.hpp), [courtesy.hpp](../ros2/mecanum_social_grid/src/courtesy.hpp).
 
+Gặp người trong hành lang thì cả hai bản dùng chung một cách né, xem [JMID.md](JMID.md#gặp-người-trong-hành-lang).
+
 ## Thoát mắc kẹt mà không lao vào vật cản
 
 Sau 6 s không tiến được 10 cm, robot so các lối: đi tiếp vòng trái hoặc phải, dạt ngang, lùi. Quy tắc:

@@ -151,11 +151,13 @@ File: `include/microros/config.h`, `include/config/settings.h`, `include/config/
 |---|---|
 | Truyền động | `drive_mode:=mecanum`. Chạy đầu hướng theo đường, chỉ đi ngang hoặc lùi khi cần. `diff_drive` chỉ dùng khi truyền `drive_mode:=diff_drive` |
 | AI tránh người | Bật ở `navigation`, `rviz_navigation`, `first_navigation`: `social_mode:=mppi`, `social_profile:=dual`, `social_planning:=predictive`, `social_source:=fused` (riêng `start_social_demo.sh` dùng `yolo_rgbd`), `social_weight:=8.0` |
-| Thoát kẹt | `config/navigate_with_backoff.xml`: sau 8 giây không tiến triển thì lùi 0,30 m, rồi xóa costmap, chờ 3 giây, xoay 90° |
+| Thoát kẹt | `config/navigate_with_backoff.xml`: sau 8 giây không tiến triển thì lùi 0,30 m, rồi xóa costmap, chờ 2 giây. Không xoay. Tối đa 20 lần cho cả chuyến. Đích không có đường tới thì báo hỏng sau khoảng 10 giây. Lỗi tạm thời (mất tọa độ một nhịp, máy trả lời chậm, có người đứng ở đích) thì thử lại, không báo hỏng |
 
 - Launch lái robot mới, kể cả launch thử nghiệm, phải có đủ thoát kẹt và AI tránh người. Dùng lại `dynamuhsim_control/social_launch.py` và `motion_config.py`.
 - Giới hạn lùi `min_velocity[0]` của `velocity_smoother` phải âm. Đặt bằng 0 thì bước lùi thoát kẹt bị chặn.
 - Giới hạn ngang phải khớp giữa MPPI `vy_max` và `velocity_smoother`. Smoother bằng 0 thì robot không bao giờ đi ngang.
+- `default_server_timeout` của `bt_navigator` là 2000 ms. Để 200 ms thì Jetson bận trả lời trễ một lần là cả chuyến bị báo "không tới được mục tiêu".
+- `corridor_ahead` (6,0 m, chỉ `jmid` và `jmid_risk`) bật phần né người trong hành lang, xem [JMID](docs/JMID.md#gặp-người-trong-hành-lang). Đặt 0 để tắt.
 - `predictive` chỉ chạy với `mppi`. `dual` là V4 (hai checkpoint, dùng độ bất định), `full52` là V3 để đối chứng. `cv8`, `tutr`, `imm` cũng dùng bộ né V3. `eth` phải dùng `social_planning:=grid`. Xem [SOCIAL_V4](docs/SOCIAL_V4.md).
 - `social_memory` (2,5 s, bật sẵn với `near_far`, `jmid`, `jmid_risk`) giữ người đang đi mà bị khuất trong dự báo. Không nâng `MAX_GAP_NS` thay cho nó, xem [BAO_CAO_MAT_DAU](docs/BAO_CAO_MAT_DAU.md).
 

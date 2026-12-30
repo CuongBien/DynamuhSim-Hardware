@@ -1,0 +1,544 @@
+diff --git a/config.md b/config.md
+index 6500eee..89fc92f 100644
+--- a/config.md
++++ b/config.md
+@@ -151,7 +151,7 @@ File: `include/microros/config.h`, `include/config/settings.h`, `include/config/
+ |---|---|
+ | Truyền động | `drive_mode:=mecanum`. Chạy đầu hướng theo đường, chỉ đi ngang hoặc lùi khi cần. `diff_drive` chỉ dùng khi truyền `drive_mode:=diff_drive` |
+ | AI tránh người | Bật ở `navigation`, `rviz_navigation`, `first_navigation`: `social_mode:=mppi`, `social_profile:=dual`, `social_planning:=predictive`, `social_source:=fused` (riêng `start_social_demo.sh` dùng `yolo_rgbd`), `social_weight:=8.0` |
+-| Thoát kẹt | `config/navigate_with_backoff.xml`: sau 8 giây không tiến triển thì lùi 0,30 m, rồi xóa costmap, chờ 3 giây, xoay 90° |
++| Thoát kẹt | `config/navigate_with_backoff.xml`: sau 8 giây không tiến triển thì lùi 0,30 m, rồi xóa costmap, chờ 2 giây. Không xoay. Tối đa 20 lần cho cả chuyến. Đích không có đường tới thì báo hỏng sau khoảng 10 giây |
+ 
+ - Launch lái robot mới, kể cả launch thử nghiệm, phải có đủ thoát kẹt và AI tránh người. Dùng lại `dynamuhsim_control/social_launch.py` và `motion_config.py`.
+ - Giới hạn lùi `min_velocity[0]` của `velocity_smoother` phải âm. Đặt bằng 0 thì bước lùi thoát kẹt bị chặn.
+diff --git a/ros2/dynamuhsim_navigation/README.md b/ros2/dynamuhsim_navigation/README.md
+index 665e10e..3f22ff7 100644
+--- a/ros2/dynamuhsim_navigation/README.md
++++ b/ros2/dynamuhsim_navigation/README.md
+@@ -11,9 +11,11 @@ Mecanum chạy kiểu hỗn hợp: khi còn xa đích (> 0.8 m) `PathAngleCritic
+ theo đường đi như diff-drive; trong 0.8 m cuối hoặc khi phải né vật cản, xe được đi
+ ngang (`vy_max=0.18 m/s`) và lùi ngắn (`vx_min=-0.12 m/s`). Tăng `vy_std` thì xe đi
+ ngang nhiều hơn, giảm thì ít hơn. Khi không tiến triển trong 8 giây, `config/navigate_with_backoff.xml`
+-cho xe lùi 0.30 m ngay rồi thử lại. Nếu vẫn kẹt, các lần sau lần lượt là xóa costmap, chờ 3 giây, xoay 90°.
++cho xe lùi 0.30 m ngay rồi thử lại. Nếu vẫn kẹt, các lần sau lần lượt là xóa costmap rồi chờ 2 giây, tối đa 20 lần cho cả chuyến. Bị người chắn hết lối thì xe giữ đường cũ và chờ tới 20 giây.
+ Smoother phải cho `vx` âm thì lệnh lùi mới tới motor. Kiểm tra thứ tự này, không cần robot, bằng
+ `ROS_DOMAIN_ID=<miền trống> python3 tests/check_recovery_tree.py`.
++Chấm đen của bản đồ nằm dưới thân xe không còn khóa xe: `traversability_layer` coi ô dưới thân là trống
++(`clear_footprint`, cần `use_traversability_costmap:=true`, bản web bật sẵn). Kiểm tra bằng `tests/check_map_specks.py`, chạy cùng cách.
+ 
+ Dự báo người bằng AI (`social_mode:=mppi`, V3) bật mặc định ở `navigation`, `rviz_navigation` và
+ `first_navigation`. `social_weight` (mặc định 8.0) là trọng số chi phí dự báo trong MPPI.
+diff --git a/ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml b/ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml
+index f31cf69..94fc718 100644
+--- a/ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml
++++ b/ros2/dynamuhsim_navigation/config/nav2_mecanum.yaml
+@@ -73,7 +73,7 @@ controller_server:
+     min_x_velocity_threshold: 0.001
+     min_y_velocity_threshold: 0.001
+     min_theta_velocity_threshold: 0.001
+-    failure_tolerance: 0.5
++    failure_tolerance: 2.0  # stand still this long while somebody is right at the robot, before giving up the path
+     progress_checker_plugins: ["progress_checker"]
+     goal_checker_plugins: ["general_goal_checker"]
+     controller_plugins: ["FollowPath"]
+diff --git a/ros2/dynamuhsim_navigation/config/navigate_with_backoff.xml b/ros2/dynamuhsim_navigation/config/navigate_with_backoff.xml
+index f401fe7..ac8e6c9 100644
+--- a/ros2/dynamuhsim_navigation/config/navigate_with_backoff.xml
++++ b/ros2/dynamuhsim_navigation/config/navigate_with_backoff.xml
+@@ -1,54 +1,71 @@
+ <!--
+-  Nav2's replanning + recovery tree with a stuck robot backing off first. Backing off works in a
+-  corridor or facing a person, where a 90 deg spin does not fit. Each later attempt escalates:
+-  clear the costmaps, wait, then spin. FAILED_TO_MAKE_PROGRESS (105) goes straight to recovery, since
+-  retrying the same path only doubles the time spent stuck. Other controller errors retry once.
++  Nav2's replanning + recovery tree for a robot that meets people.
++
++  1. FirstPath: a goal without any way to it fails after about 10 s.
++  2. Once under way, somebody in the way is no reason to give up. While no new path exists the robot keeps following the
++     last one for up to 20 s: MPPI, the social critic and collision_monitor still stop it in front of people.
++     The delays are timers of the tree, because the Wait behavior would send a zero velocity to the moving robot.
++  3. A stuck robot backs off, then clears the costmaps, then waits. It does not spin: it is omnidirectional, and turning
++     points the camera away from the people. FAILED_TO_MAKE_PROGRESS (105) goes straight to recovery, since retrying the same
++     path only doubles the time spent stuck. Other controller errors retry once.
++  The count of 20 recoveries is for the whole drive, Nav2 never resets it on progress. With 6, a drive past several people
++  ended as failed.
+   BackUp checks the local costmap, and collision_monitor still filters the command.
+ -->
+ <root BTCPP_format="4" main_tree_to_execute="MainTree">
+   <BehaviorTree ID="MainTree">
+-    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+-      <PipelineSequence name="NavigateWithReplanning">
+-        <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+-        <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+-        <RateController hz="1.0">
+-          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
++    <Sequence name="PlanThenDrive">
++      <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
++      <RecoveryNode number_of_retries="5" name="FirstPath">
++        <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
++        <Sequence>
++          <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
++          <ClearEntireCostmap name="ClearGlobalCostmap-First" service_name="global_costmap/clear_entirely_global_costmap"/>
++          <Delay delay_msec="1000"><AlwaysSuccess/></Delay>
++        </Sequence>
++      </RecoveryNode>
++      <RecoveryNode number_of_retries="20" name="NavigateRecovery">
++        <PipelineSequence name="NavigateWithReplanning">
++          <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
++          <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
++          <RateController hz="1.0">
++            <RecoveryNode number_of_retries="10" name="ComputePathToPose">
++              <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
++              <Sequence>
++                <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
++                <Delay delay_msec="2000"><AlwaysSuccess/></Delay>
++              </Sequence>
++            </RecoveryNode>
++          </RateController>
++          <RecoveryNode number_of_retries="1" name="FollowPath">
++            <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
+             <Sequence>
+-              <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+-              <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
++              <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
++              <Inverter>
++                <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="105"/>
++              </Inverter>
++              <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+             </Sequence>
+           </RecoveryNode>
+-        </RateController>
+-        <RecoveryNode number_of_retries="1" name="FollowPath">
+-          <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
+-          <Sequence>
++        </PipelineSequence>
++        <Sequence>
++          <Fallback>
+             <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+-            <Inverter>
+-              <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="105"/>
+-            </Inverter>
+-            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+-          </Sequence>
+-        </RecoveryNode>
+-      </PipelineSequence>
+-      <Sequence>
+-        <Fallback>
+-          <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+-          <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+-        </Fallback>
+-        <ReactiveFallback name="RecoveryFallback">
+-          <GoalUpdated/>
+-          <RoundRobin name="RecoveryActions">
+-            <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_code_id}"/>
+-            <Sequence name="ClearingActions">
+-              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+-              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+-            </Sequence>
+-            <Wait wait_duration="3.0"/>
+-            <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
+-          </RoundRobin>
+-        </ReactiveFallback>
+-      </Sequence>
+-    </RecoveryNode>
++            <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
++          </Fallback>
++          <ReactiveFallback name="RecoveryFallback">
++            <GoalUpdated/>
++            <RoundRobin name="RecoveryActions">
++              <BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup_code_id}"/>
++              <Sequence name="ClearingActions">
++                <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
++                <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
++              </Sequence>
++              <Wait wait_duration="2.0"/>
++            </RoundRobin>
++          </ReactiveFallback>
++        </Sequence>
++      </RecoveryNode>
++    </Sequence>
+   </BehaviorTree>
+ </root>
+diff --git a/ros2/dynamuhsim_navigation/config/traversability_costmap.yaml b/ros2/dynamuhsim_navigation/config/traversability_costmap.yaml
+index 268fcb6..f354cf1 100644
+--- a/ros2/dynamuhsim_navigation/config/traversability_costmap.yaml
++++ b/ros2/dynamuhsim_navigation/config/traversability_costmap.yaml
+@@ -15,5 +15,7 @@ local_costmap:
+         grid_topic: /traversability/local_grid
+         edge_topic: /traversability/edge_evidence
+         max_age: 0.6
++        # The robot stands there, so cells of the saved map under it are free. Without this one stray cell stops it for good.
++        clear_footprint: true
+         # Cost 1–252 for a soft penalty, or 254 for a lethal mark.
+         suspected_edge_cost: 220
+diff --git a/ros2/dynamuhsim_navigation/src/traversability_layer.cpp b/ros2/dynamuhsim_navigation/src/traversability_layer.cpp
+index 7b683cf..f3b068c 100644
+--- a/ros2/dynamuhsim_navigation/src/traversability_layer.cpp
++++ b/ros2/dynamuhsim_navigation/src/traversability_layer.cpp
+@@ -9,7 +9,9 @@
+ #include <string>
+ #include <vector>
+ 
++#include "geometry_msgs/msg/point.hpp"
+ #include "nav2_costmap_2d/cost_values.hpp"
++#include "nav2_costmap_2d/footprint.hpp"
+ #include "nav2_costmap_2d/layer.hpp"
+ #include "nav_msgs/msg/occupancy_grid.hpp"
+ #include "pluginlib/class_list_macros.hpp"
+@@ -24,7 +26,7 @@ public:
+   void reset() override {current_ = true;}
+ 
+   void updateBounds(
+-    double, double, double, double * min_x, double * min_y,
++    double robot_x, double robot_y, double robot_yaw, double * min_x, double * min_y,
+     double * max_x, double * max_y) override
+   {
+     // Nav2 recomposes this area from the other layers, including when our
+@@ -32,9 +34,17 @@ public:
+     previous_bounds_.includeIn(min_x, min_y, max_x, max_y);
+     previous_bounds_ = {};
+     projected_.clear();
++    footprint_.clear();
+     if (!enabled_) {
+       return;
+     }
++    if (clear_footprint_) {
++      nav2_costmap_2d::transformFootprint(robot_x, robot_y, robot_yaw, getFootprint(), footprint_);
++      for (const auto & corner : footprint_) {
++        previous_bounds_.add(corner.x, corner.y, layered_costmap_->getCostmap()->getResolution());
++      }
++      previous_bounds_.includeIn(min_x, min_y, max_x, max_y);
++    }
+ 
+     std::shared_ptr<const Sample> sample;
+     {
+@@ -89,6 +99,13 @@ public:
+   void updateCosts(
+     nav2_costmap_2d::Costmap2D & master, int min_i, int min_j, int max_i, int max_j) override
+   {
++    // The floor under the robot is free, whatever the saved map says. The obstacle and voxel layers already
++    // clear their own cells there, but the static layer cannot: one speck left by mapping, or a wall shifted
++    // by a few centimetres of localisation error, made every trajectory and every recovery a collision.
++    // Keepout zones are drawn after this layer and stay.
++    if (footprint_.size() >= 3) {
++      master.setConvexPolygonCost(footprint_, nav2_costmap_2d::FREE_SPACE);
++    }
+     const double half_master = 0.5 * master.getResolution();
+     const double projected_master = half_master * (std::abs(cos_yaw_) + std::abs(sin_yaw_));
+     // Ignore contacts with zero overlap area, including rounding at shared edges.
+@@ -132,6 +149,7 @@ protected:
+     declareParameter("edge_topic", rclcpp::ParameterValue("/traversability/edge_evidence"));
+     declareParameter("max_age", rclcpp::ParameterValue(0.6));
+     declareParameter("suspected_edge_cost", rclcpp::ParameterValue(220));
++    declareParameter("clear_footprint", rclcpp::ParameterValue(true));
+     std::string grid_topic, edge_topic;
+     int edge_cost;
+     node->get_parameter(getFullName("enabled"), enabled_);
+@@ -139,6 +157,7 @@ protected:
+     node->get_parameter(getFullName("edge_topic"), edge_topic);
+     node->get_parameter(getFullName("max_age"), max_age_);
+     node->get_parameter(getFullName("suspected_edge_cost"), edge_cost);
++    node->get_parameter(getFullName("clear_footprint"), clear_footprint_);
+     if (!std::isfinite(max_age_) || max_age_ <= 0.0 || edge_cost < 1 ||
+       edge_cost > nav2_costmap_2d::LETHAL_OBSTACLE ||
+       edge_cost == nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE || grid_topic == edge_topic)
+@@ -292,6 +311,8 @@ private:
+   std::deque<Grid::ConstSharedPtr> pending_grids_, pending_edges_;
+   rclcpp::Subscription<Grid>::SharedPtr grid_sub_, edge_sub_;
+ 
++  bool clear_footprint_ = true;
++  std::vector<geometry_msgs::msg::Point> footprint_;
+   Bounds previous_bounds_;
+   std::vector<Hazard> projected_;
+   double cos_yaw_ = 1.0, sin_yaw_ = 0.0, half_cell_ = 0.0, extent_ = 0.0;
+diff --git a/ros2/dynamuhsim_navigation/tests/check_recovery_tree.py b/ros2/dynamuhsim_navigation/tests/check_recovery_tree.py
+index 67b8671..b1d94cd 100644
+--- a/ros2/dynamuhsim_navigation/tests/check_recovery_tree.py
++++ b/ros2/dynamuhsim_navigation/tests/check_recovery_tree.py
+@@ -26,16 +26,18 @@ ROOT = Path(__file__).resolve().parents[1]
+ STUCK_S = 0.5  # stands in for movement_time_allowance
+ 
+ 
+-def scenario(code, failures):
+-    """Return actions requested after the controller fails `failures` times with `code`."""
+-    node, events = rclpy.create_node("recovery_check"), []
++def scenario(code, failures, blocked=(), succeeds=True, drive_s=STUCK_S):
++    """Return actions requested after the controller fails `failures` times with `code`.
++
++    blocked: numbers of the planner requests without a path. drive_s: how long the controller drives."""
++    node, events, plans = rclpy.create_node("recovery_check"), [], []
+     group = ReentrantCallbackGroup()
+ 
+     def follow(handle):
+         count = sum(name == "follow" for name, _ in events)
+         events.append(("follow", time.monotonic()))
+         result = FollowPath.Result()
+-        time.sleep(STUCK_S)
++        time.sleep(drive_s)
+         if count < failures:
+             result.error_code = code
+             handle.abort()
+@@ -45,6 +47,11 @@ def scenario(code, failures):
+ 
+     def path(handle):
+         result = ComputePathToPose.Result()
++        plans.append(time.monotonic())
++        if len(plans) in blocked:
++            result.error_code = ComputePathToPose.Result.NO_VALID_PATH
++            handle.abort()
++            return result
+         result.path.header.frame_id = "map"
+         result.path.poses = [PoseStamped(), handle.request.goal]
+         handle.succeed()
+@@ -117,7 +124,7 @@ def scenario(code, failures):
+     executor.shutdown()
+     node.destroy_node()
+     del keep
+-    assert outcome.status == GoalStatus.STATUS_SUCCEEDED, outcome
++    assert (outcome.status == GoalStatus.STATUS_SUCCEEDED) is succeeds, outcome
+     start = events[0][1]
+     print(code, [(name, round(at - start, 1)) for name, at in events], flush=True)
+     return [name for name, _ in events]
+@@ -130,9 +137,17 @@ if __name__ == "__main__":
+     rclpy.init()
+     stuck = scenario(FollowPath.Result.FAILED_TO_MAKE_PROGRESS, 4)
+     assert stuck == ["follow", "backup", "follow", "clear_local", "clear_global", "follow", "wait",
+-                     "follow", "spin", "follow"], stuck
++                     "follow", "backup", "follow"], stuck
+     blocked = scenario(FollowPath.Result.NO_VALID_CONTROL, 2)
+     assert blocked == ["follow", "clear_local", "follow", "backup", "follow"], blocked
++    many = scenario(FollowPath.Result.FAILED_TO_MAKE_PROGRESS, 9)  # 6 used to end the drive as failed
++    assert many.count("follow") == 10, many
++    # Somebody closes the way while the robot drives: it goes on along the last path and nothing interrupts it.
++    closed = scenario(0, 0, blocked=(4, 5), drive_s=9.0)
++    assert closed == ["follow"], closed
++    # No way from the start: say so soon.
++    nowhere = scenario(0, 0, blocked=range(1, 99), succeeds=False)
++    assert "follow" not in nowhere and nowhere.count("clear_global") == 5, nowhere
+     rclpy.shutdown()
+     print("Recovery order OK")
+     sys.exit(0)
+diff --git a/ros2/dynamuhsim_navigation/tests/test_motion_config.py b/ros2/dynamuhsim_navigation/tests/test_motion_config.py
+index 965f86d..b2cd1f1 100644
+--- a/ros2/dynamuhsim_navigation/tests/test_motion_config.py
++++ b/ros2/dynamuhsim_navigation/tests/test_motion_config.py
+@@ -78,7 +78,12 @@ def test_hybrid_faces_the_path_then_strafes_near_the_goal_and_can_back_off(overl
+     assert (controller["vy_max"] > 0.0) is allow_strafe
+     tree = ET.parse(ROOT / "config/navigate_with_backoff.xml")
+     actions = [node.tag for node in tree.find(".//RoundRobin")]
+-    assert actions == ["BackUp", "Sequence", "Wait", "Spin"]
++    assert actions == ["BackUp", "Sequence", "Wait"]
++    # Nav2 counts recoveries over the whole drive. 6 ended drives past several people as failed.
++    assert int(tree.find(".//RecoveryNode[@name='NavigateRecovery']").get("number_of_retries")) >= 20
++    # A Wait inside the pipeline would send a zero velocity to the moving robot.
++    assert not tree.findall(".//PipelineSequence//Wait")
++    assert config["controller_server"]["ros__parameters"]["failure_tolerance"] >= 1.5
+     # The smoother filters recovery commands too: a zero limit would discard BackUp.
+     speed = float(tree.find(".//BackUp").get("backup_speed"))
+     assert config["velocity_smoother"]["ros__parameters"]["min_velocity"][0] <= -speed
+diff --git a/ros2/mecanum_social_grid/tools/ablation/world.py b/ros2/mecanum_social_grid/tools/ablation/world.py
+index a4d270a..60dd13e 100644
+--- a/ros2/mecanum_social_grid/tools/ablation/world.py
++++ b/ros2/mecanum_social_grid/tools/ablation/world.py
+@@ -10,7 +10,7 @@ boxes, and people stop in front of it, wait for it, or stand in a doorway. Simul
+     people known when the LiDAR has a line of sight and the camera sees them (1.15 rad) or they walk, 0.12 s late, 3 cm noise.
+ Not simulated: wheel slip, wrong detections, localisation errors. A result here is not a result of the real robot.
+ SETTINGS.json as for explore.py: {"name": {"profile": "jmid", "near_far", "dual" or "none"
+-(no AI: only LiDAR, costmaps, collision_monitor and recovery), "memory": seconds, ...parameters of SocialGridCritic}}.
++(no AI: only LiDAR, costmaps, collision_monitor and recovery), "memory": seconds, "nav": one of NAV, ...parameters of SocialGridCritic}}.
+ """
+ 
+ import argparse
+@@ -26,6 +26,7 @@ import tempfile
+ import time
+ 
+ import numpy as np
++import yaml
+ from scipy.ndimage import distance_transform_edt
+ from scipy.sparse import coo_matrix
+ from scipy.sparse.csgraph import dijkstra
+@@ -37,8 +38,16 @@ RES, DT, NS = 0.03, 0.05, 10**9
+ HALF = np.array([0.1475, 0.13])  # footprint with its padding
+ BODY = np.array([0.1275, 0.110])
+ LEGS, PERSON = 0.18, 0.25  # what the LiDAR sees of a person, and their body, radius in metres
+-CRUISE = 0.48
++# Speed limits of the robot, forward, sideways and turning: the velocity smoother of nav2_mecanum.yaml.
++_SMOOTHER = yaml.safe_load((PKG.parent / "dynamuhsim_navigation/config/nav2_mecanum.yaml").read_text())["velocity_smoother"]["ros__parameters"]
++FASTEST, SLOWEST = np.array(_SMOOTHER["max_velocity"]), np.array(_SMOOTHER["min_velocity"])
+ T0 = 1_800_000_000 * NS
++# What Nav2 does around MPPI. december is the state of 30 December 2026: cells of the saved map under the robot stay lethal, the
++# controller gives up after 0.5 s without a free trajectory, and the drive ends as failed after 6 recoveries.
++NAV = {"robot": {"clear": True, "tolerance": 2.0, "limit": 20, "steps": ("backup", "clear", "wait"), "wait": 2.0},
++       "december": {"clear": False, "tolerance": 0.5, "limit": 6, "steps": ("backup", "clear", "wait", "spin"), "wait": 3.0}}
++DRIFT = 0.05  # metres, deviation of the localisation. Cells of the saved map move in the local costmap by it
++SWAY = 0.0  # metres, see --sway
+ 
+ 
+ def rotation(yaw):
+@@ -103,9 +112,11 @@ class Person:
+ 
+ 
+ class World:
+-    """Static map of size (x, y) metres from (0, 0). walls are in the map, boxes only the LiDAR sees. Both: x0, y0, x1, y1."""
++    """Static map of size (x, y) metres from (0, 0). walls are in the map, boxes only the LiDAR sees. Both: x0, y0, x1, y1.
+ 
+-    def __init__(self, size, walls=(), boxes=()):
++    ghosts: single cells (x, y) that mapping left in the map where nothing stands, such as the legs of a passer-by."""
++
++    def __init__(self, size, walls=(), boxes=(), ghosts=()):
+         self.shape = np.round(np.array(size)[::-1] / RES).astype(int)
+         self.map, self.real = np.zeros(self.shape, bool), np.zeros(self.shape, bool)
+         for grid, items in ((self.map, walls), (self.real, [*walls, *boxes])):
+@@ -113,6 +124,8 @@ class World:
+                 a = np.round(np.array([y0, x0, y1, x1]) / RES).astype(int)
+                 grid[max(a[0], 0):max(a[2], a[0] + 1), max(a[1], 0):max(a[3], a[1] + 1)] = True
+             grid[[0, -1]] = grid[:, [0, -1]] = True
++        for x, y in ghosts:
++            self.map[int(y / RES), int(x / RES)] = True
+         self.away = distance_transform_edt(~self.real) * RES
+ 
+     def cell(self, xy):
+@@ -355,12 +368,22 @@ def suite(seed):
+                "hidden_turn": [at(0), at((begin + end) / 2), at(0)]}[name]
+         yield name, World((11, 16), [tuple(v + 5 * (i % 2) for i, v in enumerate(p)) for p in panel]), [
+             Person([q + [0, 5] for q in way], speed, "blind")], (1, 8), (9, 8)
++    # Two people in the corridor of the demo, 2.3 m wide.
++    hall, a, b = corridor(2.3), u(.30, .50), u(.30, .50)
++    yield "two_stagger", World((9, 4), hall), [Person([(3.8, 2 + side * a)], manner="stands"), Person([(5.0, 2 - side * b)], manner="stands")], (1, 2), (8, 2)
++    yield "two_beside", World((9, 4), hall), [Person([(4.2, 2 + side * u(-.05, .15))], manner="stands"), Person([(4.2, 2 + side * u(.55, .75))], manner="stands")], (1, 2), (8, 2)
++    yield "stand_walk", World((9, 4), hall), [Person([(4.0, 2 + side * u(.0, .2))], manner="stands"),
++                                              Person([(8.0, 2 - side * u(.3, .6)), (0.4, 2 - side * u(.3, .6))], u(.8, 1.1))], (1, 2), (8, 2)
++    yield "two_walk", World((9, 4), hall), [Person([(7.5 + d, 2 + s * u(.25, .45)), (0.4, 2 + s * u(.25, .45))], u(.8, 1.0)) for s, d in ((1, 0), (-1, .4))], (1, 2), (8, 2)
++    # Specks of the saved map around somebody who stands there, as on 30 December: the robot goes round them and meets a speck.
++    specks = [(u(2.5, 6.5), u(1.0, 3.0)) for _ in range(14)]
++    yield "ghosts", World((9, 4), hall, ghosts=specks), [Person([(4.0, 2 + side * u(.0, .2))], manner="stands")], (1, 2), (8, 2)
+     pillars = [(x - .2, y - .2, x + .2, y + .2) for x, y in ((3.2, 3 + side * 1.1), (4.8, 3 - side * 1.1), (6.2, 3 + side * 1.0))]
+     yield "pillars", World((9, 6), pillars), [Person([(u(3, 7), 0.4 if i % 2 else 5.6), (u(3, 7), 5.6 if i % 2 else 0.4)],
+                                                      u(.7, 1.2), "blind", begins=u(0, 5)) for i in range(5)], (1, 3), (8, 3)
+ 
+ 
+-def drive(controller, forecaster, scene, seed, limit=45.0):
++def drive(controller, forecaster, scene, seed, nav=NAV["robot"], limit=45.0):
+     name, world, people, start, goal = scene
+     controller.restart(seed)
+     if forecaster:
+@@ -371,6 +394,8 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+     smooth = np.zeros(3)
+     marked = np.zeros(world.shape, bool)
+     points, late, path, cells, origin, pending = np.zeros((0, 2)), None, None, b"", np.zeros(2), []
++    shift, gave_up = np.zeros(2), False
++    drift = np.zeros((len(people), 2))  # of the measured positions: people sway, and the camera box moves on them
+     recovery, recoveries, anchor, failing, wait_plan = None, 0, (0.0, pose.copy()), 0, 0.0
+     log = {k: [] for k in ("pose", "speed", "people", "action", "escape", "stuck", "ms", "gap_wall", "gap_person")}
+     hits_wall = hits_person = 0
+@@ -404,7 +429,16 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+             y0, x0 = max(c[1], 0), max(c[0], 0)
+             y1, x1 = min(c[1] + 100, world.shape[0]), min(c[0] + 100, world.shape[1])
+             window[:] = False
+-            window[y0 - c[1]:y1 - c[1], x0 - c[0]:x1 - c[0]] = marked[y0:y1, x0:x1]
++            # Static and obstacle layer. AMCL corrects its pose while the robot moves.
++            if np.linalg.norm(sent[:2]) > 0.05:
++                shift += -0.05 * shift + rng.normal(0, 0.31 * DRIFT, 2)
++            saved = np.roll(world.map, np.round(shift[::-1] / RES).astype(int), (0, 1))
++            window[y0 - c[1]:y1 - c[1], x0 - c[0]:x1 - c[0]] = saved[y0:y1, x0:x1]
++            if nav["clear"]:  # traversability_layer.cpp
++                j, i = np.mgrid[0:100, 0:100]
++                inside = np.abs((np.stack([i + .5, j + .5], -1) * RES + origin - pose[:2]) @ turn) <= HALF + RES / 2
++                window[inside.all(-1)] = False
++            window[y0 - c[1]:y1 - c[1], x0 - c[0]:x1 - c[0]] |= marked[y0:y1, x0:x1]
+             cost = inflated(window)
+             cells = cost.tobytes()
+         if k % 20 == 0 and recovery is None:  # route 1 Hz
+@@ -413,10 +447,11 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+                 recovery = "next"
+         if k % 2 == 0:
+             measured = {}
++            drift += -0.2 * drift + rng.normal(0, 0.6 * SWAY, drift.shape)  # correlated over 0.5 s, deviation SWAY
+             for i, p in enumerate(people):
+                 to = (p.xy - pose[:2]) @ turn
+                 if (abs(np.arctan2(to[1], to[0])) < 0.575 and to[0] > 0.6 or np.linalg.norm(p.v) > 0.3) and world.seen(pose[:2], p.xy):
+-                    measured[i + 1] = p.xy + rng.normal(0, 0.03, 2)
++                    measured[i + 1] = p.xy + drift[i] + rng.normal(0, 0.03, 2)
+             if forecaster:
+                 pending.append((now + 120_000_000, forecaster(now, measured, pose[:2], ways, reach)))
+         grid = b""
+@@ -433,7 +468,7 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+             if answer[0] == "FAIL":
+                 failing += 1
+                 action = "FAIL"
+-                if failing * DT > 0.5:
++                if failing * DT > nav["tolerance"]:
+                     recovery = "next"
+             else:
+                 failing = 0
+@@ -446,7 +481,10 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+                 recovery = "next"
+         if recovery is not None:
+             if recovery == "next":
+-                kind = ("backup", "clear", "wait", "spin")[recoveries % 4]
++                if recoveries >= nav["limit"]:
++                    gave_up = True
++                    break
++                kind = nav["steps"][recoveries % len(nav["steps"])]
+                 recoveries += 1
+                 recovery = [kind, t, pose.copy()]
+             kind, begun, there = recovery
+@@ -461,7 +499,7 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+                 marked[:] = False
+                 done = t - begun > 0.2
+             elif kind == "wait":
+-                done = t - begun > 3
++                done = t - begun > nav["wait"]
+             else:
+                 turned = abs((pose[2] - there[2] + np.pi) % (2 * np.pi) - np.pi)
+                 ahead = [pose + [0, 0, a] for a in (0.2, 0.4, 0.6)]
+@@ -472,7 +510,7 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+                 path = route(inflated(world.map | marked), pose[:2], goal)
+                 if path is None:
+                     recovery = "next"
+-        command = np.clip(command, [-0.15, -0.25, -1.45], [0.48, 0.25, 1.45])
++        command = np.clip(command, SLOWEST, FASTEST)
+         smooth = smooth + np.clip(command - smooth, -DT * np.array([1.5, 1.2, 2.4]), DT * np.array([1.5, 1.2, 2.4]))
+         scale, q = 1.0, pose.copy()
+         for i in range(4):  # collision_monitor
+@@ -511,11 +549,13 @@ def drive(controller, forecaster, scene, seed, limit=45.0):
+         while np.linalg.norm(xy[i] - xy[first]) > 0.10:
+             first += 1
+         longest = max(longest, i - first)
+-    return {"scene": name, "seed": seed, "arrived": arrived, "limit": limit, "recoveries": recoveries, "hits_wall": hits_wall,
++    return {"scene": name, "seed": seed, "arrived": arrived, "limit": limit, "recoveries": recoveries, "gave_up": gave_up, "hits_wall": hits_wall,
+             "hits_person": hits_person, "bothered_s": sum(p.bothered for p in people), "still_s": longest * DT, "log": log}
+ 
+ 
+ def run(args):
++    global SWAY
++    SWAY = args.sway
+     settings = json.loads(args.settings.read_text())
+     k, n = map(int, args.shard.split("/"))
+     os.environ.update(ROS_DOMAIN_ID=str(args.domain + k), ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST")
+@@ -525,14 +565,14 @@ def run(args):
+     with tempfile.TemporaryDirectory() as folder, open(f"{args.out}-{k}.log", "wb") as log:
+         for i, (label, extra) in enumerate(settings.items()):
+             extra = dict(extra)
+-            profile, memory_s = extra.pop("profile", "jmid"), extra.pop("memory", 0.0)
++            profile, memory_s, nav = extra.pop("profile", "jmid"), extra.pop("memory", 0.0), NAV[extra.pop("nav", "robot")]
+             if profile != "none":
+                 forecaster = forecasters.get(profile) or forecasters.setdefault(profile, Forecaster(args.models, profile))
+                 forecaster.memory_s = memory_s
+             controller = Controller(args.program, folder, i, extra, log)
+             for name, seed in wanted:
+                 scene = next(s for s in suite(seed) if s[0] == name)
+-                rows.append({"configuration": label, **drive(controller, forecaster if profile != "none" else None, scene, seed)})
++                rows.append({"configuration": label, **drive(controller, forecaster if profile != "none" else None, scene, seed, nav)})
+             controller.close()
+     with open(f"{args.out}-{k}.pkl", "wb") as handle:
+         pickle.dump(rows, handle)
+@@ -571,6 +611,7 @@ if __name__ == "__main__":
+     parser.add_argument("--only", default="")
+     parser.add_argument("--shard", default="0/1")
+     parser.add_argument("--domain", type=int, default=71, help="ROS domain of the first shard; runs at the same time need others")
++    parser.add_argument("--sway", type=float, default=0.0, help="deviation in m of measured positions that lasts 0.5 s, 0.04 as on the robot")
+     parser.add_argument("--detail", action="store_true")
+     args = parser.parse_args()
+     if args.command == "show":

@@ -28,6 +28,34 @@ Khác bài báo:
 Không dùng trọng số của tác giả, xem [NOTICE-JMID.md](../ros2/mecanum_social_grid/model/NOTICE-JMID.md).
 Ngưỡng nằm ở `JMID` trong [social.py](../ros2/dynamuhsim_navigation/dynamuhsim_control/social.py).
 
+## Gặp người trong hành lang
+
+Dùng cho cả `jmid` và `jmid_risk`, khi có 1 đến 3 người ở phía trước trong hành lang mà tâm robot có không quá 2,4 m để đi ngang.
+Mã nguồn: [lane.hpp](../ros2/mecanum_social_grid/src/lane.hpp), kiểm tra: `test/lane.cpp`.
+
+1. Đo bề rộng trống trên costmap, xét người đi tới từ 6 m và người đứng yên từ 3 m.
+2. Chọn bên có nhiều chỗ hơn theo vị trí đang đo được của người, chốt khi còn 4,5 m. Hai bên bằng nhau thì đi bên phải.
+3. Đi ngang sang bên đó trước, chỉ tiến nhanh ở mức kịp né. Người dừng ngay trước mặt thì robot đi ngang rồi mới tiến.
+4. Không còn khe nào thì chờ ở cách 1,2 m, có khe là đi.
+5. Vượt xong thì đi ngang về giữa hành lang, mũi vẫn hướng dọc hành lang. Quay mũi ngay sát tường thì đuôi xe chạm tường của bản đồ và kẹt.
+6. YOLO mất người khi quá gần: cho họ đi tiếp với vận tốc không đổi, chỉnh theo vật LiDAR thấy quanh đó (trong 1,8 m, tối đa 20 s).
+
+**Mới đo trong mô phỏng, chưa thử trên robot thật.** Hành lang 1,77 m, 1 đến 2 người, 8 tình huống, camera giả định không nhận ra người gần hơn 1,1 m,
+tốc độ của robot thật (tiến 0,30, ngang 0,18 m/s) ở cả hai bản:
+
+| | Lượt tới đích | Lượt chạm người | Khe hở nhỏ nhất (trung vị) | Lệch khỏi người khi còn cách 2 m |
+|---|---|---|---|---|
+| Trước, `jmid` và `jmid_risk` | 96/96 | 8 | 18 cm | 43 đến 46 cm |
+| Sau, cùng kịch bản | 96/96 | 2 | 27 đến 28 cm | 50 đến 53 cm |
+| Sau, kịch bản mới | 95/96 | 1 | 27 đến 29 cm | 55 đến 58 cm |
+
+Ba lượt chạm và lượt không tới đều là cảnh hai người dừng lệch hai bên (`two_stop`). 16 cảnh cũ của dự án: 61/64 lượt tới đích, trước là 58/64.
+YOLO và bộ ghép cảm biến thật không nằm trong
+mô phỏng. Chạy lại: `tools/ablation/world.py`, cảnh `one_*` và `two_*`, `--near 1.1 --sway 0.04`.
+
+Phần này chỉ đề xuất đường đi. MPPI, các critic vật cản và `collision_monitor` vẫn quyết định cuối cùng.
+Tắt bằng `corridor_ahead: 0.0` trong `JMID` và `JMID_RISK` ở `social.py`: cách né trở lại như trước 31/12/2026, tốc độ và cách thử lại khi kẹt vẫn là bản mới.
+
 ## Nặng nhẹ trên Orin Nano, TensorRT
 
 Riêng mạng, 20 kịch bản, GPU không có việc khác, p95:

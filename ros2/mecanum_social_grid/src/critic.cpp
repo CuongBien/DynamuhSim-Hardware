@@ -10,6 +10,7 @@
 #include "risk.hpp"
 #include "escape.hpp"
 #include "courtesy.hpp"
+#include "lane.hpp"
 
 namespace mppi::critics
 {
@@ -18,6 +19,7 @@ namespace v4 = social_grid::v4;
 namespace risk = social_grid::risk;
 namespace escape = social_grid::escape;
 namespace courtesy = social_grid::courtesy;
+namespace lane = social_grid::lane;
 
 class SocialGridCritic : public CriticFunction
 {
@@ -37,6 +39,8 @@ class SocialGridCritic : public CriticFunction
   escape::Memory stuck_;
   courtesy::Config courtesy_;
   courtesy::Memory aside_;
+  lane::Config lane_;
+  lane::Memory pass_;
   // MPPI scores its trajectories in several rounds per control cycle. The plan is the same in all of them.
   struct Cycle
   {
@@ -185,6 +189,38 @@ class SocialGridCritic : public CriticFunction
     return way;
   }
 
+  escape::Result pass_in_corridor(
+    const CriticData & data, const std::vector<v3::Point> & path, const std::vector<v4::Person> & people, double now)
+  {
+    if (lane_.ahead <= 0. || path.size() < 2) {return {};}
+    const auto & pose = data.state.pose.pose;
+    const auto & q = pose.orientation;
+    const auto & v = data.state.speed.linear;
+    const v3::Point here{pose.position.x, pose.position.y};
+    const double yaw = std::atan2(2.*(q.w*q.z + q.x*q.y), 1.-2.*(q.y*q.y + q.z*q.z));
+    const double room = std::hypot(data.goal.position.x-here.x, data.goal.position.y-here.y);
+    auto open = [this](v3::Point p) {
+        unsigned int x, y;
+        return costmap_->worldToMap(p.x, p.y, x, y) && costmap_->getCost(x, y) < nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE;
+      };
+    auto occupied = [this](v3::Point p, bool alone) -> std::optional<v3::Point> {
+        v3::Point sum;
+        int count = 0, around = 0;
+        for (double x = -0.42; x <= 0.421; x += 0.03) {
+          for (double y = -0.42; y <= 0.421; y += 0.03) {
+            unsigned int i, j;
+            if (x*x + y*y <= 0.1765 && costmap_->worldToMap(p.x+x, p.y+y, i, j) &&
+              costmap_->getCost(i, j) == nav2_costmap_2d::LETHAL_OBSTACLE) {
+              if (x*x + y*y <= 0.0901) {sum = sum + v3::Point{p.x+x, p.y+y}; ++count;} else {++around;}
+            }
+          }
+        }
+        if (!count || (alone && around > 0.25*count)) {return std::nullopt;}
+        return sum*(1./count);
+      };
+    return lane::step(now, here, yaw, v.x, path, room, people, cfg_, lane_, pass_, open, spacious(), occupied);
+  }
+
 public:
   void initialize() override
   {
@@ -242,12 +278,16 @@ public:
       param(courtesy_.crowd, "crowd", 0.0, ParameterType::Static);  // stand aside for so many people at once, 0: never
       param(courtesy_.accept, "crowd_accept", 0.3, ParameterType::Static);
       param(courtesy_.patience, "crowd_patience", 30.0, ParameterType::Static);
+      param(lane_.ahead, "corridor_ahead", 0.0, ParameterType::Static);  // pass people in a corridor from this far on, 0: never
+      param(lane_.person, "corridor_person_gap", 0.30, ParameterType::Static);
+      param(lane_.wall, "corridor_wall_gap", 0.10, ParameterType::Static);
+      param(lane_.standoff, "corridor_standoff", 1.2, ParameterType::Static);
       param(joint_, "joint_scenarios", true, ParameterType::Static);  // false: mean and covariance only
       pub_ = rclcpp::create_publisher<Decision>(node, "/social/decision", 1);
       RCLCPP_INFO(logger_, "Predictive social critic (V3 geometry, V4 probabilities), 3.5 s, separation %.2f m", cfg_.radius);
     }
     if (!(weight_ >= 0 && std::isfinite(weight_) && proximity_ >= 0 && std::isfinite(proximity_) && max_age_ > 0 && max_age_ < 1.2 &&
-      cfg_.valid() && escape_.valid() && courtesy_.valid())) {
+      cfg_.valid() && escape_.valid() && courtesy_.valid() && lane_.valid())) {
       throw std::invalid_argument("Invalid SocialGridCritic parameters");
     }
     sub_ = node->create_subscription<Grid>(
@@ -311,21 +351,21 @@ public:
         social = risky ? risk::plan(path, v.x < 0. ? -speed : speed, persons, cfg_, stamp, memory4_, free, start) :
           v4::plan(path, speed, persons, cfg_, stamp, memory4_, free, start);
         ref = social.ref;
+        way = pass_in_corridor(data, path, persons, now.seconds());
         if (risky) {
-          way = give_way(data, path, start, social, persons, now.seconds());
+          if (!way.moving) {way = give_way(data, path, start, social, persons, now.seconds());}
           if (way.moving) {stuck_ = {};} else {way = leave_deadlock(data, path, start, persons, now.seconds());}
-          if (way.moving) {ref = way.ref;}
-          crowd = risk::crowd(ref, persons, cfg_);
         } else {
           stuck_ = {};
           aside_ = {};
-          zones = v4::zones(ref, persons, cfg_);
         }
-      } else if (risk_) {  // nobody around: the way may still be blocked
-        aside_ = {};
-        way = leave_deadlock(data, path, start, {}, now.seconds());
         if (way.moving) {ref = way.ref;}
-        risky = true;
+        if (risky) {crowd = risk::crowd(ref, persons, cfg_);} else {zones = v4::zones(ref, persons, cfg_);}
+      } else if (way = pass_in_corridor(data, path, {}, now.seconds()); risk_ || way.moving) {  // nobody in view
+        aside_ = {};
+        if (way.moving) {stuck_ = {};} else {way = leave_deadlock(data, path, start, {}, now.seconds());}
+        if (way.moving) {ref = way.ref;}  // the way may still be blocked
+        risky = risk_;
       } else {
         people = v3::hypotheses(*g, age, cfg_.veto);
         ref = v3::plan(path, speed, people, cfg_, stamp, memory_, free, start);
@@ -358,8 +398,14 @@ public:
         // It also draws one ellipse per person, which closes a gap between two ways somebody may go:
         // with joint scenarios penalty() alone judges the distance.
         cost = (on_grid ? cost + peak : 0.f) + (risky ?
-          risk::penalty(ref, around, cfg_, duration, sample, proximity_) : probabilistic ?
+          risk::penalty(ref, around, cfg_, duration, sample, proximity_) : probabilistic || way.moving ?
           v4::penalty(ref, zones, duration, sample, proximity_) : v3::penalty(ref, people, cfg_, duration, sample));
+        if (ref.face > 0.) {  // the camera must keep looking down the corridor
+          const double yaw = std::atan2(ref.direction[0].y, ref.direction[0].x);
+          double away = 0.;
+          for (size_t s = 0; s < used; s += 5) {away += std::abs(std::remainder(traj.yaws(b, s)-yaw, 2.*M_PI));}
+          cost += ref.face*away/((used+4)/5);
+        }
       }
       data.costs(b) += static_cast<float>(weight_) * cost;
       low = std::min(cost, low);
