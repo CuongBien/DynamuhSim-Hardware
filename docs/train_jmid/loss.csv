@@ -1,0 +1,71 @@
+luot,loss,moc,buoc,gia_tri
+Bản đang dùng (GPU),diffusion,13 %,1413,0.4174
+Bản đang dùng (GPU),diffusion,25 %,2966,0.3567
+Bản đang dùng (GPU),diffusion,38 %,4148,0.349
+Bản đang dùng (GPU),diffusion,50 %,5259,0.3422
+Bản đang dùng (GPU),diffusion,63 %,6368,0.3383
+Bản đang dùng (GPU),diffusion,75 %,7452,0.3349
+Bản đang dùng (GPU),diffusion,88 %,8662,0.3309
+Bản đang dùng (GPU),energy,13 %,880,1.1891
+Bản đang dùng (GPU),energy,25 %,1869,1.172
+Bản đang dùng (GPU),energy,38 %,2985,1.1663
+Bản đang dùng (GPU),energy,50 %,3806,1.1632
+Bản đang dùng (GPU),energy,63 %,4519,1.1581
+Bản đang dùng (GPU),energy,75 %,5252,1.151
+Bản đang dùng (GPU),energy,88 %,6163,1.1281
+"Cùng mạng, train CPU",diffusion,13 %,194,0.589
+"Cùng mạng, train CPU",diffusion,25 %,382,0.4336
+"Cùng mạng, train CPU",diffusion,38 %,572,0.4131
+"Cùng mạng, train CPU",diffusion,50 %,722,0.386
+"Cùng mạng, train CPU",diffusion,63 %,901,0.3853
+"Cùng mạng, train CPU",diffusion,75 %,1080,0.3758
+"Cùng mạng, train CPU",diffusion,88 %,1269,0.3746
+"Cùng mạng, train CPU",energy,13 %,144,1.2691
+"Cùng mạng, train CPU",energy,25 %,267,1.2386
+"Cùng mạng, train CPU",energy,38 %,386,1.2393
+"Cùng mạng, train CPU",energy,50 %,505,1.2347
+"Cùng mạng, train CPU",energy,63 %,639,1.2379
+"Cùng mạng, train CPU",energy,75 %,778,1.2114
+"Cùng mạng, train CPU",energy,88 %,921,1.195
+"Dự báo từng người, CPU",diffusion,13 %,196,0.5877
+"Dự báo từng người, CPU",diffusion,25 %,384,0.4387
+"Dự báo từng người, CPU",diffusion,38 %,575,0.4202
+"Dự báo từng người, CPU",diffusion,50 %,722,0.3889
+"Dự báo từng người, CPU",diffusion,63 %,896,0.3882
+"Dự báo từng người, CPU",diffusion,75 %,1077,0.3777
+"Dự báo từng người, CPU",diffusion,88 %,1264,0.3779
+"Dự báo từng người, CPU",energy,13 %,144,1.2577
+"Dự báo từng người, CPU",energy,25 %,265,1.2847
+"Dự báo từng người, CPU",energy,38 %,387,1.2907
+"Dự báo từng người, CPU",energy,50 %,504,1.2829
+"Dự báo từng người, CPU",energy,63 %,639,1.2294
+"Dự báo từng người, CPU",energy,75 %,783,1.239
+"Dự báo từng người, CPU",energy,88 %,929,1.2308
+"Mạng nhỏ, CPU",diffusion,13 %,342,0.5484
+"Mạng nhỏ, CPU",diffusion,25 %,686,0.4147
+"Mạng nhỏ, CPU",diffusion,38 %,1026,0.39
+"Mạng nhỏ, CPU",diffusion,50 %,1284,0.3801
+"Mạng nhỏ, CPU",diffusion,63 %,1592,0.3674
+"Mạng nhỏ, CPU",diffusion,75 %,1915,0.3628
+"Mạng nhỏ, CPU",diffusion,88 %,2241,0.3615
+"Mạng nhỏ, CPU",energy,13 %,231,1.2504
+"Mạng nhỏ, CPU",energy,25 %,429,1.2471
+"Mạng nhỏ, CPU",energy,38 %,623,1.2487
+"Mạng nhỏ, CPU",energy,50 %,813,1.232
+"Mạng nhỏ, CPU",energy,63 %,1027,1.2145
+"Mạng nhỏ, CPU",energy,75 %,1272,1.1965
+"Mạng nhỏ, CPU",energy,88 %,1508,1.2043
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 1,,0.7197
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 2,,0.3575
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 3,,0.2711
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 4,,0.2545
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 5,,0.2485
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 6,,0.2445
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 9,,0.2346
+"JMID gốc, Jetson 1.280 mẫu",noise,epoch 10,,0.2321
+"JMID gốc, Colab toàn bộ mẫu",noise,epoch 1,,0.2572
+"JMID gốc, Colab toàn bộ mẫu",noise,epoch 2,,0.1941
+"JMID gốc, Colab toàn bộ mẫu",noise,epoch 3,,0.1745
+"JMID gốc, Colab toàn bộ mẫu",noise,epoch 10,,0.1229
+"JMID gốc, Colab toàn bộ mẫu",noise,epoch 20,,0.1079
+"JMID gốc, Colab toàn bộ mẫu",noise,epoch 30,,0.102
