@@ -30,6 +30,14 @@ Số loss của các lượt có hình: [loss.csv](train_jmid/loss.csv).
 
 ![Loss của bốn lượt](train_jmid/2-loss-moi-luot.png)
 
+## Train lại, ghi loss từng bước
+
+Log cũ chỉ có 7 mốc mỗi giai đoạn, gộp chung hai bộ dữ liệu. [train_jmid_colab.ipynb](train_jmid_colab.ipynb) train lại trên Colab
+và ghi loss **từng bước**, tách riêng THÖR-MAGNI và ETH/UCY, kèm loss trên dữ liệu không được học. Code: [train_jmid_log.py](../ros2/mecanum_social_grid/tools/train_jmid_log.py).
+
+- Lượt train ra bản đang dùng chỉ khoảng 25 + 7 epoch. Muốn trục dài hơn thì tăng số epoch trong ô cấu hình, không đổi nhãn của hình cũ.
+- [train.npz](train_jmid/train.npz): vị trí người 10 Hz của 32 phiên thuộc ba ngày train, trích từ [THÖR-MAGNI v2.0](https://zenodo.org/records/13865754), CC BY 4.0.
+
 ## Kết quả sau train
 
 ![Kết quả sau train](train_jmid/3-ket-qua-sau-train.png)
