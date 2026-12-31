@@ -13,10 +13,11 @@ Số loss của các lượt có hình: [loss.csv](train_jmid/loss.csv).
 | Mạng nhỏ, 150.218 tham số | CPU Jetson | 2.241 + 1.508 | 0,548 → 0,362 | 1,250 → 1,204 |
 | Mạng rộng, 901.770 tham số | GPU Jetson | dừng trước mốc đầu tiên | không có | không có |
 | Chạy kiểm tra `train_jmid.py`, 0,4 + 0,4 phút | GPU Jetson | không lưu + 227 | không lưu | 1,339 (mốc 38 %) → 1,271 |
-| JMID gốc của tác giả, 1.280 mẫu, 10 epoch | GPU Jetson | | 0,720 → 0,232 | |
-| JMID gốc của tác giả, toàn bộ mẫu, log tới epoch 30/500 | Colab | | 0,257 → 0,102 | |
+| JMID gốc của tác giả, chạy thử 1.280 mẫu, 10 epoch | GPU Jetson | | 0,720 → 0,232 | |
+| **JMID gốc của tác giả, đủ 500/500 epoch**, 37.796 mẫu | GPU Colab (L4) | | 0,257 → 0,081 | |
 
-- "Đầu" là mốc 13 %, "cuối" là mốc 88 % thời gian. Mỗi số là trung bình từ mốc trước. Đoạn 88 đến 100 % không được ghi log.
+- Với mạng của nhóm, "đầu" là mốc 13 %, "cuối" là mốc 88 % thời gian. Mỗi số là trung bình từ mốc trước. Đoạn 88 đến 100 % không được ghi log.
+- Với JMID gốc, "đầu" là epoch 1, "cuối" là epoch cuối. Loss của nó là sai số của nhiễu, khác công thức với hai loss bên dưới.
 - Trọng số của bản đang dùng khớp hoàn toàn với tệp mà lượt GPU lưu ra.
 - JMID gốc còn vài lượt thử 1 đến 5 epoch với ít mẫu để kiểm tra mã, không vẽ.
 
@@ -36,6 +37,18 @@ Số loss của các lượt có hình: [loss.csv](train_jmid/loss.csv).
 Log chỉ có loss trên tập train, không có loss validation theo từng mốc, nên đường loss không cho biết mạng có học vẹt hay không.
 Vì vậy phải xem sai số trên dữ liệu mạng không được học ở hình này.
 
-## JMID gốc
+## JMID gốc, 500 epoch
+
+Cấu hình ETH của tác giả, train trên Colab. Sai số trên ETH, dự báo tới 4,8 s, 2.614 dự báo của 271 người, tốc độ thật (m):
+
+| | ADE | FDE | minADE20 | minFDE20 |
+|---|---|---|---|---|
+| JMID gốc, epoch 196 | 0,884 | 1,852 | 0,433 | 0,770 |
+| JMID gốc, epoch 500 | 0,903 | 1,879 | 0,433 | 0,794 |
+| JMID của nhóm | 0,612 | 1,329 | 0,286 | 0,453 |
+
+- Từ epoch 196 tới 500, loss train vẫn giảm nhưng sai số trên ETH không giảm thêm.
+- JMID của nhóm học thêm dữ liệu THÖR-MAGNI và có nhiễu cảm biến khi train, nên đây không phải so sánh riêng kiến trúc mạng.
+- Hình có số từ epoch 1 đến 190 và epoch 500. Nét đứt là đoạn chưa lấy được số, không phải số đo.
 
 ![Loss của JMID gốc](train_jmid/4-loss-jmid-goc.png)
